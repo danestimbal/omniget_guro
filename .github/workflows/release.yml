@@ -2,345 +2,425 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build (vX.Y.Z)'
+        required: true
+      ref:
+        description: 'Branch or commit to build instead of the tag (for a trial run); the tag still names the output'
+        required: false
+        default: ''
+      only:
+        description: 'Comma list of targets (mac-arm64,mac-x64,linux-x64,windows-x64); empty builds all'
+        required: false
+        default: ''
+      assemble:
+        description: 'Assemble all targets for signing (draft only with CI updater signing)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  OMNIGET_UPDATER_SIGNING: ${{ vars.UPDATER_SIGNING == 'ci' && 'ci' || 'offline' }}
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
-  publish-tauri:
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: 'macos-latest'
-            args: '--target aarch64-apple-darwin'
-          - platform: 'macos-latest'
-            args: '--target x86_64-apple-darwin'
-          # Ubuntu 22.04 keeps the x86_64 build on glibc 2.35, which is what
-          # lets the AppImage run on older distros. Its PipeWire headers
-          # (0.3.48) are too old for the screen-capture backend to compile, so
-          # that one feature is left out and the client says so at runtime.
-          # The `--` is required: the Tauri CLI forwards what follows it to
-          # cargo, and rejects the flag otherwise. Only the app's default
-          # feature (`linux-capture`) is dropped; `rnnoise` stays because the
-          # dependency declaration asks for it by name.
-          - platform: 'ubuntu-22.04'
-            args: '-- --no-default-features'
-          - platform: 'ubuntu-24.04-arm'
-            args: ''
-          - platform: 'windows-latest'
-            args: ''
-
-    runs-on: ${{ matrix.platform }}
-
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Install dependencies (Ubuntu only)
-        if: matrix.platform == 'ubuntu-22.04' || matrix.platform == 'ubuntu-24.04-arm'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev patchelf xdg-utils
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: lts/*
-
-      - uses: pnpm/action-setup@v5
-
-      - name: Install frontend dependencies
-        run: pnpm install
-
-      # Pinned via rust-toolchain.toml: the plugin ABI depends on the exact
-      # rustc version, so this must match what the plugin repos build with.
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.97.0
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-
-      - uses: tauri-apps/tauri-action@v0
-        id: tauri-build
+      - id: pick
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          LDAI_UPDATE_INFORMATION: ${{ contains(matrix.platform, 'ubuntu') && 'gh-releases-zsync|tonhowtf|omniget|latest|*AppImage.zsync' || '' }}
-          # linuxdeploy bundles an old `strip` that fails on modern .relr.dyn
-          # relocations; disable stripping so AppImage bundling succeeds.
-          NO_STRIP: ${{ contains(matrix.platform, 'ubuntu') && '1' || '' }}
-          NODE_OPTIONS: --max-old-space-size=6144
-        with:
-          tagName: v__VERSION__
-          releaseName: 'OmniGet v__VERSION__'
-          releaseBody: |
-            ## Downloads
-
-            **Windows**: `.exe` installer or portable.
-            **macOS**: `.dmg` (Apple Silicon `aarch64` or Intel `x86_64`).
-            **Linux**: `.AppImage` (universal) or `.deb` (Debian/Ubuntu).
-
-            ---
-
-            ### Debian/Ubuntu users — AppImage compatibility
-
-            **Debian 12+ ships without FUSE 2 by default**, which AppImage requires.
-            If `./omniget.AppImage` fails with a libfuse error, run:
-
-            ```bash
-            sudo apt install libfuse2
-            ```
-
-            …or use `./omniget.AppImage --appimage-extract-and-run`.
-
-            **Easier alternative**: download the `.deb` instead — works out of the
-            box on Debian 12+ and Ubuntu 22.04+.
-
-            ---
-
-            ### macOS users — "OmniGet is damaged and can't be opened"
-
-            The app is not notarized with Apple yet, so Gatekeeper quarantines it.
-            After moving the app to `/Applications`, run:
-
-            ```bash
-            xattr -cr /Applications/omniget.app
-            ```
-
-            Then open it normally. If it still refuses, allow it under
-            **System Settings → Privacy & Security**.
-          releaseDraft: true
-          prerelease: false
-          includeUpdaterJson: false
-          args: ${{ matrix.args }}
-
-      - name: Generate and upload AppImage zsync files
-        if: contains(matrix.platform, 'ubuntu')
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          sudo apt-get install -y zsync
-          TAG="${GITHUB_REF#refs/tags/}"
-          for appimage in src-tauri/target/release/bundle/appimage/*.AppImage; do
-            if [ -f "$appimage" ]; then
-              zsyncmake "$appimage" -o "${appimage}.zsync" -u "$(basename "$appimage")"
-              gh release upload "$TAG" "${appimage}.zsync" --repo "${{ github.repository }}" --clobber
-            fi
-          done
-
-      - name: Upload Windows portable binary
-        if: matrix.platform == 'windows-latest'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $TAG = "${{ github.ref_name }}"
-          $VERSION = $TAG -replace '^v', ''
-          $EXE = "src-tauri/target/release/omniget.exe"
-          $DEST = "omniget_${VERSION}_x64-portable.exe"
-          if (Test-Path $EXE) {
-            Copy-Item $EXE $DEST
-            gh release upload $TAG $DEST --repo ${{ github.repository }} --clobber
-          }
-        shell: pwsh
-
-  build-cli:
-    # O omniget-cli existe no workspace desde sempre mas nunca saiu numa
-    # release, entao a unica forma de usar era compilar da fonte (issue #202).
-    #
-    # `needs: publish-tauri` porque o upload precisa da release existir — quem a
-    # cria e o publish-tauri. A *compilacao* e independente (o CLI nao precisa de
-    # webkit/gtk: a arvore nao tem openssl-sys), e foi essa independencia que me
-    # fez omitir o needs na #221. O resultado foi `release not found` na v0.8.0,
-    # com o binario compilado e jogado fora.
-    needs: publish-tauri
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v6
-
-      # `@master` com a versao fixada, e nao `@stable`: o rust-toolchain.toml da
-      # raiz forca 1.97.0, entao instalar o alvo no `stable` deixa a build usando
-      # um toolchain que nao tem o alvo — `can't find crate for core` na primeira
-      # release. O publish-tauri ja fazia assim; este job nao seguiu o padrao.
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.97.0
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Build CLI
-        working-directory: src-tauri
-        run: cargo build -p omniget-cli --release --target ${{ matrix.target }}
-
-      - name: Package and upload (unix)
-        if: matrix.os != 'windows-latest'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ONLY: ${{ github.event.inputs.only }}
+          TRIAL_REF: ${{ github.event.inputs.ref }}
+          ASSEMBLE: ${{ github.event_name == 'push' || inputs.assemble }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF#refs/tags/}"
-          VERSION="${TAG#v}"
-          BIN="src-tauri/target/${{ matrix.target }}/release/omniget-cli"
-          # Falha alto se o binario nao existe: subir uma release sem o
-          # artefato e pior do que o job ficar vermelho.
-          test -x "$BIN"
-          "$BIN" --version
-          OUT="omniget-cli-${VERSION}-${{ matrix.target }}.tar.gz"
-          test -x "$(dirname "$BIN")/omniget-mcp"
-          tar -czf "$OUT" -C "$(dirname "$BIN")" omniget-cli omniget-mcp omniget-gateway omniget-worker
-          gh release upload "$TAG" "$OUT" --repo "${{ github.repository }}" --clobber
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9_.-]+)?$ ]] || { echo "::error::Expected vX.Y.Z"; exit 1; }
+          if [[ "$ASSEMBLE" == true && ( -n "$TRIAL_REF" || -n "$ONLY" ) ]]; then
+            echo "::error::Only complete tag builds can assemble a draft. Disable assembly for trial builds."
+            exit 1
+          fi
+          ALL='[{"name":"mac-arm64","os":"macos-latest","target":"aarch64-apple-darwin"},{"name":"mac-x64","os":"macos-latest","target":"x86_64-apple-darwin"},{"name":"linux-x64","os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"},{"name":"windows-x64","os":"windows-latest","target":"x86_64-pc-windows-msvc"}]'
+          M=$(jq -c --arg only "$ONLY" '{include: (if $only == "" then . else map(select(.name as $n | ($only | split(",") | map(gsub(" "; "")) | index($n)))) end)}' <<< "$ALL")
+          jq -e '.include | length > 0' <<< "$M" > /dev/null
+          echo "matrix=$M" >> "$GITHUB_OUTPUT"
+          echo "$M"
 
-      - name: Package and upload (windows)
-        if: matrix.os == 'windows-latest'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $TAG = "${{ github.ref_name }}"
-          $VERSION = $TAG -replace '^v', ''
-          $BIN = "src-tauri/target/${{ matrix.target }}/release/omniget-cli.exe"
-          if (-not (Test-Path $BIN)) { throw "binario nao encontrado: $BIN" }
-          & $BIN --version
-          $OUT = "omniget-cli-${VERSION}-${{ matrix.target }}.zip"
-          $MCP = "src-tauri/target/${{ matrix.target }}/release/omniget-mcp.exe"
-          if (-not (Test-Path $MCP)) { throw "MCP adapter not found" }
-          $GATEWAY = "src-tauri/target/${{ matrix.target }}/release/omniget-gateway.exe"
-          if (-not (Test-Path $GATEWAY)) { throw "OAuth gateway not found" }
-          $WORKER = "src-tauri/target/${{ matrix.target }}/release/omniget-worker.exe"
-          if (-not (Test-Path $WORKER)) { throw "MCP worker not found" }
-          Compress-Archive -Path $BIN, $MCP, $GATEWAY, $WORKER -DestinationPath $OUT -Force
-          gh release upload $TAG $OUT --repo ${{ github.repository }} --clobber
-        shell: pwsh
-
-  package-chrome-extension:
-    needs: publish-tauri
-    runs-on: ubuntu-latest
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
     permissions:
-      contents: write
+      contents: read
+      actions: read
+    env:
+      SIGNPATH: ${{ matrix.name == 'windows-x64' && vars.SIGNPATH_POLICY != '' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.ref || env.TAG }}
+          fetch-depth: 0
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      - name: Disk and swap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 10G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+
+      - name: Pagefile (Windows)
+        if: runner.os == 'Windows'
+        uses: al-cheb/configure-pagefile-action@9b6da52fb72a3c6147c1aad2df22d8d905681adc # v1.5
+        with:
+          minimum-size: 16GB
+          maximum-size: 16GB
+          disk-root: 'D:'
+
+      - name: Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev patchelf xdg-utils rpm binutils zsync
+
+      - name: zip (Windows CLI archive)
+        if: runner.os == 'Windows'
+        run: choco install zip -y --no-progress
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: './src-tauri'
+          key: release-${{ matrix.target }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Signing keychain (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$APPLE_CERTIFICATE" ] || exit 0
+          KC="$RUNNER_TEMP/omniget-signing.keychain-db"
+          KP="$(openssl rand -hex 24)"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$KC" > /dev/null
+          keychains=("$KC")
+          while IFS= read -r path; do
+            if [[ -n "$path" && "$path" != "$KC" ]]; then keychains+=("$path"); fi
+          done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"([^"]+)"[[:space:]]*$/\1/')
+          security list-keychains -d user -s "${keychains[@]}"
+          security find-identity -v -p codesigning "$KC" | tail -1
+
+      - name: Build, sign and collect
+        if: env.SIGNPATH != 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          WINDOWS_SIGN_COMMAND: ${{ vars.WINDOWS_SIGN_COMMAND }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          NO_STRIP: ${{ runner.os == 'Linux' && '1' || '' }}
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: node scripts/release-local.mjs --target ${{ matrix.target }} --cli --out dist-release
+
+      - name: "Windows 1/3, compile without bundling"
+        if: env.SIGNPATH == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: node scripts/release-local.mjs --target ${{ matrix.target }} --cli --out dist-release --stage compile
+
+      - name: Upload the unsigned binaries
+        if: env.SIGNPATH == 'true'
+        id: unsigned-binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signpath-binaries
+          path: signpath/binaries/*
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: SignPath signs the binaries (waits for the approval)
+        if: env.SIGNPATH == 'true'
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: fe38e5c8-df53-44c7-a5ad-9c6c86d8bbb7
+          project-slug: omniget
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          artifact-configuration-slug: binaries
+          github-artifact-id: ${{ steps.unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signpath/binaries-signed
+
+      - name: "Windows 2/3, installers from the signed executables"
+        if: env.SIGNPATH == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: node scripts/release-local.mjs --target ${{ matrix.target }} --cli --out dist-release --stage bundle
+
+      - name: Upload the unsigned installers
+        if: env.SIGNPATH == 'true'
+        id: unsigned-installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signpath-installers
+          path: signpath/installers/*
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: SignPath signs the installers (waits for the approval)
+        if: env.SIGNPATH == 'true'
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: fe38e5c8-df53-44c7-a5ad-9c6c86d8bbb7
+          project-slug: omniget
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          artifact-configuration-slug: installers
+          github-artifact-id: ${{ steps.unsigned-installers.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signpath/installers-signed
+
+      - name: "Windows 3/3, updater signature and release folder"
+        if: env.SIGNPATH == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: node scripts/release-local.mjs --target ${{ matrix.target }} --cli --out dist-release --stage collect
+
+      - name: Preserve the checksum produced by each CLI build
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          cd "dist-release/$TAG"
+          grep '  omniget-cli-' SHA256SUMS > "cli-$PLATFORM.sha256"
+          test "$(wc -l < "cli-$PLATFORM.sha256")" -eq 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.name }}
+          path: |
+            dist-release/${{ env.TAG }}/*
+            !dist-release/${{ env.TAG }}/SHA256SUMS
+            !dist-release/${{ env.TAG }}/latest.json
+          if-no-files-found: error
+          retention-days: 30
+
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.ref || env.TAG }}
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
+      - name: Check the release version and notes
+        run: node scripts/check-release.mjs "$TAG"
 
       - name: Package Chrome extension
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
           VERSION="${TAG#v}"
-          OUTPUT="omniget-chrome-extension-v${VERSION}.zip"
-          node browser-extension/chrome/scripts/package.mjs --version "$VERSION" --output "$OUTPUT"
-          gh release upload "$TAG" "$OUTPUT" --repo "${{ github.repository }}" --clobber
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          mkdir -p out
+          node browser-extension/chrome/scripts/package.mjs --version "$VERSION" --output "out/omniget-chrome-extension-v${VERSION}.zip"
 
-  upload-updater-json:
-    needs: publish-tauri
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-extension
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+  mcpb:
+    needs: [build, extension]
+    if: github.event_name == 'push' || github.event.inputs.assemble == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: inputs
+          merge-multiple: true
+
+      - name: Verify the four adapters and assemble the desktop extension
+        run: |
+          set -euo pipefail
+          cat inputs/cli-*.sha256 > inputs/SHA256SUMS
+          node scripts/package-mcpb.mjs inputs package
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-mcpb
+          path: package/*
+          if-no-files-found: error
+          retention-days: 30
+
+  assemble:
+    needs: [build, extension, mcpb]
+    if: github.event_name == 'push' || github.event.inputs.assemble == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Generate and upload latest.json
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.ref || env.TAG }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: out
+          merge-multiple: true
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
+      - name: Check complete release inventory and SHA256SUMS
         run: |
           set -euo pipefail
-
-          TAG="${GITHUB_REF#refs/tags/}"
-          VERSION="${TAG#v}"
-          REPO="${GITHUB_REPOSITORY}"
-          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          JSON=$(jq -n \
-            --arg v "$VERSION" \
-            --arg d "$PUB_DATE" \
-            '{version: $v, notes: "", pub_date: $d, platforms: {}}')
-
-          declare -A PLATFORM_MAP=(
-            ["aarch64.app.tar.gz.sig"]="darwin-aarch64"
-            ["x64.app.tar.gz.sig"]="darwin-x86_64"
-            ["amd64.AppImage.sig"]="linux-x86_64"
-            ["aarch64.AppImage.sig"]="linux-aarch64"
-            ["x64-setup.exe.sig"]="windows-x86_64"
+          (
+            cd out
+            sha256sum --check cli-*.sha256
+            rm cli-*.sha256
+            test "$(sha256sum omniget-mcp.mcpb | cut -d' ' -f1)" = "$(jq -er '.packages[] | select(.registryType == "mcpb").fileSha256' server.json)"
           )
+          node --input-type=module <<'JS'
+          import { requiredReleaseFiles } from './scripts/release/sign-updater.mjs';
+          import { readdirSync, statSync } from 'node:fs';
+          import assert from 'node:assert/strict';
+          const files = requiredReleaseFiles(process.env.TAG.slice(1));
+          const staged = readdirSync('out');
+          assert.deepEqual(staged.filter(f => !f.endsWith('.sig')).sort(), files.sort());
+          for (const name of files) assert(statSync('out/' + name).size > 0, name);
+          if (process.env.OMNIGET_UPDATER_SIGNING === 'offline') assert.equal(staged.length, files.length);
+          JS
+          (cd out && find . -maxdepth 1 -type f ! -name '*.sig' ! -name latest.json ! -name SHA256SUMS -printf '%f\0' | LC_ALL=C sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/sums")
+          mv "$RUNNER_TEMP/sums" out/SHA256SUMS
+          ls -la out
 
-          ASSETS=""
-          for attempt in $(seq 1 10); do
-            ASSETS=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name' || true)
-            MISSING=0
-            for SUFFIX in "${!PLATFORM_MAP[@]}"; do
-              if ! echo "$ASSETS" | grep -q "${SUFFIX}$"; then
-                MISSING=$((MISSING + 1))
-              fi
-            done
-            if [ "$MISSING" -eq 0 ]; then
-              echo "All expected .sig assets are visible (attempt $attempt)."
-              break
-            fi
-            echo "Attempt $attempt: $MISSING .sig asset(s) not yet visible, retrying in 30s..."
-            sleep 30
-          done
+      - name: Verify signatures and generate the update manifest
+        if: env.OMNIGET_UPDATER_SIGNING == 'ci'
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          NOTES="$RUNNER_TEMP/notes.txt"
+          node scripts/check-release.mjs "$TAG" --notes > "$NOTES"
+          ARGS=(out --base https://getomniget.com/dl)
+          test -s "$NOTES"
+          ARGS+=(--notes "$NOTES")
+          node scripts/make-latest-json.mjs "${ARGS[@]}"
+          jq -e --arg version "$VERSION" '
+            .version == $version and
+            (.platforms | has("darwin-aarch64") and has("darwin-x86_64") and has("windows-x86_64") and has("windows-x86_64-msi") and has("linux-x86_64"))
+          ' out/latest.json > /dev/null
 
-          TMPDIR=$(mktemp -d)
+      - name: Build provenance for every file in SHA256SUMS
+        if: github.repository == 'tonhowtf/omniget'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: out/SHA256SUMS
 
-          for SUFFIX in "${!PLATFORM_MAP[@]}"; do
-            PLATFORM="${PLATFORM_MAP[$SUFFIX]}"
-            SIG_FILE=$(echo "$ASSETS" | grep "${SUFFIX}$" || true)
+      - name: Attest the exact checksum list for local verification
+        if: github.repository == 'tonhowtf/omniget' && env.OMNIGET_UPDATER_SIGNING == 'offline'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/SHA256SUMS
 
-            if [ -n "$SIG_FILE" ]; then
-              BUNDLE="${SIG_FILE%.sig}"
-              DOWNLOADED=0
-              for dl_attempt in $(seq 1 10); do
-                if gh release download "$TAG" --repo "$REPO" --pattern "$SIG_FILE" --dir "$TMPDIR" --clobber; then
-                  DOWNLOADED=1
-                  break
-                fi
-                echo "Download attempt $dl_attempt for $SIG_FILE failed, retrying in 30s..."
-                sleep 30
-              done
-              if [ "$DOWNLOADED" -ne 1 ]; then
-                echo "Failed to download $SIG_FILE after 10 attempts" >&2
-                exit 1
-              fi
-              SIG_CONTENT=$(cat "$TMPDIR/$SIG_FILE")
-              URL="https://github.com/${REPO}/releases/download/${TAG}/${BUNDLE}"
+      - name: Preserve verified packages for local updater signing
+        if: env.OMNIGET_UPDATER_SIGNING == 'offline'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: for-signing-${{ env.TAG }}
+          path: out/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
 
-              JSON=$(echo "$JSON" | jq \
-                --arg p "$PLATFORM" \
-                --arg sig "$SIG_CONTENT" \
-                --arg url "$URL" \
-                '.platforms[$p] = {signature: $sig, url: $url}')
-            fi
-          done
-
-          echo "$JSON" > latest.json
-          echo "Generated latest.json:"
-          cat latest.json
-
-          gh release upload "$TAG" latest.json --repo "$REPO" --clobber
-
-          rm -rf "$TMPDIR"
+      - name: Draft release with every file
+        if: env.OMNIGET_UPDATER_SIGNING == 'ci'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            test "$draft" = true || { echo "::error::Refusing to replace files on a published release"; exit 1; }
+            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "OmniGet $TAG" --notes-file "$RUNNER_TEMP/notes.txt"
+          fi

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto, replaceState } from "$app/navigation";
   import { t } from "$lib/i18n";
   import {
@@ -189,7 +189,7 @@
 
   <div class="tab-body">
     {#if loading}
-      <p class="muted">Carregando…</p>
+      <p class="muted">Loading…</p>
     {:else if error}
       <p class="error">{error}</p>
     {:else if activeTab === "player"}

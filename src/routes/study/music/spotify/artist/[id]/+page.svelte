@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import {
@@ -19,7 +19,7 @@
   let error = $state<string | null>(null);
   let followToggle = $state(false);
 
-  const artistId = $derived($page.params.id ?? "");
+  const artistId = $derived(page.params.id ?? "");
 
   onMount(async () => {
     if (!artistId) {

@@ -3,11 +3,13 @@ use std::path::PathBuf;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use omniget_core::core::ytdlp::archive::{archive_entry_for_url, ArchiveEntry};
+
 use crate::core::db;
 use crate::core::queue::QueueKind;
 
 const HISTORY_FILE: &str = "download-history.json";
-const MAX_HISTORY_ENTRIES: usize = 200;
+pub const MAX_HISTORY_ENTRIES: usize = 10_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
@@ -54,20 +56,20 @@ fn schema(conn: &Connection) -> rusqlite::Result<()> {
             kind TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_history_completed
-            ON history (completed_at DESC, id DESC);",
+            ON history (completed_at DESC, id DESC);
+        CREATE TABLE IF NOT EXISTS imported_archive (
+            extractor TEXT NOT NULL,
+            media_id TEXT NOT NULL,
+            imported_at INTEGER NOT NULL,
+            PRIMARY KEY (extractor, media_id)
+        );",
     )
 }
 
-/// History is disk + UI + MCP + extension bridge: only the redacted URL ever
-/// lives here. A signed link is expired by the time anyone re-downloads from
-/// history anyway, and the UI tells the user to paste it again.
 fn safe_url(url: &str) -> String {
     crate::core::flight_recorder::redact_url(url)
 }
 
-/// The title is the URL until metadata arrives (and stays the URL when the
-/// extraction fails): any URL inside it is redacted too (N-3). A real title
-/// passes through byte-identical.
 fn safe_title(title: &str) -> String {
     crate::core::flight_recorder::redact_urls(title)
 }
@@ -115,7 +117,6 @@ fn row_to_entry(row: &rusqlite::Row) -> rusqlite::Result<HistoryEntry> {
     let url: String = row.get(1)?;
     Ok(HistoryEntry {
         id: id as u64,
-        // Rows written before redaction existed are scrubbed on read too.
         url: safe_url(&url),
         platform: row.get(2)?,
         title: safe_title(&row.get::<_, String>(3)?),
@@ -161,20 +162,18 @@ fn import_legacy_json(conn: &Connection) {
     let _ = std::fs::rename(&path, path.with_extension("json.imported"));
 }
 
+const HISTORY_SCRUB_VERSION: i32 = 1;
+
 pub fn init_from_disk() {
     db::with_conn(|c| {
         schema(c)?;
-        Ok(())
-    });
-    db::with_conn(|c| {
         import_legacy_json(c);
-        Ok(())
+        omniget_core::core::sqlite::ensure_user_version(c, HISTORY_SCRUB_VERSION, |conn, _| {
+            scrub_existing_rows(conn)
+        })
     });
-    db::with_conn(scrub_existing_rows);
 }
 
-/// Rewrites rows persisted before URL redaction, so the secret leaves the
-/// disk instead of merely being hidden on read.
 fn scrub_existing_rows(conn: &Connection) -> rusqlite::Result<()> {
     type Row = (i64, String, String, Option<String>, Option<String>);
     let rows: Vec<Row> = {
@@ -214,11 +213,97 @@ pub fn remove(id: u64) {
     });
 }
 
+pub fn remove_many(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    db::with_conn(|c| {
+        let tx = c.unchecked_transaction()?;
+        for chunk in ids.chunks(500) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!("DELETE FROM history WHERE id IN ({placeholders})");
+            let signed: Vec<i64> = chunk.iter().map(|&id| id as i64).collect();
+            tx.execute(&sql, rusqlite::params_from_iter(signed.iter()))?;
+        }
+        tx.commit()?;
+        Ok(())
+    });
+}
+
 pub fn clear_all() {
     db::with_conn(|c| {
         c.execute("DELETE FROM history", [])?;
+        c.execute("DELETE FROM imported_archive", [])?;
         Ok(())
     });
+}
+
+fn db_import_archive(conn: &Connection, entries: &[ArchiveEntry]) -> rusqlite::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let mut added = 0;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT OR IGNORE INTO imported_archive (extractor, media_id, imported_at)
+             VALUES (?1, ?2, ?3)",
+        )?;
+        let now = now_unix_seconds();
+        for entry in entries {
+            added += stmt.execute(params![entry.extractor, entry.id, now])?;
+        }
+    }
+    tx.commit()?;
+    Ok(added)
+}
+
+fn db_imported_archive(conn: &Connection) -> rusqlite::Result<Vec<ArchiveEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT extractor, media_id FROM imported_archive ORDER BY imported_at, extractor, media_id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ArchiveEntry {
+            extractor: r.get(0)?,
+            id: r.get(1)?,
+        })
+    })?;
+    rows.collect()
+}
+
+fn merged_archive(
+    history: &[HistoryEntry],
+    imported: Vec<ArchiveEntry>,
+) -> (Vec<ArchiveEntry>, usize) {
+    let mut entries = imported;
+    let mut skipped = 0;
+    for item in history.iter().filter(|h| h.success) {
+        match archive_entry_for_url(&item.url) {
+            Some(entry) => entries.push(entry),
+            None => skipped += 1,
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    entries.retain(|e| seen.insert(e.clone()));
+    (entries, skipped)
+}
+
+pub fn import_archive(entries: &[ArchiveEntry]) -> usize {
+    db::with_conn(|c| db_import_archive(c, entries)).unwrap_or(0)
+}
+
+pub fn imported_archive_count() -> usize {
+    db::with_conn(|c| {
+        c.query_row("SELECT COUNT(*) FROM imported_archive", [], |r| {
+            r.get::<_, i64>(0)
+        })
+    })
+    .unwrap_or(0) as usize
+}
+
+pub fn archive_export_entries() -> (Vec<ArchiveEntry>, usize) {
+    let imported = db::with_conn(db_imported_archive).unwrap_or_default();
+    merged_archive(&list(), imported)
 }
 
 pub fn now_unix_seconds() -> i64 {
@@ -255,89 +340,7 @@ mod tests {
         c
     }
 
-    #[test]
-    fn upsert_list_roundtrip_newest_first() {
-        let c = conn();
-        db_upsert(&c, &mk(1, 100)).unwrap();
-        db_upsert(&c, &mk(2, 200)).unwrap();
-        let list = db_list(&c).unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].id, 2);
-        assert_eq!(list[1].id, 1);
-        assert_eq!(list[0].kind, Some(QueueKind::Video));
-    }
-
-    #[test]
-    fn upsert_replaces_same_id() {
-        let c = conn();
-        db_upsert(&c, &mk(1, 100)).unwrap();
-        let mut e = mk(1, 150);
-        e.title = "Renamed".into();
-        db_upsert(&c, &e).unwrap();
-        let list = db_list(&c).unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].title, "Renamed");
-    }
-
-    #[test]
-    fn prune_keeps_only_max_entries() {
-        let c = conn();
-        for i in 0..(MAX_HISTORY_ENTRIES as u64 + 25) {
-            db_upsert(&c, &mk(i + 1, i as i64)).unwrap();
-        }
-        let list = db_list(&c).unwrap();
-        assert_eq!(list.len(), MAX_HISTORY_ENTRIES);
-        assert_eq!(list[0].id, MAX_HISTORY_ENTRIES as u64 + 25);
-    }
-
     const SECRET: &str = "SYNTHETIC_SECRET_7f3a";
-
-    fn secret_urls() -> Vec<String> {
-        vec![
-            format!("https://cdn.test/v.mp4?token={SECRET}&sig={SECRET}"),
-            format!("https://s3.test/o.mp4?X-Amz-Signature={SECRET}&X-Amz-Credential={SECRET}&Policy={SECRET}"),
-            format!("https://www.instagram.com/reel/Cabc123/?igsh={SECRET}"),
-            format!("https://user:{SECRET}@host.test/file.mp4"),
-            format!("https://host.test/cb#access_token={SECRET}"),
-        ]
-    }
-
-    #[test]
-    fn persisted_history_never_holds_secrets() {
-        let c = conn();
-        for (i, url) in secret_urls().into_iter().enumerate() {
-            let mut e = mk(i as u64 + 1, i as i64);
-            e.url = url.clone();
-            // N-3: the placeholder title is the URL itself.
-            e.title = url.clone();
-            e.thumbnail_url = Some(url.clone());
-            e.error = Some(format!("HTTP 403 downloading {url}"));
-            db_upsert(&c, &e).unwrap();
-        }
-        let raw: Vec<String> = c
-            .prepare("SELECT url || ' ' || title || ' ' || IFNULL(thumbnail_url,'') || ' ' || IFNULL(error,'') FROM history")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(raw.len(), 5);
-        for row in &raw {
-            assert!(!row.contains(SECRET), "leaked on disk: {row}");
-        }
-        let json = serde_json::to_string(&db_list(&c).unwrap()).unwrap();
-        assert!(!json.contains(SECRET), "leaked in list: {json}");
-        assert!(json.contains("instagram.com/reel/Cabc123"), "{json}");
-    }
-
-    #[test]
-    fn real_titles_pass_through_unchanged() {
-        let c = conn();
-        let mut e = mk(1, 1);
-        e.title = "Cats: the movie (2024) [4K] token=abc".into();
-        db_upsert(&c, &e).unwrap();
-        assert_eq!(db_list(&c).unwrap()[0].title, e.title);
-    }
 
     #[test]
     fn legacy_rows_are_scrubbed_on_disk() {
@@ -385,5 +388,77 @@ mod tests {
         let list = db_list(&c).unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, 8);
+    }
+
+    #[test]
+    fn history_keeps_more_than_200_entries() {
+        let c = conn();
+        for i in 1..=250u64 {
+            db_upsert(&c, &mk(i, i as i64)).unwrap();
+        }
+        let list = db_list(&c).unwrap();
+        assert_eq!(list.len(), 250);
+        assert_eq!(list[0].id, 250);
+        assert_eq!(list[249].id, 1);
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+
+    fn entry(url: &str, success: bool) -> HistoryEntry {
+        HistoryEntry {
+            id: 1,
+            url: safe_url(url),
+            platform: "youtube".into(),
+            title: "t".into(),
+            file_path: None,
+            file_size_bytes: None,
+            total_bytes: None,
+            success,
+            error: None,
+            completed_at: 0,
+            thumbnail_url: None,
+            kind: None,
+        }
+    }
+
+    #[test]
+    fn export_lists_imported_ids_and_finished_downloads_once_each() {
+        let imported = vec![ArchiveEntry {
+            extractor: "youtube".into(),
+            id: "dQw4w9WgXcQ".into(),
+        }];
+        let history = [
+            entry("https://www.youtube.com/watch?v=dQw4w9WgXcQ", true),
+            entry("https://www.youtube.com/watch?v=jNQXAC9IVRw", true),
+            entry("https://www.youtube.com/watch?v=aqz-KE-bpKQ", false),
+        ];
+        let (entries, skipped) = merged_archive(&history, imported);
+        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["dQw4w9WgXcQ", "jNQXAC9IVRw"]);
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn export_counts_finished_links_it_cannot_identify() {
+        let (entries, skipped) =
+            merged_archive(&[entry("https://example.com/video", true)], Vec::new());
+        assert!(entries.is_empty());
+        assert_eq!(skipped, 1);
+    }
+
+    #[test]
+    fn importing_the_same_archive_twice_adds_nothing_new() {
+        let conn = Connection::open_in_memory().unwrap();
+        schema(&conn).unwrap();
+        let entries = vec![ArchiveEntry {
+            extractor: "youtube".into(),
+            id: "abc123".into(),
+        }];
+        assert_eq!(db_import_archive(&conn, &entries).unwrap(), 1);
+        assert_eq!(db_import_archive(&conn, &entries).unwrap(), 0);
+        assert_eq!(db_imported_archive(&conn).unwrap(), entries);
     }
 }

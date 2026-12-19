@@ -27,19 +27,23 @@ export function dismissChangelog(): void {
   localStorage.removeItem(CHANGELOG_BODY_KEY);
 }
 
-export function showChangelog(): void {
-  showDialog = true;
-}
-
-export function storeChangelogForUpdate(body: string, version: string): void {
-  localStorage.setItem(CHANGELOG_BODY_KEY, JSON.stringify({ body, version }));
+export function storeChangelogForUpdate(body: string, version: string): () => void {
+  // WHY: Windows exits on successful installation, so stage the notes before the native call.
+  const previous = localStorage.getItem(CHANGELOG_BODY_KEY);
+  const pending = JSON.stringify({ body, version });
+  localStorage.setItem(CHANGELOG_BODY_KEY, pending);
+  return () => {
+    if (localStorage.getItem(CHANGELOG_BODY_KEY) !== pending) return;
+    if (previous === null) localStorage.removeItem(CHANGELOG_BODY_KEY);
+    else localStorage.setItem(CHANGELOG_BODY_KEY, previous);
+  };
 }
 
 export async function initChangelog(): Promise<void> {
   try {
     currentVersion = await getVersion();
   } catch {
-    currentVersion = "0.10.1";
+    currentVersion = "1.0.4";
   }
 
   const lastSeen = localStorage.getItem(STORAGE_KEY);
@@ -69,33 +73,19 @@ export async function initChangelog(): Promise<void> {
 export async function fetchChangelog(): Promise<string> {
   if (changelogBody) return changelogBody;
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5_000);
   try {
-    const res = await fetch(
-      `https://api.github.com/repos/tonhowtf/omniget/releases/tags/v${currentVersion}`,
-      { headers: { Accept: "application/vnd.github.v3+json" } }
-    );
-    if (res.ok) {
-      const data = await res.json();
-      if (data.body) {
-        changelogBody = data.body;
-        return data.body;
-      }
+    const res = await fetch("https://getomniget.com/update/latest.json", { signal: controller.signal });
+    if (!res.ok) return "";
+    const data = await res.json();
+    if (data?.version === currentVersion && typeof data.notes === "string" && data.notes) {
+      changelogBody = data.notes;
+      return data.notes;
     }
-  } catch {}
-
-  try {
-    const res = await fetch(
-      "https://api.github.com/repos/tonhowtf/omniget/releases/latest",
-      { headers: { Accept: "application/vnd.github.v3+json" } }
-    );
-    if (res.ok) {
-      const data = await res.json();
-      if (data.body) {
-        changelogBody = data.body;
-        return data.body;
-      }
-    }
-  } catch {}
-
+  } catch {
+  } finally {
+    clearTimeout(timeout);
+  }
   return "";
 }

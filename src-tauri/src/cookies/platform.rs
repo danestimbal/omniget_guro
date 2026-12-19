@@ -1,11 +1,3 @@
-//! Map an HTTP domain to a `platform_kind` used by the UI and by plugin
-//! consumers. The mapping is deterministic and intentionally narrow — only
-//! platforms with first-class support get a dedicated kind; everything else
-//! falls back to `generic` and is identified by domain alone.
-//!
-//! Kept separate from `storage.rs` so the platform list can evolve without
-//! touching the on-disk format.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -25,6 +17,9 @@ pub enum PlatformKind {
     Reddit,
     Pinterest,
     Bluesky,
+    Udemy,
+    Hotmart,
+    Course,
     Generic,
 }
 
@@ -45,6 +40,9 @@ impl PlatformKind {
             PlatformKind::Reddit => "reddit",
             PlatformKind::Pinterest => "pinterest",
             PlatformKind::Bluesky => "bluesky",
+            PlatformKind::Udemy => "udemy",
+            PlatformKind::Hotmart => "hotmart",
+            PlatformKind::Course => "course",
             PlatformKind::Generic => "generic",
         }
     }
@@ -69,14 +67,27 @@ impl PlatformKind {
             "reddit.com" => PlatformKind::Reddit,
             "pinterest.com" => PlatformKind::Pinterest,
             "bsky.app" | "bsky.social" => PlatformKind::Bluesky,
+            "udemy.com" => PlatformKind::Udemy,
+            "hotmart.com" => PlatformKind::Hotmart,
+            "courseflix.net"
+            | "branas.io"
+            | "100tasks.com"
+            | "entregadigital.app.br"
+            | "fisicacomrenatobrito.com.br"
+            | "ggcheckout.com"
+            | "tle-eliminators.com"
+            | "teachable.com"
+            | "thinkific.com"
+            | "kajabi.com"
+            | "mykajabi.com"
+            | "skool.com"
+            | "rocketseat.com.br"
+            | "coursera.org" => PlatformKind::Course,
             _ => PlatformKind::Generic,
         }
     }
 }
 
-/// Second-level public suffixes where the registrable name is three labels
-/// long (`app.rocketseat.com.br` -> `rocketseat.com.br`). Without this the
-/// Cookie Manager filed every Brazilian site under one `com.br` bucket.
 const TWO_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
     "com.br", "net.br", "org.br", "edu.br", "gov.br", "art.br", "eng.br", "co.uk", "org.uk",
     "ac.uk", "gov.uk", "me.uk", "com.au", "net.au", "org.au", "edu.au", "co.jp", "ne.jp", "or.jp",
@@ -159,5 +170,29 @@ mod tests {
     #[test]
     fn root_handles_leading_dot() {
         assert_eq!(root_domain_of(".youtube.com"), "youtube.com");
+    }
+
+    #[test]
+    fn course_platforms_map_explicitly() {
+        assert_eq!(PlatformKind::from_domain("udemy.com"), PlatformKind::Udemy);
+        assert_eq!(
+            PlatformKind::from_domain("acme.udemy.com"),
+            PlatformKind::Udemy
+        );
+        assert_eq!(
+            PlatformKind::from_domain("consumer.hotmart.com"),
+            PlatformKind::Hotmart
+        );
+        assert_eq!(
+            PlatformKind::from_domain("www.courseflix.net"),
+            PlatformKind::Course
+        );
+        assert_eq!(
+            PlatformKind::from_domain("app.rocketseat.com.br"),
+            PlatformKind::Course
+        );
+        assert_eq!(PlatformKind::Udemy.as_str(), "udemy");
+        assert_eq!(PlatformKind::Hotmart.as_str(), "hotmart");
+        assert_eq!(PlatformKind::Course.as_str(), "course");
     }
 }

@@ -169,10 +169,10 @@ import { t } from "$lib/i18n";
       onblur={onSourceBlur}
       spellcheck="false"
       rows={Math.max(4, editingValue.split("\n").length)}
-      aria-label="Source do diagrama flowchart"
+      aria-label="Flowchart diagram source"
     ></textarea>
   {:else if renderState.kind === "idle"}
-    <p class="flowchart-state">Sem source. Clique em ‹/› para editar.</p>
+    <p class="flowchart-state">No source. Click ‹/› to edit.</p>
   {:else if renderState.kind === "loading"}
     <p class="flowchart-state">renderizando…</p>
   {:else if renderState.kind === "error"}

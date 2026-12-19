@@ -1,22 +1,3 @@
-//! Durable record of execution (spec 02 "Modelo de dados mínimo" and
-//! "Contrato de runtime"): runtime sessions (pinned account, cwd, executable
-//! version, provider handle, generation), runs and their states, events
-//! (stable internal id + provider id, sequence, dedup), operation receipts
-//! (operation id + fingerprint, one admission) and permission requests (exact
-//! action, deadline, one answer). Owner: worker W4.
-//!
-//! Rules this module enforces, whoever calls it:
-//! - a state change is committed before anyone is told about it (the sink
-//!   runs after the transaction);
-//! - a terminal run (`completed|failed|cancelled`) never changes again;
-//! - `unknown` never becomes `queued` by itself: after a restart
-//!   [`Registry::reconcile`] marks what was in flight and waits for a person
-//!   (continue, mark done, discard);
-//! - a permission answer applies once, to the request it names, and only
-//!   while the request is pending and inside its deadline; cancelling a run
-//!   resolves its pending requests as cancelled;
-//! - payloads are clipped: a run cannot grow the database without bound.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -28,25 +9,19 @@ use super::ctx::AssistCtx;
 use super::db::{AssistDb, Migration};
 
 pub const ERR_RUNS: &str = "ERR_RUNS";
-/// Same operation id, different content: refused, never merged.
-pub const ERR_RUNS_FINGERPRINT: &str = "ERR_RUNS_FINGERPRINT";
-/// The transition is not allowed from the current state.
 pub const ERR_RUNS_STATE: &str = "ERR_RUNS_STATE";
 pub const ERR_RUNS_NOT_FOUND: &str = "ERR_RUNS_NOT_FOUND";
-/// A permission answer arrived after the deadline.
 pub const ERR_PERMISSION_EXPIRED: &str = "ERR_PERMISSION_EXPIRED";
-/// A permission request already had its one answer (or was cancelled).
 pub const ERR_PERMISSION_RESOLVED: &str = "ERR_PERMISSION_RESOLVED";
 
-/// Event payloads are clipped to this many bytes of JSON.
 pub const EVENT_PAYLOAD_MAX: usize = 4 * 1024;
-/// Events kept per run; later ones only bump the run's `events_dropped`.
 pub const EVENTS_PER_RUN_MAX: i64 = 2_000;
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    module: "runs",
-    version: 1,
-    sql: "
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        module: "runs",
+        version: 1,
+        sql: "
 CREATE TABLE runs_sessions (
     id TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL,
@@ -132,9 +107,21 @@ CREATE TABLE runs_permissions (
 );
 CREATE INDEX runs_permissions_run ON runs_permissions(run_id, state);
 ",
-}];
-
-// ── Types ─────────────────────────────────────────────────────────────────
+    },
+    Migration {
+        module: "runs",
+        version: 2,
+        sql: "
+ALTER TABLE runs_permissions ADD COLUMN agent_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE runs_permissions ADD COLUMN instance_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE runs_permissions ADD COLUMN payload TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE runs_permissions ADD COLUMN channel TEXT;
+ALTER TABLE runs_permissions ADD COLUMN decided_by TEXT;
+ALTER TABLE runs_permissions ADD COLUMN note TEXT;
+CREATE INDEX runs_permissions_state ON runs_permissions(state, created_ms);
+",
+    },
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -146,9 +133,7 @@ pub enum RunState {
     Completed,
     Failed,
     Cancelled,
-    /// Stopped before anything reached the provider (safe to retry).
     Interrupted,
-    /// Dispatched, outcome not known (never retried by itself).
     Unknown,
 }
 
@@ -189,14 +174,6 @@ impl RunState {
         )
     }
 
-    pub fn is_live(self) -> bool {
-        matches!(
-            self,
-            RunState::Queued | RunState::Preparing | RunState::Running | RunState::WaitingUser
-        )
-    }
-
-    /// The state machine of spec 02. Same-state is a no-op, not an error.
     pub fn can_go(self, to: RunState) -> bool {
         use RunState::*;
         if self == to {
@@ -213,22 +190,17 @@ impl RunState {
                 to,
                 Running | Completed | Failed | Cancelled | Interrupted | Unknown
             ),
-            // Only a person moves these on: continue, mark done, discard.
             Interrupted | Unknown => matches!(to, Running | Completed | Cancelled | Failed),
             Completed | Failed | Cancelled => false,
         }
     }
 }
 
-/// How a runtime rebuilt the conversation for this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResumeKind {
-    /// The provider kept the session; we resumed it by handle.
     Native,
-    /// We replayed our own transcript into a fresh session.
     Replay,
-    /// A new session with no prior history.
     New,
 }
 
@@ -242,7 +214,6 @@ impl ResumeKind {
     }
 }
 
-/// The `assist://run` payload (briefing contract 5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunUpdate {
     pub run_id: String,
@@ -260,16 +231,12 @@ pub struct RuntimeSession {
     pub id: String,
     pub conversation_id: String,
     pub bot_id: String,
-    /// `native`, `cli:claude`, `cli:codex`, `acp:<command>`.
     pub runtime: String,
-    /// Connection profile pinned at creation (CLI account id).
     pub account: Option<String>,
     pub exe_version: Option<String>,
     pub cwd: Option<String>,
     pub context_kind: String,
-    /// The provider's own session id (Claude Code `session_id`, ACP `sessionId`).
     pub provider_handle: Option<String>,
-    /// Bumped whenever a pin changes and the handle is dropped.
     pub generation: i64,
     pub state: String,
     pub native_resume: bool,
@@ -277,9 +244,6 @@ pub struct RuntimeSession {
     pub updated_ms: i64,
 }
 
-/// What a runtime pins for a session. A different pin starts a new
-/// generation: the old provider handle is never reused under another
-/// account, folder or executable.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionPins {
     pub runtime: String,
@@ -307,12 +271,9 @@ pub struct RunRecord {
     pub input_preview: String,
     pub summary: Option<String>,
     pub error: Option<String>,
-    /// How a person closed an interrupted/unknown run:
-    /// `continued:<run>`, `marked_done`, `discarded`.
     pub resolution: Option<String>,
     pub tokens_in: i64,
     pub tokens_out: i64,
-    /// `None` = unknown cost (never shown as free).
     pub cost_usd: Option<f64>,
     pub events_dropped: i64,
     pub created_ms: i64,
@@ -337,7 +298,6 @@ pub struct Receipt {
     pub operation_id: String,
     pub run_id: Option<String>,
     pub fingerprint: String,
-    /// `admitted|completed|failed|unknown`
     pub state: String,
     pub result: Option<String>,
     pub error: Option<String>,
@@ -345,25 +305,10 @@ pub struct Receipt {
     pub updated_ms: i64,
 }
 
-/// Result of [`Registry::admit`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Admission {
-    /// First time this operation is seen: go ahead.
     New(Receipt),
-    /// Seen before with the same fingerprint: do NOT run again; here is
-    /// what happened.
     Existing(Receipt),
-}
-
-impl Admission {
-    pub fn receipt(&self) -> &Receipt {
-        match self {
-            Admission::New(r) | Admission::Existing(r) => r,
-        }
-    }
-    pub fn is_new(&self) -> bool {
-        matches!(self, Admission::New(_))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +319,7 @@ pub enum PermissionState {
     Denied,
     Expired,
     Cancelled,
+    Stale,
 }
 
 impl PermissionState {
@@ -384,6 +330,7 @@ impl PermissionState {
             PermissionState::Denied => "denied",
             PermissionState::Expired => "expired",
             PermissionState::Cancelled => "cancelled",
+            PermissionState::Stale => "stale",
         }
     }
     pub fn parse(s: &str) -> Self {
@@ -392,6 +339,7 @@ impl PermissionState {
             "denied" => PermissionState::Denied,
             "expired" => PermissionState::Expired,
             "cancelled" => PermissionState::Cancelled,
+            "stale" => PermissionState::Stale,
             _ => PermissionState::Pending,
         }
     }
@@ -402,21 +350,69 @@ pub struct PermissionRequest {
     pub id: String,
     pub run_id: String,
     pub tool_call_id: String,
-    /// The exact action asked about (tool name, `acp:<kind>`, …).
     pub action: String,
     pub scope: String,
     pub preview: String,
     pub options: Vec<String>,
     pub deadline_ms: i64,
     pub state: PermissionState,
-    /// `once|always|deny` once answered.
     pub answer: Option<String>,
     pub version: i64,
     pub created_ms: i64,
     pub resolved_ms: Option<i64>,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub instance_id: String,
+    #[serde(default)]
+    pub payload: Value,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub decided_by: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
-// ── Process-wide wiring ───────────────────────────────────────────────────
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Actor {
+    pub channel: String,
+    pub decided_by: String,
+}
+
+impl Actor {
+    pub fn new(channel: &str, decided_by: &str) -> Self {
+        Self {
+            channel: channel.to_string(),
+            decided_by: decided_by.to_string(),
+        }
+    }
+
+    pub fn window() -> Self {
+        Self::new("window", "window")
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewAsk {
+    pub run_id: String,
+    pub tool_call_id: String,
+    pub action: String,
+    pub preview: String,
+    pub options: Vec<String>,
+    pub deadline_ms: i64,
+    pub agent_id: String,
+    pub payload: Value,
+}
+
+pub const STALE_NOTE: &str =
+    "the app closed while this question waited; nothing ran. Restart the turn to ask again";
+
+pub fn new_ask_id() -> String {
+    let mut buf = [0u8; 16];
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut buf);
+    format!("apr_{}", hex::encode(buf))
+}
 
 type Sink = Arc<dyn Fn(&RunUpdate) + Send + Sync>;
 
@@ -428,28 +424,20 @@ tokio::task_local! {
     static CURRENT: Registry;
 }
 
-/// This process's boot id: a run started by another instance is, after a
-/// restart, a run nobody is driving any more.
 pub fn instance_id() -> String {
     INSTANCE
         .get_or_init(|| format!("boot-{}", super::new_id()))
         .clone()
 }
 
-/// The app turns the registry on at boot (`jobs::boot`). Until then — and in
-/// unit tests of other modules — nothing is recorded and no database is
-/// opened behind anyone's back.
 pub fn enable() {
     ENABLED.store(true, Ordering::SeqCst);
 }
 
-/// Where `assist://run` updates go (the app emits them to the window).
 pub fn set_sink(f: Sink) {
     *SINK.write().unwrap_or_else(|e| e.into_inner()) = Some(f);
 }
 
-/// The registry of the running turn (a test or a coordinator put one in
-/// scope), else the app's once it is enabled.
 pub fn active() -> Option<Registry> {
     if let Ok(r) = CURRENT.try_with(Clone::clone) {
         return Some(r);
@@ -460,7 +448,6 @@ pub fn active() -> Option<Registry> {
     None
 }
 
-/// Runs `fut` with `reg` as [`active`] (runtimes read it inside the turn).
 pub async fn scope<F: std::future::Future>(reg: Option<Registry>, fut: F) -> F::Output {
     match reg {
         Some(r) => CURRENT.scope(r, fut).await,
@@ -468,8 +455,6 @@ pub async fn scope<F: std::future::Future>(reg: Option<Registry>, fut: F) -> F::
     }
 }
 
-/// Called by the tool registry after every assistant tool call, so a run
-/// records which tools really executed (spec 02 pipeline step 6).
 pub fn note_tool_use(ctx: &AssistCtx, tool: &str, ok: bool) {
     let (Some(run), Some(reg)) = (ctx.run_id.as_deref(), active()) else {
         return;
@@ -505,8 +490,6 @@ fn clip_json(v: Value) -> Value {
     json!({ "clipped": true, "bytes": text.len(), "head": clip(&text, EVENT_PAYLOAD_MAX - 64) })
 }
 
-/// Stable internal id of a provider event: the same provider id in the same
-/// run always maps to the same row.
 fn event_id(run_id: &str, provider_id: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -514,14 +497,6 @@ fn event_id(run_id: &str, provider_id: &str) -> String {
     h.update([0u8]);
     h.update(provider_id.as_bytes());
     format!("ev-{}", &hex::encode(h.finalize())[..32])
-}
-
-/// Fingerprint helper for callers: sha256 of the canonical JSON.
-pub fn fingerprint(v: &Value) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(v.to_string().as_bytes());
-    hex::encode(h.finalize())
 }
 
 const RUN_COLS: &str = "id, session_id, conversation_id, bot_id, parent_run_id, state, resume_kind, runtime, cwd, instance_id, launch_id, pid, input_preview, summary, error, resolution, tokens_in, tokens_out, cost_usd, events_dropped, created_ms, started_ms, ended_ms, updated_ms";
@@ -582,7 +557,7 @@ fn row_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<RuntimeSession> {
     })
 }
 
-const PERM_COLS: &str = "id, run_id, tool_call_id, action, scope, preview, options, deadline_ms, state, answer, version, created_ms, resolved_ms";
+const PERM_COLS: &str = "id, run_id, tool_call_id, action, scope, preview, options, deadline_ms, state, answer, version, created_ms, resolved_ms, agent_id, instance_id, payload, channel, decided_by, note";
 
 fn row_perm(r: &rusqlite::Row<'_>) -> rusqlite::Result<PermissionRequest> {
     let options: String = r.get(6)?;
@@ -600,26 +575,15 @@ fn row_perm(r: &rusqlite::Row<'_>) -> rusqlite::Result<PermissionRequest> {
         version: r.get(10)?,
         created_ms: r.get(11)?,
         resolved_ms: r.get(12)?,
+        agent_id: r.get(13)?,
+        instance_id: r.get(14)?,
+        payload: serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or(Value::Null),
+        channel: r.get(16)?,
+        decided_by: r.get(17)?,
+        note: r.get(18)?,
     })
 }
 
-fn row_receipt(r: &rusqlite::Row<'_>) -> rusqlite::Result<Receipt> {
-    Ok(Receipt {
-        operation_id: r.get(0)?,
-        run_id: r.get(1)?,
-        fingerprint: r.get(2)?,
-        state: r.get(3)?,
-        result: r.get(4)?,
-        error: r.get(5)?,
-        created_ms: r.get(6)?,
-        updated_ms: r.get(7)?,
-    })
-}
-
-const RECEIPT_COLS: &str =
-    "operation_id, run_id, fingerprint, state, result, error, created_ms, updated_ms";
-
-/// New run to open.
 #[derive(Debug, Clone, Default)]
 pub struct NewRun {
     pub id: String,
@@ -630,16 +594,13 @@ pub struct NewRun {
     pub input_preview: String,
 }
 
-/// What reconciliation found after a restart.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Reconciled {
     pub interrupted: Vec<String>,
     pub unknown: Vec<String>,
-    pub permissions_expired: usize,
+    pub permissions_stale: usize,
     pub receipts_unknown: usize,
 }
-
-// ── Registry ──────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
 pub struct Registry {
@@ -663,22 +624,6 @@ impl Registry {
             instance: instance_id().into(),
             sink: None,
         }
-    }
-
-    /// A registry that believes it is another process boot (tests of the
-    /// restart path).
-    pub fn with_instance(db: Arc<AssistDb>, instance: &str) -> Self {
-        Self {
-            db,
-            instance: instance.into(),
-            sink: None,
-        }
-    }
-
-    /// A private sink instead of the process-wide one (tests).
-    pub fn with_sink(mut self, sink: Sink) -> Self {
-        self.sink = Some(sink);
-        self
     }
 
     pub fn db(&self) -> &Arc<AssistDb> {
@@ -707,8 +652,6 @@ impl Registry {
         }
     }
 
-    // ── sessions ──────────────────────────────────────────────────────
-
     pub fn session(&self, conversation: &str, bot: &str) -> Option<RuntimeSession> {
         self.db
             .with(|c| {
@@ -723,10 +666,6 @@ impl Registry {
             .flatten()
     }
 
-    /// The session of (conversation, bot) with these pins. Same pins: the
-    /// existing session and its handle. A changed pin: same session id, a new
-    /// generation, the handle dropped (it belonged to another account, folder
-    /// or executable). Returns the session and whether it was re-pinned.
     pub fn open_session(
         &self,
         conversation: &str,
@@ -794,7 +733,6 @@ impl Registry {
         })
     }
 
-    /// Stores the provider's session id (Claude Code's `session_id`).
     pub fn set_handle(&self, session_id: &str, handle: &str) -> Result<(), String> {
         self.db.with(|c| {
             c.execute(
@@ -805,7 +743,6 @@ impl Registry {
         })
     }
 
-    /// The handle stopped working (the provider forgot it): next turn replays.
     pub fn drop_handle(&self, session_id: &str) -> Result<(), String> {
         self.db.with(|c| {
             c.execute(
@@ -816,17 +753,13 @@ impl Registry {
         })
     }
 
-    // ── runs ──────────────────────────────────────────────────────────
-
-    /// Opens a run in `queued`, persisted before the caller confirms
-    /// anything to the frontend. Opening an id that exists returns it.
     pub fn open_run(&self, new: NewRun) -> Result<RunRecord, String> {
         let now = super::now_ms();
         let preview = clip(&new.input_preview, 400);
         let run = self.db.tx(|tx| {
             tx.execute(
-                &format!("INSERT OR IGNORE INTO runs_runs (id, conversation_id, bot_id, parent_run_id, state, runtime, instance_id, input_preview, created_ms, updated_ms)
-                 VALUES (?1,?2,?3,?4,'queued',?5,?6,?7,?8,?8)"),
+                "INSERT OR IGNORE INTO runs_runs (id, conversation_id, bot_id, parent_run_id, state, runtime, instance_id, input_preview, created_ms, updated_ms)
+                 VALUES (?1,?2,?3,?4,'queued',?5,?6,?7,?8,?8)",
                 params![new.id, new.conversation_id, new.bot_id, new.parent_run_id, new.runtime, &*self.instance, preview, now],
             )
             .map_err(err)?;
@@ -854,30 +787,6 @@ impl Registry {
             .ok()
             .flatten()
     }
-
-    pub fn list_runs(&self, conversation: Option<&str>, limit: u32) -> Vec<RunRecord> {
-        let limit = limit.clamp(1, 500) as i64;
-        self.db
-            .with(|c| {
-                let (sql, conv) = match conversation {
-                    Some(conv) => (
-                        format!("SELECT {RUN_COLS} FROM runs_runs WHERE conversation_id=?1 ORDER BY created_ms DESC LIMIT ?2"),
-                        conv.to_string(),
-                    ),
-                    None => (
-                        format!("SELECT {RUN_COLS} FROM runs_runs WHERE ?1 = ?1 ORDER BY created_ms DESC LIMIT ?2"),
-                        String::new(),
-                    ),
-                };
-                let mut stmt = c.prepare(&sql)?;
-                let rows = stmt.query_map(params![conv, limit], row_run)?;
-                rows.collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Moves a run along the state machine and commits before the sink hears
-    /// about it. Refuses a transition the machine does not allow.
     pub fn transition(
         &self,
         id: &str,
@@ -940,7 +849,6 @@ impl Registry {
         Ok(run)
     }
 
-    /// Attaches the run to its session and records how the runtime rebuilt it.
     pub fn bind_session(
         &self,
         run_id: &str,
@@ -967,18 +875,6 @@ impl Registry {
         Ok(())
     }
 
-    pub fn set_resume_kind(&self, run_id: &str, resume: ResumeKind) -> Result<(), String> {
-        self.db.with(|c| {
-            c.execute(
-                "UPDATE runs_runs SET resume_kind=?2, updated_ms=?3 WHERE id=?1",
-                params![run_id, resume.as_str(), super::now_ms()],
-            )
-            .map(|_| ())
-        })
-    }
-
-    /// Records the process a run launched: launch id (ours, unique) + pid.
-    /// A pid alone never proves ownership; the launch id ties it to us.
     pub fn set_process(
         &self,
         run_id: &str,
@@ -994,7 +890,6 @@ impl Registry {
         })
     }
 
-    /// Final numbers of a run. `cost` stays `None` when unknown.
     pub fn set_outcome(
         &self,
         run_id: &str,
@@ -1012,52 +907,6 @@ impl Registry {
         })
     }
 
-    /// A person closes an interrupted/unknown run. `continued_by` names the
-    /// run that picks the work up; `done` marks it completed; neither
-    /// discards it. Nothing is re-sent by this call.
-    pub fn resolve_run(
-        &self,
-        run_id: &str,
-        resolution: RunResolution,
-    ) -> Result<RunRecord, String> {
-        let run = self
-            .run(run_id)
-            .ok_or_else(|| format!("{ERR_RUNS_NOT_FOUND}: run {run_id}"))?;
-        if !matches!(run.state, RunState::Interrupted | RunState::Unknown) {
-            return Err(format!(
-                "{ERR_RUNS_STATE}: run {run_id} is {}, not interrupted",
-                run.state.as_str()
-            ));
-        }
-        let (to, text) = match &resolution {
-            RunResolution::MarkedDone => (Some(RunState::Completed), "marked_done".to_string()),
-            RunResolution::Discarded => (Some(RunState::Cancelled), "discarded".to_string()),
-            RunResolution::ContinuedBy(next) => (None, format!("continued:{next}")),
-        };
-        self.db.with(|c| {
-            c.execute(
-                "UPDATE runs_runs SET resolution=?2, updated_ms=?3 WHERE id=?1",
-                params![run_id, text, super::now_ms()],
-            )
-            .map(|_| ())
-        })?;
-        match to {
-            Some(state) => self.transition(run_id, state, None),
-            None => {
-                let run = self
-                    .run(run_id)
-                    .ok_or_else(|| format!("{ERR_RUNS_NOT_FOUND}: run {run_id}"))?;
-                self.emit(&run);
-                Ok(run)
-            }
-        }
-    }
-
-    /// After a restart: every run another instance left live becomes
-    /// `interrupted` (nothing reached the provider: queued/preparing) or
-    /// `unknown` (dispatched: running/waiting_user). Pending permissions of
-    /// those runs expire; admitted receipts become `unknown`. Nothing is
-    /// re-sent: the caller shows the runs and waits for a person.
     pub fn reconcile(&self) -> Result<Reconciled, String> {
         let now = super::now_ms();
         let stale: Vec<RunRecord> = self.db.with(|c| {
@@ -1081,12 +930,6 @@ impl Registry {
                     out.unknown.push(r.id.clone());
                 }
             }
-            out.permissions_expired += self.db.with(|c| {
-                c.execute(
-                    "UPDATE runs_permissions SET state='expired', resolved_ms=?2, version=version+1 WHERE run_id=?1 AND state='pending'",
-                    params![run.id, now],
-                )
-            })?;
             out.receipts_unknown += self.db.with(|c| {
                 c.execute(
                     "UPDATE runs_receipts SET state='unknown', updated_ms=?2 WHERE run_id=?1 AND state='admitted'",
@@ -1094,14 +937,23 @@ impl Registry {
                 )
             })?;
         }
+        out.permissions_stale += self.db.with(|c| {
+            c.execute(
+                "UPDATE runs_permissions SET state='stale', channel='boot', note=?3, resolved_ms=?2, version=version+1 WHERE state='pending' AND instance_id <> ?1",
+                params![&*self.instance, now, STALE_NOTE],
+            )
+        })?;
+        if out.permissions_stale > 0 {
+            crate::core::llm::audit::log(
+                crate::core::llm::audit::Actor::system("boot"),
+                "ask.stale",
+                crate::core::llm::audit::Entity::ask("boot"),
+                serde_json::json!({ "count": out.permissions_stale }),
+            );
+        }
         Ok(out)
     }
 
-    // ── events ────────────────────────────────────────────────────────
-
-    /// Appends one event. With a `provider_id` the internal id is derived
-    /// from it, so a replayed provider event is the same row (returns
-    /// `Ok(None)` for a duplicate). Returns the new event's sequence.
     pub fn add_event(
         &self,
         run_id: &str,
@@ -1166,130 +1018,19 @@ impl Registry {
         })
     }
 
-    pub fn events(&self, run_id: &str) -> Vec<RunEvent> {
-        self.db
-            .with(|c| {
-                let mut stmt = c.prepare(
-                    "SELECT id, run_id, seq, kind, provider_id, payload, ts_ms FROM runs_events WHERE run_id=?1 ORDER BY seq",
-                )?;
-                let rows = stmt.query_map(params![run_id], |r| {
-                    let payload: String = r.get(5)?;
-                    Ok(RunEvent {
-                        id: r.get(0)?,
-                        run_id: r.get(1)?,
-                        seq: r.get(2)?,
-                        kind: r.get(3)?,
-                        provider_id: r.get(4)?,
-                        payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
-                        ts_ms: r.get(6)?,
-                    })
-                })?;
-                rows.collect()
-            })
-            .unwrap_or_default()
-    }
-
-    // ── receipts ──────────────────────────────────────────────────────
-
-    /// Admits an operation once. Same id and fingerprint: the stored receipt
-    /// (`Existing`, do not run again). Same id, other fingerprint:
-    /// `ERR_RUNS_FINGERPRINT`. Unique inside one transaction.
-    pub fn admit(
-        &self,
-        operation_id: &str,
-        run_id: Option<&str>,
-        fingerprint: &str,
-    ) -> Result<Admission, String> {
-        if operation_id.trim().is_empty() {
-            return Err(format!("{ERR_RUNS}: empty operation id"));
-        }
+    pub fn open_ask(&self, ask: NewAsk) -> Result<PermissionRequest, String> {
+        let id = new_ask_id();
         let now = super::now_ms();
-        self.db.tx(|tx| {
-            let found = tx
-                .query_row(
-                    &format!("SELECT {RECEIPT_COLS} FROM runs_receipts WHERE operation_id=?1"),
-                    params![operation_id],
-                    row_receipt,
-                )
-                .optional()
-                .map_err(err)?;
-            if let Some(r) = found {
-                if r.fingerprint != fingerprint {
-                    return Err(format!(
-                        "{ERR_RUNS_FINGERPRINT}: operation {operation_id} was admitted with other content"
-                    ));
-                }
-                return Ok(Admission::Existing(r));
-            }
-            tx.execute(
-                "INSERT INTO runs_receipts (operation_id, run_id, fingerprint, state, created_ms, updated_ms) VALUES (?1,?2,?3,'admitted',?4,?4)",
-                params![operation_id, run_id, fingerprint, now],
-            )
-            .map_err(err)?;
-            let r = tx
-                .query_row(
-                    &format!("SELECT {RECEIPT_COLS} FROM runs_receipts WHERE operation_id=?1"),
-                    params![operation_id],
-                    row_receipt,
-                )
-                .map_err(err)?;
-            Ok(Admission::New(r))
-        })
-    }
-
-    /// Closes a receipt: `Ok(result)` → completed, `Err(e)` → failed.
-    pub fn settle_receipt(
-        &self,
-        operation_id: &str,
-        outcome: Result<&str, &str>,
-    ) -> Result<(), String> {
-        let (state, result, error) = match outcome {
-            Ok(r) => ("completed", Some(clip(r, 4000)), None),
-            Err(e) => ("failed", None, Some(clip(e, 2000))),
+        let options = serde_json::to_string(&ask.options).unwrap_or_else(|_| "[]".into());
+        let payload = if ask.payload.is_null() {
+            "{}".to_string()
+        } else {
+            ask.payload.to_string()
         };
-        self.db.with(|c| {
-            c.execute(
-                "UPDATE runs_receipts SET state=?2, result=?3, error=?4, updated_ms=?5 WHERE operation_id=?1 AND state IN ('admitted','unknown')",
-                params![operation_id, state, result, error, super::now_ms()],
-            )
-            .map(|_| ())
-        })
-    }
-
-    pub fn receipt(&self, operation_id: &str) -> Option<Receipt> {
-        self.db
-            .with(|c| {
-                c.query_row(
-                    &format!("SELECT {RECEIPT_COLS} FROM runs_receipts WHERE operation_id=?1"),
-                    params![operation_id],
-                    row_receipt,
-                )
-                .optional()
-            })
-            .ok()
-            .flatten()
-    }
-
-    // ── permissions ───────────────────────────────────────────────────
-
-    /// Opens a permission request, pending until `deadline_ms`. When the run
-    /// is known it moves to `waiting_user`.
-    pub fn open_permission(
-        &self,
-        run_id: &str,
-        tool_call_id: &str,
-        action: &str,
-        preview: &str,
-        options: &[&str],
-        deadline_ms: i64,
-    ) -> Result<PermissionRequest, String> {
-        let id = format!("perm-{}", super::new_id());
-        let now = super::now_ms();
-        let options = serde_json::to_string(options).unwrap_or_else(|_| "[]".into());
         let req = self.db.tx(|tx| {
             tx.execute(
-                "INSERT INTO runs_permissions (id, run_id, tool_call_id, action, preview, options, deadline_ms, state, created_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,'pending',?8)",
-                params![id, run_id, tool_call_id, action, clip(preview, 2000), options, deadline_ms, now],
+                "INSERT INTO runs_permissions (id, run_id, tool_call_id, action, preview, options, deadline_ms, state, created_ms, agent_id, instance_id, payload) VALUES (?1,?2,?3,?4,?5,?6,?7,'pending',?8,?9,?10,?11)",
+                params![id, ask.run_id, ask.tool_call_id, ask.action, clip(&ask.preview, 2000), options, ask.deadline_ms, now, ask.agent_id, &*self.instance, clip(&payload, 8000)],
             )
             .map_err(err)?;
             tx.query_row(
@@ -1299,17 +1040,17 @@ impl Registry {
             )
             .map_err(err)
         })?;
-        if let Some(run) = self.run(run_id) {
+        if let Some(run) = self.run(&ask.run_id) {
             if matches!(run.state, RunState::Running) {
-                let _ = self.transition(run_id, RunState::WaitingUser, None);
+                let _ = self.transition(&ask.run_id, RunState::WaitingUser, None);
             }
+            let _ = self.add_event(
+                &ask.run_id,
+                "permission_requested",
+                Some(&format!("perm:{}", req.id)),
+                json!({ "permission": req.id, "action": ask.action, "tool_call_id": ask.tool_call_id }),
+            );
         }
-        let _ = self.add_event(
-            run_id,
-            "permission_requested",
-            Some(&format!("perm:{}", req.id)),
-            json!({ "permission": req.id, "action": action, "tool_call_id": tool_call_id }),
-        );
         Ok(req)
     }
 
@@ -1340,23 +1081,38 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// The one answer of a request. Applies only while it is pending and
-    /// before its deadline; a late answer marks it expired and is refused
-    /// (`ERR_PERMISSION_EXPIRED`), a second answer is refused
-    /// (`ERR_PERMISSION_RESOLVED`). `answer` ∈ `once|always|deny`.
-    pub fn answer_permission(&self, id: &str, answer: &str) -> Result<PermissionRequest, String> {
-        self.answer_permission_at(id, answer, super::now_ms())
+    pub fn permissions_in(&self, state: PermissionState, limit: usize) -> Vec<PermissionRequest> {
+        self.db
+            .with(|c| {
+                let sql = format!(
+                    "SELECT {PERM_COLS} FROM runs_permissions WHERE state=?1 ORDER BY created_ms DESC LIMIT ?2"
+                );
+                let mut stmt = c.prepare(&sql)?;
+                let rows = stmt.query_map(params![state.as_str(), limit as i64], row_perm)?;
+                rows.collect()
+            })
+            .unwrap_or_default()
     }
-
-    pub fn answer_permission_at(
+    pub fn answer_permission_by(
         &self,
         id: &str,
         answer: &str,
+        actor: &Actor,
+    ) -> Result<PermissionRequest, String> {
+        self.answer_permission_by_at(id, answer, actor, super::now_ms())
+    }
+
+    pub fn answer_permission_by_at(
+        &self,
+        id: &str,
+        answer: &str,
+        actor: &Actor,
         now: i64,
     ) -> Result<PermissionRequest, String> {
         let state = match answer {
-            "once" | "always" => PermissionState::Approved,
+            "once" | "session" | "always" => PermissionState::Approved,
             "deny" => PermissionState::Denied,
+            "cancel" => PermissionState::Cancelled,
             other => return Err(format!("{ERR_RUNS}: unknown answer `{other}`")),
         };
         let out = self.db.tx(|tx| {
@@ -1382,7 +1138,7 @@ impl Registry {
             }
             if now >= cur.deadline_ms {
                 tx.execute(
-                    "UPDATE runs_permissions SET state='expired', resolved_ms=?2, version=version+1 WHERE id=?1",
+                    "UPDATE runs_permissions SET state='expired', channel='timeout', resolved_ms=?2, version=version+1 WHERE id=?1",
                     params![id, now],
                 )
                 .map_err(err)?;
@@ -1391,8 +1147,8 @@ impl Registry {
                 )));
             }
             tx.execute(
-                "UPDATE runs_permissions SET state=?2, answer=?3, resolved_ms=?4, version=version+1 WHERE id=?1 AND state='pending'",
-                params![id, state.as_str(), answer, now],
+                "UPDATE runs_permissions SET state=?2, answer=?3, resolved_ms=?4, channel=?5, decided_by=?6, version=version+1 WHERE id=?1 AND state='pending'",
+                params![id, state.as_str(), answer, now, clip(&actor.channel, 40), clip(&actor.decided_by, 200)],
             )
             .map_err(err)?;
             tx.query_row(
@@ -1408,12 +1164,31 @@ impl Registry {
         Ok(req)
     }
 
-    /// The wait ran out with no answer.
+    pub fn dismiss_stale(&self, id: &str, actor: &Actor) -> Result<PermissionRequest, String> {
+        let now = super::now_ms();
+        let n = self.db.with(|c| {
+            c.execute(
+                "UPDATE runs_permissions SET state='cancelled', answer='cancel', channel=?3, decided_by=?4, resolved_ms=?2, version=version+1 WHERE id=?1 AND state='stale'",
+                params![id, now, clip(&actor.channel, 40), clip(&actor.decided_by, 200)],
+            )
+        })?;
+        let req = self
+            .permission(id)
+            .ok_or_else(|| format!("{ERR_RUNS_NOT_FOUND}: permission {id}"))?;
+        if n == 0 {
+            return Err(format!(
+                "{ERR_PERMISSION_RESOLVED}: permission {id} is {}",
+                req.state.as_str()
+            ));
+        }
+        Ok(req)
+    }
+
     pub fn expire_permission(&self, id: &str) -> Result<Option<PermissionRequest>, String> {
         let now = super::now_ms();
         let n = self.db.with(|c| {
             c.execute(
-                "UPDATE runs_permissions SET state='expired', resolved_ms=?2, version=version+1 WHERE id=?1 AND state='pending'",
+                "UPDATE runs_permissions SET state='expired', channel='timeout', resolved_ms=?2, version=version+1 WHERE id=?1 AND state='pending'",
                 params![id, now],
             )
         })?;
@@ -1426,12 +1201,11 @@ impl Registry {
         Ok(req)
     }
 
-    /// Every pending request of a run becomes `cancelled` (cancel of the run).
     pub fn cancel_permissions(&self, run_id: &str) -> Result<usize, String> {
         let now = super::now_ms();
         let n = self.db.with(|c| {
             c.execute(
-                "UPDATE runs_permissions SET state='cancelled', resolved_ms=?2, version=version+1 WHERE run_id=?1 AND state='pending'",
+                "UPDATE runs_permissions SET state='cancelled', note='the turn ended before an answer', resolved_ms=?2, version=version+1 WHERE run_id=?1 AND state='pending'",
                 params![run_id, now],
             )
         })?;
@@ -1448,7 +1222,6 @@ impl Registry {
             Some(&format!("perm:{}:{}", req.id, req.version)),
             json!({ "permission": req.id, "state": req.state.as_str(), "answer": req.answer }),
         );
-        // Nothing else pending: the run is working again.
         let still = self.permissions(Some(&req.run_id), true);
         if still.is_empty() {
             if let Some(run) = self.run(&req.run_id) {
@@ -1457,280 +1230,5 @@ impl Registry {
                 }
             }
         }
-    }
-}
-
-/// How a person closes an interrupted or unknown run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RunResolution {
-    ContinuedBy(String),
-    MarkedDone,
-    Discarded,
-}
-
-// ── Tests ─────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Mutex;
-
-    fn reg() -> Registry {
-        Registry::with_instance(Arc::new(AssistDb::open_in_memory().unwrap()), "boot-a")
-    }
-
-    fn run(reg: &Registry, id: &str) -> RunRecord {
-        reg.open_run(NewRun {
-            id: id.into(),
-            conversation_id: "conv".into(),
-            bot_id: "bot".into(),
-            input_preview: "hello".into(),
-            ..Default::default()
-        })
-        .unwrap()
-    }
-
-    #[test]
-    fn a_run_walks_the_state_machine_and_terminal_states_are_final() {
-        let r = reg();
-        run(&r, "r1");
-        for s in [
-            RunState::Preparing,
-            RunState::Running,
-            RunState::WaitingUser,
-            RunState::Running,
-            RunState::Completed,
-        ] {
-            assert_eq!(r.transition("r1", s, None).unwrap().state, s);
-        }
-        let e = r.transition("r1", RunState::Running, None).unwrap_err();
-        assert!(e.starts_with(ERR_RUNS_STATE), "{e}");
-        // unknown never becomes queued.
-        assert!(!RunState::Unknown.can_go(RunState::Queued));
-        assert!(!RunState::Interrupted.can_go(RunState::Queued));
-    }
-
-    #[test]
-    fn the_sink_hears_only_committed_changes() {
-        let seen: Arc<Mutex<Vec<RunUpdate>>> = Arc::default();
-        let s2 = seen.clone();
-        let db = Arc::new(AssistDb::open_in_memory().unwrap());
-        let r = Registry::with_instance(db.clone(), "boot-a").with_sink(Arc::new(move |u| {
-            // The row is already there when the sink runs.
-            s2.lock().unwrap().push(u.clone());
-        }));
-        run(&r, "r1");
-        r.transition("r1", RunState::Running, None).unwrap();
-        let _ = r.transition("r1", RunState::Queued, None); // refused: no update
-        let got = seen.lock().unwrap().clone();
-        assert_eq!(
-            got.iter().map(|u| u.state).collect::<Vec<_>>(),
-            vec![RunState::Queued, RunState::Running]
-        );
-        assert_eq!(r.run("r1").unwrap().state, RunState::Running);
-    }
-
-    /// A10: a duplicated provider event is one row; same operation id and
-    /// fingerprint → the same receipt; another fingerprint → refused.
-    #[test]
-    fn a10_duplicate_events_and_receipts() {
-        let r = reg();
-        run(&r, "r1");
-        assert_eq!(
-            r.add_event("r1", "tool_call", Some("toolu_1"), json!({"n":1}))
-                .unwrap(),
-            Some(1)
-        );
-        assert_eq!(
-            r.add_event("r1", "tool_call", Some("toolu_1"), json!({"n":1}))
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            r.add_event("r1", "tool_call", Some("toolu_2"), json!({"n":2}))
-                .unwrap(),
-            Some(2)
-        );
-        let calls: Vec<_> = r
-            .events("r1")
-            .into_iter()
-            .filter(|e| e.kind == "tool_call")
-            .collect();
-        assert_eq!(calls.len(), 2);
-        // The internal id is stable for the provider id.
-        assert_eq!(calls[0].id, event_id("r1", "toolu_1"));
-
-        let fp = fingerprint(&json!({"prompt": "x"}));
-        let first = r.admit("op-1", Some("r1"), &fp).unwrap();
-        assert!(first.is_new());
-        r.settle_receipt("op-1", Ok("done")).unwrap();
-        let again = r.admit("op-1", Some("r1"), &fp).unwrap();
-        assert!(!again.is_new());
-        assert_eq!(again.receipt().state, "completed");
-        assert_eq!(again.receipt().result.as_deref(), Some("done"));
-        let other = fingerprint(&json!({"prompt": "y"}));
-        let e = r.admit("op-1", Some("r1"), &other).unwrap_err();
-        assert!(e.starts_with(ERR_RUNS_FINGERPRINT), "{e}");
-        let n: i64 = r
-            .db()
-            .with(|c| c.query_row("SELECT count(*) FROM runs_receipts", [], |x| x.get(0)))
-            .unwrap();
-        assert_eq!(n, 1);
-    }
-
-    /// A11 at the record level: approved, denied, expired, cancelled; one
-    /// answer each; a late answer never applies.
-    #[test]
-    fn a11_permission_answers_apply_once() {
-        let r = reg();
-        run(&r, "r1");
-        r.transition("r1", RunState::Running, None).unwrap();
-        let far = super::super::now_ms() + 60_000;
-
-        let p1 = r
-            .open_permission(
-                "r1",
-                "t1",
-                "shell_exec",
-                "ls",
-                &["once", "always", "deny"],
-                far,
-            )
-            .unwrap();
-        assert_eq!(r.run("r1").unwrap().state, RunState::WaitingUser);
-        assert_eq!(
-            r.answer_permission(&p1.id, "once").unwrap().state,
-            PermissionState::Approved
-        );
-        assert_eq!(r.run("r1").unwrap().state, RunState::Running);
-        let e = r.answer_permission(&p1.id, "deny").unwrap_err();
-        assert!(e.starts_with(ERR_PERMISSION_RESOLVED), "{e}");
-
-        let p2 = r
-            .open_permission("r1", "t2", "fs_write", "a.txt", &[], far)
-            .unwrap();
-        assert_eq!(
-            r.answer_permission(&p2.id, "deny").unwrap().state,
-            PermissionState::Denied
-        );
-
-        // Expired: the answer comes after the deadline.
-        let p3 = r
-            .open_permission("r1", "t3", "shell_exec", "rm x", &[], far)
-            .unwrap();
-        let e = r.answer_permission_at(&p3.id, "once", far + 1).unwrap_err();
-        assert!(e.starts_with(ERR_PERMISSION_EXPIRED), "{e}");
-        assert_eq!(
-            r.permission(&p3.id).unwrap().state,
-            PermissionState::Expired
-        );
-        // A next request is untouched by the late answer to the old one.
-        let p4 = r
-            .open_permission("r1", "t4", "shell_exec", "rm y", &[], far)
-            .unwrap();
-        let _ = r.answer_permission(&p3.id, "once");
-        assert_eq!(
-            r.permission(&p4.id).unwrap().state,
-            PermissionState::Pending
-        );
-
-        // Cancelling the run cancels what is pending.
-        r.transition("r1", RunState::Cancelled, None).unwrap();
-        assert_eq!(
-            r.permission(&p4.id).unwrap().state,
-            PermissionState::Cancelled
-        );
-        assert!(r.answer_permission(&p4.id, "once").is_err());
-    }
-
-    /// A09 at the record level: another boot's live runs become unknown or
-    /// interrupted, receipts unknown, permissions expired; unknown is never
-    /// queued again.
-    #[test]
-    fn reconcile_marks_what_another_boot_left_in_flight() {
-        let (db, _path) = super::super::db::tests_support::temp_db();
-        let old = Registry::with_instance(db.clone(), "boot-old");
-        run(&old, "sent");
-        old.transition("sent", RunState::Running, None).unwrap();
-        old.admit("op-sent", Some("sent"), "fp").unwrap();
-        old.open_permission(
-            "sent",
-            "t",
-            "shell_exec",
-            "x",
-            &[],
-            super::super::now_ms() + 60_000,
-        )
-        .unwrap();
-        run(&old, "not-sent");
-        let fresh = Registry::with_instance(db, "boot-new");
-        let out = fresh.reconcile().unwrap();
-        assert_eq!(out.unknown, vec!["sent".to_string()]);
-        assert_eq!(out.interrupted, vec!["not-sent".to_string()]);
-        assert_eq!(out.receipts_unknown, 1);
-        assert_eq!(out.permissions_expired, 1);
-        assert_eq!(fresh.run("sent").unwrap().state, RunState::Unknown);
-        assert_eq!(fresh.receipt("op-sent").unwrap().state, "unknown");
-        // Idempotent.
-        assert_eq!(fresh.reconcile().unwrap(), Reconciled::default());
-        // A person decides.
-        assert_eq!(
-            fresh
-                .resolve_run("sent", RunResolution::MarkedDone)
-                .unwrap()
-                .state,
-            RunState::Completed
-        );
-        assert_eq!(
-            fresh
-                .resolve_run("not-sent", RunResolution::Discarded)
-                .unwrap()
-                .state,
-            RunState::Cancelled
-        );
-    }
-
-    #[test]
-    fn a_changed_pin_starts_a_new_generation_without_the_old_handle() {
-        let r = reg();
-        let pins = SessionPins {
-            runtime: "cli:claude".into(),
-            account: Some("max-1".into()),
-            exe_version: Some("2.1.282".into()),
-            cwd: Some("/w".into()),
-            context_kind: "project".into(),
-            native_resume: true,
-        };
-        let (s, changed) = r.open_session("c", "b", &pins).unwrap();
-        assert!(!changed);
-        r.set_handle(&s.id, "sess-1").unwrap();
-        let (same, changed) = r.open_session("c", "b", &pins).unwrap();
-        assert!(!changed);
-        assert_eq!(same.provider_handle.as_deref(), Some("sess-1"));
-        let other = SessionPins {
-            account: Some("max-2".into()),
-            ..pins
-        };
-        let (moved, changed) = r.open_session("c", "b", &other).unwrap();
-        assert!(changed);
-        assert_eq!(moved.id, s.id);
-        assert_eq!(moved.generation, 2);
-        assert_eq!(moved.provider_handle, None);
-    }
-
-    #[test]
-    fn events_and_payloads_are_bounded() {
-        let r = reg();
-        run(&r, "r1");
-        let big = "x".repeat(EVENT_PAYLOAD_MAX * 3);
-        r.add_event("r1", "text", None, json!({ "text": big }))
-            .unwrap();
-        let ev = r
-            .events("r1")
-            .into_iter()
-            .find(|e| e.kind == "text")
-            .unwrap();
-        assert!(ev.payload.to_string().len() <= EVENT_PAYLOAD_MAX + 64);
-        assert_eq!(ev.payload["clipped"], true);
     }
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
 import { t } from "$lib/i18n";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import {
@@ -30,7 +30,7 @@ import { t } from "$lib/i18n";
   let error = $state<string | null>(null);
   let savingToggle = $state(false);
 
-  const albumId = $derived($page.params.id ?? "");
+  const albumId = $derived(page.params.id ?? "");
 
   onMount(async () => {
     if (!albumId) {
@@ -134,7 +134,7 @@ import { t } from "$lib/i18n";
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <polyline points="15 18 9 12 15 6"/>
     </svg>
-    Voltar
+    Back
   </button>
 
   {#if album}
@@ -179,7 +179,7 @@ import { t } from "$lib/i18n";
   {/if}
 
   {#if loading}
-    <p class="muted">Carregando…</p>
+    <p class="muted">Loading…</p>
   {:else if error}
     <p class="error">{error}</p>
   {:else}

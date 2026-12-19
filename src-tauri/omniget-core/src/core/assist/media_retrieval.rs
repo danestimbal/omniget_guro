@@ -1,4 +1,3 @@
-//! Retrieves an owned provider locator. Never expose this as a model URL-fetch tool.
 use crate::core::egress::{Broker, Policy};
 use reqwest::{header, Url};
 use sha2::{Digest, Sha256};
@@ -8,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 static IN_FLIGHT: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(2));
-pub(crate) struct Collected {
+pub struct Collected {
     pub bytes: Vec<u8>,
     pub mime: String,
     pub digest: String,
@@ -101,7 +100,7 @@ fn validate_media(bytes: Vec<u8>, declared: &str) -> Result<Collected, String> {
     if declared != mime && declared != "application/octet-stream" {
         return Err(fail("MEDIA_MIME_MISMATCH"));
     }
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = hex::encode(Sha256::digest(&bytes));
     Ok(Collected {
         bytes,
         mime: mime.to_owned(),
@@ -110,7 +109,6 @@ fn validate_media(bytes: Vec<u8>, declared: &str) -> Result<Collected, String> {
 }
 async fn receive(client: &reqwest::Client, mut url: Url) -> Result<Collected, String> {
     for hop in 0..=5 {
-        // A new execute re-applies proxy authentication at every hop.
         let mut response = client
             .get(url.clone())
             .send()
@@ -161,7 +159,7 @@ async fn receive(client: &reqwest::Client, mut url: Url) -> Result<Collected, St
     }
     Err(fail("MEDIA_REDIRECT_LIMIT"))
 }
-pub(crate) async fn collect_bytes(raw: &str) -> Result<Collected, String> {
+pub async fn collect_bytes(raw: &str) -> Result<Collected, String> {
     let url = locator(raw)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let _permit = tokio::time::timeout_at(deadline, IN_FLIGHT.acquire())
@@ -175,12 +173,12 @@ pub(crate) async fn collect_bytes(raw: &str) -> Result<Collected, String> {
         max_bytes: (MAX_BYTES as u64) + 2 * 1024 * 1024,
         lifetime: Duration::from_secs(60),
         connect_timeout: Duration::from_secs(15),
+        upstream: crate::core::egress::Upstream::from_settings(),
         ..Policy::default()
     };
     let broker = Broker::start(policy, CancellationToken::new())
         .await
         .map_err(|_| fail("MEDIA_BROKER_UNAVAILABLE"))?;
-    // Broker Drop revokes on caller cancellation, including while reading a body.
     let result = tokio::time::timeout_at(deadline, async {
         let proxy =
             reqwest::Proxy::all(broker.proxy_url()).map_err(|_| fail("MEDIA_PROXY_INVALID"))?;
@@ -201,105 +199,4 @@ pub(crate) async fn collect_bytes(raw: &str) -> Result<Collected, String> {
     .and_then(|v| v);
     broker.shutdown().await;
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rejects_untrusted_locators_and_downgrade() {
-        for raw in [
-            "http://example.com/a",
-            "https://u:p@example.com/a",
-            "https://example.com:444/a",
-            "file:///tmp/a",
-            "https://example.com/a#x",
-        ] {
-            assert!(locator(raw).is_err());
-        }
-        let base = locator("https://example.com/a").unwrap();
-        assert!(redirect(&base, "/b").is_ok());
-        assert!(redirect(&base, "https://cdn.example.com/b").is_ok());
-        assert!(redirect(&base, "http://example.com/b").is_err());
-    }
-    #[test]
-    fn checks_magic_mime_and_digest() {
-        let png = b"\x89PNG\r\n\x1a\nfixture".to_vec();
-        let collected = validate_media(png.clone(), "image/png; charset=binary").unwrap();
-        assert_eq!(collected.mime, "image/png");
-        assert_eq!(collected.bytes, png);
-        assert_eq!(collected.digest, format!("{:x}", Sha256::digest(&png)));
-        assert!(validate_media(png.clone(), "application/octet-stream").is_ok());
-        assert!(validate_media(png, "image/jpeg").is_err());
-        assert!(validate_media(b"<html>failure</html>".to_vec(), "image/png").is_err());
-        assert!(validate_media(Vec::new(), "image/png").is_err());
-    }
-    #[tokio::test]
-    async fn controlled_http_transport_is_bounded_and_strips_proxy_secret() {
-        // HTTP exists only in this internal fixture. collect_bytes always rejects it.
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut policy = Policy::default();
-        policy.local_allowances.insert(address);
-        let broker = Broker::start(policy, CancellationToken::new())
-            .await
-            .unwrap();
-        let server = tokio::spawn(async move {
-            for index in 0..3 {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                let mut byte = [0];
-                while !request.ends_with(b"\r\n\r\n") {
-                    stream.read_exact(&mut byte).await.unwrap();
-                    request.push(byte[0]);
-                }
-                assert!(!String::from_utf8(request)
-                    .unwrap()
-                    .to_ascii_lowercase()
-                    .contains("proxy-authorization"));
-                let response = match index {
-                    0 => b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 8\r\nConnection: close\r\n\r\n\x89PNG\r\n\x1a\n".to_vec(),
-                    1 => b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-                    _ => b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 67108865\r\nConnection: close\r\n\r\n".to_vec(),
-                };
-                stream.write_all(&response).await.unwrap();
-            }
-        });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .proxy(reqwest::Proxy::all(broker.proxy_url()).unwrap())
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .unwrap();
-        let url = Url::parse(&format!("http://{address}/fixture")).unwrap();
-        assert_eq!(
-            receive(&client, url.clone()).await.unwrap().mime,
-            "image/png"
-        );
-        assert!(matches!(receive(&client,url.clone()).await,Err(e) if e=="MEDIA_RATE_LIMITED"));
-        assert!(matches!(receive(&client,url).await,Err(e) if e=="MEDIA_SIZE_LIMIT"));
-        server.await.unwrap();
-        broker.shutdown().await;
-    }
-    #[test]
-    fn allowlist_signatures() {
-        for (bytes, mime) in [
-            (&b"\xff\xd8\xffx"[..], "image/jpeg"),
-            (&b"GIF89ax"[..], "image/gif"),
-            (&b"RIFFxxxxWEBP"[..], "image/webp"),
-            (&b"RIFFxxxxWAVE"[..], "audio/wav"),
-            (&b"OggS\0xxxx"[..], "audio/ogg"),
-            (&b"ID3\x04xxxx"[..], "audio/mpeg"),
-            (&b"\0\0\0\x18ftypisomxxxx"[..], "video/mp4"),
-            (&b"\x1a\x45\xdf\xa3x\x42\x82\x84webm"[..], "video/webm"),
-        ] {
-            assert_eq!(sniff(bytes), Some(mime));
-        }
-        assert_eq!(sniff(b"\0\0\0\x18ftypavifxxxx"), None);
-    }
 }

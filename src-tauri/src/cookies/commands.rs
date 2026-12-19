@@ -1,5 +1,3 @@
-//! Tauri commands exposed to the Settings → Cookies UI.
-
 use serde::{Deserialize, Serialize};
 
 use super::parsers;
@@ -92,7 +90,7 @@ pub struct ClearBatchResponse {
 
 const DEFAULT_SLUG: &str = "_default";
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_list() -> Result<CookieListResponse, String> {
     let registry = storage::load_registry();
     let cookies_dir = storage::cookies_root().to_string_lossy().into_owned();
@@ -102,7 +100,7 @@ pub async fn cookies_list() -> Result<CookieListResponse, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_read(request: ReadRequest) -> Result<ReadResponse, String> {
     let slug = request.slug.as_deref().unwrap_or(DEFAULT_SLUG);
     let content = storage::read_account_file(&request.domain, slug).map_err(|e| e.to_string())?;
@@ -112,7 +110,7 @@ pub async fn cookies_read(request: ReadRequest) -> Result<ReadResponse, String> 
     Ok(ReadResponse { content, path })
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_import(request: ImportRequest) -> Result<ImportResponse, String> {
     let source_domain = request.source_url.as_deref().and_then(domain_from_url);
     let cookies = match source_domain.as_deref() {
@@ -150,14 +148,14 @@ pub async fn cookies_import(request: ImportRequest) -> Result<ImportResponse, St
     Ok(ImportResponse { buckets_written })
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_clear(request: ClearRequest) -> Result<OkResponse, String> {
     let slug = request.slug.as_deref().unwrap_or(DEFAULT_SLUG);
     storage::move_to_trash(&request.domain, slug).map_err(|e| e.to_string())?;
     Ok(OkResponse { ok: true })
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_clear_batch(request: ClearBatchRequest) -> Result<ClearBatchResponse, String> {
     let mut cleared = 0usize;
     for item in request.items {
@@ -168,7 +166,7 @@ pub async fn cookies_clear_batch(request: ClearBatchRequest) -> Result<ClearBatc
     Ok(ClearBatchResponse { ok: true, cleared })
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_rename(request: RenameRequest) -> Result<OkResponse, String> {
     let slug = request.slug.as_deref().unwrap_or(DEFAULT_SLUG);
     if request.new_alias.trim().is_empty() {
@@ -185,47 +183,7 @@ pub struct AccountsForUrlResponse {
     pub accounts: Vec<AccountEntry>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct CookieJsonEntry {
-    pub name: String,
-    pub value: String,
-    pub domain: String,
-    pub path: String,
-    pub secure: bool,
-    pub expires: i64,
-    #[serde(rename = "httpOnly")]
-    pub http_only: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ReadAsJsonRequest {
-    pub domain: String,
-    #[serde(default)]
-    pub slug: Option<String>,
-}
-
-#[tauri::command]
-pub async fn cookies_read_as_json(
-    request: ReadAsJsonRequest,
-) -> Result<Vec<CookieJsonEntry>, String> {
-    let slug = request.slug.as_deref().unwrap_or(DEFAULT_SLUG);
-    let content = storage::read_account_file(&request.domain, slug).map_err(|e| e.to_string())?;
-    let parsed = parsers::parse_netscape(&content).map_err(|e| e.to_string())?;
-    Ok(parsed
-        .into_iter()
-        .map(|c| CookieJsonEntry {
-            name: c.name,
-            value: c.value,
-            domain: c.domain,
-            path: c.path,
-            secure: c.secure,
-            expires: c.expires,
-            http_only: c.http_only,
-        })
-        .collect())
-}
-
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_accounts_for_url(url: String) -> Result<AccountsForUrlResponse, String> {
     let parsed = url::Url::parse(&url).map_err(|e| e.to_string())?;
     let host = parsed.host_str().unwrap_or("");
@@ -255,7 +213,7 @@ pub struct ImportFileRequest {
     pub alias: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_import_file(request: ImportFileRequest) -> Result<ImportResponse, String> {
     let path = std::path::Path::new(&request.path);
     let content = std::fs::read_to_string(path)
@@ -315,7 +273,7 @@ pub struct AddAccountResponse {
     pub cookie_count: usize,
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_add_account(request: AddAccountRequest) -> Result<AddAccountResponse, String> {
     if request.alias.trim().is_empty() {
         return Err("Alias is required for a new account".to_string());
@@ -339,7 +297,7 @@ pub async fn cookies_add_account(request: AddAccountRequest) -> Result<AddAccoun
     Ok(AddAccountResponse { slug, cookie_count })
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_export_to(request: ExportToRequest) -> Result<OkResponse, String> {
     let slug = request.slug.as_deref().unwrap_or(DEFAULT_SLUG);
     let content = storage::read_account_file(&request.domain, slug).map_err(|e| e.to_string())?;
@@ -368,7 +326,7 @@ pub struct CookieHealthResponse {
     pub expire_days: i64,
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_health() -> Result<CookieHealthResponse, String> {
     let registry = storage::load_registry();
     let now = storage::current_unix_ms();
@@ -501,7 +459,7 @@ fn test_instagram_cookie(slug: Option<&str>) -> CookieTestResponse {
     }
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn cookies_test(request: CookieTestRequest) -> Result<CookieTestResponse, String> {
     if let Some(domain) = domain_from_url(&request.url) {
         if matches!(domain.as_str(), "x.com" | "twitter.com") {

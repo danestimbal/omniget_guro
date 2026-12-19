@@ -188,7 +188,7 @@
 
 <section class="study-page">
   <PageHero
-    title="Decks filtrados"
+    title="Filtered decks"
     subtitle={$t("study.anki.filtered.subtitle")}
   />
 
@@ -354,7 +354,7 @@
           onclick={() => (createOpen = false)}
           disabled={createBusy}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"
@@ -362,7 +362,7 @@
           onclick={createFiltered}
           disabled={createBusy || !newName.trim() || !newSearch.trim()}
         >
-          {createBusy ? "Criando…" : "Criar"}
+          {createBusy ? "Criando…" : "Create"}
         </button>
       </div>
     </div>

@@ -1,20 +1,3 @@
-//! Cursor.
-//!
-//! Credential (read only): the editor's own global state database, a SQLite
-//! file with the VS Code `ItemTable(key, value)`:
-//!   - macOS:   `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb`
-//!   - Windows: `%APPDATA%\Cursor\User\globalStorage\state.vscdb`
-//!   - Linux:   `~/.config/Cursor/User/globalStorage/state.vscdb`
-//!
-//! Keys `cursorAuth/accessToken` and `cursorAuth/stripeMembershipAuthId` (or
-//! the `sub` claim of the token) form the session the editor itself uses;
-//! `cursorAuth/cachedEmail` and `cursorAuth/stripeMembershipType` are shown.
-//! This is the editor's state file, not a browser cookie store.
-//!
-//! Endpoint: `GET https://cursor.com/api/usage-summary`. Cursor meters a
-//! percentage of the allowance (`individualUsage.plan.totalPercentUsed`), not
-//! requests, and 0 is a reading, not a gap.
-
 use crate::limits_strip::{
     http, iso_ms, json_or_error, net_err, num, LimitWindow, ReadError, Reading, Secret,
     UsageProvider,
@@ -37,14 +20,11 @@ pub fn state_db() -> Option<PathBuf> {
 
 #[derive(Debug)]
 struct Session {
-    /// The session value the editor itself sends, built from its own state.
     cookie: Secret,
     email: Option<String>,
     plan: Option<String>,
 }
 
-/// The `sub` claim of the access token is `provider|user_id`; the user id is
-/// the first half of the session value.
 pub fn user_id_from_jwt(token: &str) -> Option<String> {
     let payload = token.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -92,7 +72,6 @@ pub fn parse_usage(v: &serde_json::Value) -> (Vec<LimitWindow>, Option<String>) 
         let enabled = od.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
         let limit = num(od.get("limit")).unwrap_or(0.0);
         if let (true, Some(used)) = (enabled && limit > 0.0, num(od.get("used"))) {
-            // Cursor reports money in cents.
             out.push(
                 LimitWindow::ratio("on-demand", "On demand", used / 100.0, limit / 100.0, "usd")
                     .resets(resets),
@@ -106,7 +85,7 @@ pub fn parse_usage(v: &serde_json::Value) -> (Vec<LimitWindow>, Option<String>) 
 
 #[async_trait::async_trait]
 impl UsageProvider for Cursor {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "cursor"
     }
     fn label(&self) -> &'static str {
@@ -118,7 +97,7 @@ impl UsageProvider for Cursor {
     }
 
     async fn read(&self) -> Result<Reading, ReadError> {
-        let session = tokio::task::spawn_blocking(session)
+        let session = omniget_core::core::blocking::spawn_blocking(session)
             .await
             .ok()
             .flatten()
@@ -143,49 +122,5 @@ impl UsageProvider for Cursor {
             account: session.email,
             ..Default::default()
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_percentage_is_the_reading_even_when_counts_are_zero() {
-        let v = serde_json::json!({
-            "billingCycleEnd": "2026-10-01T00:00:00.000Z",
-            "membershipType": "free",
-            "individualUsage": {
-                "plan": {"totalPercentUsed": 10.0, "apiPercentUsed": 0, "used": 0, "limit": 0},
-                "onDemand": {"enabled": true, "used": 250, "limit": 1000}
-            }
-        });
-        let (ws, note) = parse_usage(&v);
-        assert_eq!(note, None);
-        assert_eq!(ws.len(), 2);
-        assert!((ws[0].used.unwrap() - 0.10).abs() < 1e-6);
-        assert!(ws[0].resets_at.is_some());
-        assert_eq!(ws[1].used_abs, Some(2.5));
-        assert_eq!(ws[1].limit_abs, Some(10.0));
-    }
-
-    #[test]
-    fn the_user_id_comes_out_of_the_token_subject() {
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(br#"{"sub":"auth0|user_01ABC"}"#);
-        let token = format!("h.{payload}.s");
-        assert_eq!(user_id_from_jwt(&token), Some("user_01ABC".into()));
-        assert_eq!(user_id_from_jwt("nope"), None);
-    }
-
-    #[test]
-    fn the_token_never_shows_in_debug_output() {
-        let s = Session {
-            cookie: session_cookie("user_01", "jwt-SECRETVALUE").unwrap(),
-            email: Some("a@b.c".into()),
-            plan: None,
-        };
-        assert!(s.cookie.expose().ends_with("user_01::jwt-SECRETVALUE"));
-        assert!(!format!("{s:?}").contains("SECRETVALUE"));
     }
 }

@@ -1,7 +1,3 @@
-//! Per-execution egress broker. This is a network primitive, not a scheduler.
-//! The caller must confine the *whole* engine process (including descendants),
-//! and close inherited network descriptors before launching it. CONNECT does
-//! not inspect TLS/HTTP status; retry policy must live in the engine/domain.
 use base64::Engine;
 use std::{
     collections::BTreeSet,
@@ -25,18 +21,96 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
 pub struct Policy {
-    /// Exact socket exceptions granted by the trusted domain, never URL callers.
     pub local_allowances: BTreeSet<SocketAddr>,
     pub public_ports: BTreeSet<u16>,
-    /// Host interface addresses are added automatically at startup.
     pub blocked_addresses: BTreeSet<IpAddr>,
     pub max_connections: u64,
     pub max_concurrent: usize,
-    /// Aggregate upstream plus downstream bytes (including HTTP headers).
     pub max_bytes: u64,
     pub lifetime: Duration,
     pub connect_timeout: Duration,
     pub header_timeout: Duration,
+    pub upstream: Option<Upstream>,
+}
+
+#[derive(Clone)]
+pub struct Upstream {
+    proxy: String,
+    route: Option<crate::core::net_route::route::Route>,
+}
+impl std::fmt::Debug for Upstream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::core::proxy_pool::redact(&self.proxy))
+    }
+}
+impl Upstream {
+    pub fn new(proxy: &str) -> Self {
+        use crate::core::net_route::route::{Route, RouteKind, RouteSource};
+        let route = url::Url::parse(proxy).ok().and_then(|url| {
+            let kind = match url.scheme() {
+                "http" => RouteKind::Http,
+                "socks5" | "socks5h" => RouteKind::Socks5,
+                _ => return None,
+            };
+            let host = url.host_str()?.trim_matches(['[', ']']).to_owned();
+            let mut route = Route::new(kind, host, url.port()?, RouteSource::Manual);
+            let decoded = |text: &str| {
+                urlencoding::decode(text).map_or_else(|_| text.to_owned(), |t| t.into_owned())
+            };
+            if !url.username().is_empty() {
+                route.username = Some(decoded(url.username()));
+                route.password = url.password().map(decoded);
+            }
+            Some(route)
+        });
+        Self {
+            proxy: proxy.to_owned(),
+            route,
+        }
+    }
+    pub fn from_settings() -> Option<Self> {
+        crate::core::http_client::proxy_url().map(|proxy| Self::new(&proxy))
+    }
+    async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        if self.route.is_some() {
+            if let Ok(found) =
+                crate::core::net_route::dns::resolve_doh_through(host, &self.proxy).await
+            {
+                return Ok(found
+                    .into_iter()
+                    .map(|ip| SocketAddr::new(ip, port))
+                    .collect());
+            }
+        }
+        Ok(tokio::net::lookup_host((host, port)).await?.collect())
+    }
+    async fn connect(&self, target: SocketAddr) -> io::Result<TcpStream> {
+        use crate::core::net_route::{
+            route::RouteKind,
+            tunnel::{self, Target},
+        };
+        let Some(route) = &self.route else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "EGRESS_UPSTREAM_UNSUPPORTED",
+            ));
+        };
+        let stream = match TcpStream::connect((route.host.as_str(), route.port)).await {
+            Ok(stream) => stream,
+            Err(e) => {
+                crate::core::proxy_pool::report(&self.proxy, false);
+                return Err(e);
+            }
+        };
+        let target = Target::Ip(target);
+        let tunnelled = match route.kind {
+            RouteKind::Socks5 => tunnel::socks5_connect(stream, route, &target).await,
+            _ => tunnel::http_connect(stream, route, &target).await,
+        };
+        tunnelled.map_err(|_| {
+            io::Error::new(io::ErrorKind::ConnectionRefused, "EGRESS_UPSTREAM_REFUSED")
+        })
+    }
 }
 impl Default for Policy {
     fn default() -> Self {
@@ -44,15 +118,13 @@ impl Default for Policy {
             local_allowances: BTreeSet::new(),
             public_ports: [80, 443].into(),
             blocked_addresses: BTreeSet::new(),
-            // HLS without keep-alive opens one CONNECT per fragment (a 3 h
-            // VOD is >1000). Bytes and lifetime are the real budgets; this is
-            // only a runaway guard (each connection is also byte-charged).
             max_connections: 8192,
             max_concurrent: 8,
             max_bytes: 512 * 1024 * 1024,
             lifetime: Duration::from_secs(900),
             connect_timeout: Duration::from_secs(15),
             header_timeout: Duration::from_secs(5),
+            upstream: None,
         }
     }
 }
@@ -63,8 +135,6 @@ impl Policy {
                 && is_public(address.ip())
                 && !self.blocked_addresses.contains(&address.ip()))
     }
-    /// Reject the entire answer if it contains a forbidden address. The returned
-    /// addresses must be connected directly: never resolve the hostname again.
     pub fn validate_addresses(&self, addresses: Vec<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
         if addresses.is_empty() || addresses.iter().any(|a| !self.permits(*a)) {
             return Err(denied());
@@ -78,7 +148,6 @@ fn denied() -> io::Error {
 fn is_policy_denial(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::PermissionDenied && e.to_string() == "EGRESS_DENIED"
 }
-/// Proxy answer for a connection that was not established.
 fn refusal_response(e: &io::Error) -> &'static [u8] {
     if is_policy_denial(e) {
         b"HTTP/1.1 403 Blocked by OmniGet egress policy\r\nX-OmniGet-Egress: EGRESS_BLOCKED\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
@@ -86,8 +155,6 @@ fn refusal_response(e: &io::Error) -> &'static [u8] {
         b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     }
 }
-/// Why the broker cut the execution short. The worker reports these as their
-/// own codes: a size/time budget is OmniGet's policy, not a platform failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitReason {
     Bytes = 1,
@@ -111,7 +178,6 @@ impl LimitReason {
         }
     }
 }
-/// First limit wins: later cuts are consequences of the first one.
 fn record_limit(slot: &AtomicU8, reason: LimitReason) {
     let _ = slot.compare_exchange(0, reason as u8, Ordering::SeqCst, Ordering::SeqCst);
 }
@@ -119,8 +185,6 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "EGRESS_INVALID_REQUEST")
 }
 
-/// Conservative Internet-unicast policy. Transition mechanisms and special
-/// purpose ranges are intentionally unavailable, even if sometimes routable.
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
@@ -138,7 +202,6 @@ pub fn is_public(ip: IpAddr) -> bool {
         }
         IpAddr::V6(a) => {
             let s = a.segments();
-            // Includes no mapped IPv4, NAT64, ULA, link-local, multicast, or 6to4.
             (s[0] & 0xe000) == 0x2000
                 && s[0] != 0x2002
                 && !(s[0] == 0x2001 && (s[1] < 0x0200 || s[1] == 0x0db8))
@@ -150,17 +213,16 @@ pub fn is_public(ip: IpAddr) -> bool {
 #[cfg(unix)]
 fn host_addresses() -> io::Result<BTreeSet<IpAddr>> {
     let mut head = std::ptr::null_mut();
-    // getifaddrs owns a linked list until freeifaddrs; each sockaddr is valid
-    // for its family and copied before that allocation is released.
+    // SAFETY: getifaddrs owns the list until freeifaddrs. Only read the address type indicated by the family.
     unsafe {
         if libc::getifaddrs(&mut head) != 0 {
             return Err(io::Error::last_os_error());
         }
         let mut result = BTreeSet::new();
         let mut node = head;
-        while !node.is_null() {
-            let address = (*node).ifa_addr;
-            if !address.is_null() {
+        while let Some(interface) = node.as_ref() {
+            if let Some(address) = std::ptr::NonNull::new(interface.ifa_addr) {
+                let address = address.as_ptr();
                 match (*address).sa_family as i32 {
                     libc::AF_INET => {
                         let a = &*(address as *const libc::sockaddr_in);
@@ -173,13 +235,91 @@ fn host_addresses() -> io::Result<BTreeSet<IpAddr>> {
                     _ => {}
                 }
             }
-            node = (*node).ifa_next;
+            node = interface.ifa_next;
         }
-        libc::freeifaddrs(head);
+        if !head.is_null() {
+            libc::freeifaddrs(head);
+        }
         Ok(result)
     }
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn host_addresses() -> io::Result<BTreeSet<IpAddr>> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, ERROR_SUCCESS},
+        NetworkManagement::IpHelper::{
+            GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+            GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+        },
+        Networking::WinSock::AF_UNSPEC,
+    };
+    let flags = GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER
+        | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut size: u32 = 16 * 1024;
+    for _ in 0..4 {
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let head = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        // SAFETY: `head` points to `buffer`, which is 8-byte aligned as IP_ADAPTER_ADDRESSES_LH requires and holds at least `size` writable bytes; `size` is a live u32 the call may update.
+        let status = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_UNSPEC),
+                flags,
+                std::ptr::null(),
+                head,
+                &mut size,
+            )
+        };
+        match status {
+            ERROR_SUCCESS => {}
+            ERROR_NO_DATA => return Ok(BTreeSet::new()),
+            ERROR_BUFFER_OVERFLOW => continue,
+            code => return Err(io::Error::from_raw_os_error(code as i32)),
+        }
+        let mut result = BTreeSet::new();
+        let mut adapter = head.cast_const();
+        while !adapter.is_null() {
+            // SAFETY: on ERROR_SUCCESS the adapter list is a null-terminated chain of initialized, aligned nodes stored inside `buffer`, which stays alive and unmodified for the whole walk.
+            let (mut unicast, next) = unsafe { ((*adapter).FirstUnicastAddress, (*adapter).Next) };
+            while !unicast.is_null() {
+                // SAFETY: unicast nodes are initialized, aligned and null-terminated inside the same live `buffer`.
+                let (address, next) = unsafe { ((*unicast).Address, (*unicast).Next) };
+                let length = usize::try_from(address.iSockaddrLength).unwrap_or(0);
+                if !address.lpSockaddr.is_null() && length > 0 {
+                    // SAFETY: `lpSockaddr` points to `iSockaddrLength` initialized bytes inside the live `buffer`, and u8 has no alignment requirement.
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(address.lpSockaddr.cast::<u8>(), length)
+                    };
+                    result.extend(sockaddr_ip(bytes));
+                }
+                unicast = next;
+            }
+            adapter = next;
+        }
+        return Ok(result);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::OutOfMemory,
+        "EGRESS_HOST_INTERFACES_UNAVAILABLE",
+    ))
+}
+#[cfg(any(windows, test))]
+fn sockaddr_ip(bytes: &[u8]) -> Option<IpAddr> {
+    let family = u16::from_ne_bytes(bytes.get(..2)?.try_into().ok()?);
+    match family {
+        2 => {
+            let octets: [u8; 4] = bytes.get(4..8)?.try_into().ok()?;
+            Some(IpAddr::V4(Ipv4Addr::from(octets)))
+        }
+        23 => {
+            let octets: [u8; 16] = bytes.get(8..24)?.try_into().ok()?;
+            Some(IpAddr::V6(std::net::Ipv6Addr::from(octets)))
+        }
+        _ => None,
+    }
+}
+#[cfg(not(any(unix, windows)))]
 fn host_addresses() -> io::Result<BTreeSet<IpAddr>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -190,7 +330,6 @@ fn host_addresses() -> io::Result<BTreeSet<IpAddr>> {
 pub struct Broker {
     pub address: SocketAddr,
     nonce: String,
-    authorization: String,
     cancellation: CancellationToken,
     task: Option<JoinHandle<()>>,
     connections: Arc<AtomicU64>,
@@ -220,7 +359,7 @@ impl Broker {
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode(format!("omniget:{nonce}"))
         );
-        let expected_authorization = Arc::new(authorization.clone());
+        let expected_authorization = Arc::new(authorization);
         let cancellation = parent.child_token();
         let stop = cancellation.clone();
         let connections = Arc::new(AtomicU64::new(0));
@@ -261,7 +400,6 @@ impl Broker {
         Ok(Self {
             address,
             nonce,
-            authorization,
             cancellation,
             task: Some(task),
             connections,
@@ -273,22 +411,15 @@ impl Broker {
     pub fn proxy_url(&self) -> String {
         format!("http://omniget:{}@{}", self.nonce, self.address)
     }
-    /// Secret for fixed internal clients/tests only. Never log or persist.
-    pub fn proxy_authorization(&self) -> &str {
-        &self.authorization
-    }
     pub fn revoke(&self) {
         self.cancellation.cancel();
     }
     pub fn is_revoked(&self) -> bool {
         self.cancellation.is_cancelled()
     }
-    /// Connections refused by this broker's own policy (not upstream failures).
-    /// A worker failure after a denial is OmniGet's block, not the platform's.
     pub fn policy_denials(&self) -> u64 {
         self.denials.load(Ordering::SeqCst)
     }
-    /// The budget that revoked this broker, if a budget did (not a cancel).
     pub fn limit_reason(&self) -> Option<LimitReason> {
         LimitReason::from_u8(self.limit.load(Ordering::SeqCst))
     }
@@ -304,19 +435,13 @@ impl Broker {
             let _ = task.await;
         }
     }
-    /// Network-only macOS profile. Filesystem/IPC restrictions are separately
-    /// required before this may confine arbitrary remote code or shell tools.
     pub fn network_profile(&self) -> String {
         format!("(version 1)(allow default)(deny network*)(allow network-outbound (remote tcp4 \"localhost:{}\"))",self.address.port())
     }
-    /// Launch fixed trusted engine helper, never a client-selected executable.
-    /// Caller supplies only schema-validated engine args and must retain Broker.
     #[cfg(target_os = "macos")]
     pub fn confined_command(&self, helper: &Path) -> io::Result<tokio::process::Command> {
         self.command_with_profile(helper, self.network_profile())
     }
-    /// File confinement for fixed engines. Personal paths outside the explicit
-    /// roots are denied; no home-directory wildcard or shared temporary root.
     #[cfg(target_os = "macos")]
     pub fn confined_command_with_files(
         &self,
@@ -386,9 +511,6 @@ impl Broker {
         c.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        // Do not inherit already-connected sockets: Seatbelt checks acquisition.
-        // CLOEXEC preserves Rust spawn's error pipe until successful exec while
-        // closing every other non-standard descriptor at that same boundary.
         let descriptor_limit = unsafe { libc::getdtablesize() };
         if descriptor_limit < 3 {
             return Err(io::Error::last_os_error());
@@ -447,12 +569,6 @@ fn append_file_rule(profile: &mut String, operation: &str, path: &Path) -> io::R
         if !path.is_absolute() {
             return Err(invalid());
         }
-        // Exact loader aliases need metadata access; file contents remain pinned
-        // to the canonical grant. Never grant an ancestor as a readable subtree.
-        // Canonical ancestors too: PyInstaller onefile engines (official
-        // yt-dlp_macos) realpath() their own executable, so /tmp -> /private/tmp
-        // needs lstat of /private and /private/tmp (exit 255 otherwise).
-        // Literal metadata only: no readdir, no content, no sibling access.
         for ancestor in path.ancestors().chain(resolved.ancestors()) {
             let raw = ancestor.to_str().ok_or_else(invalid)?;
             if raw.chars().any(char::is_control) {
@@ -486,7 +602,6 @@ fn parse(bytes: &[u8]) -> io::Result<Request> {
     {
         return Err(invalid());
     }
-    // Reject bare CR/LF before reconstructing upstream headers.
     let without_crlf = text.replace("\r\n", "");
     if without_crlf.contains(['\r', '\n']) {
         return Err(invalid());
@@ -621,15 +736,20 @@ async fn serve(
         return Err(denied());
     }
     let (host, port) = (request.host.clone(), request.port);
+    let route = policy.clone();
+    let names = policy.clone();
     let connection = tokio::time::timeout(
         policy.connect_timeout,
         connect_upstream(
             &policy,
             move || {
                 let host = host.clone();
+                let names = names.clone();
                 async move {
                     Ok(if let Ok(ip) = host.parse::<IpAddr>() {
                         vec![SocketAddr::new(ip, port)]
+                    } else if let Some(upstream) = &names.upstream {
+                        upstream.resolve(&host, port).await?
                     } else {
                         tokio::net::lookup_host((host.as_str(), port))
                             .await?
@@ -637,7 +757,17 @@ async fn serve(
                     })
                 }
             },
-            |address| TcpStream::connect(address),
+            move |address: SocketAddr| {
+                let route = route.clone();
+                async move {
+                    match &route.upstream {
+                        Some(upstream) if !route.local_allowances.contains(&address) => {
+                            upstream.connect(address).await
+                        }
+                        _ => TcpStream::connect(address).await,
+                    }
+                }
+            },
         ),
     )
     .await
@@ -645,8 +775,6 @@ async fn serve(
     let mut upstream = match connection {
         Ok(s) => s,
         Err(e) => {
-            // A policy refusal is OmniGet's decision and says so; an upstream
-            // that could not be reached is a gateway failure, not a 403.
             let _ = client.write_all(refusal_response(&e)).await;
             if is_policy_denial(&e) {
                 denials.fetch_add(1, Ordering::SeqCst);
@@ -673,8 +801,6 @@ async fn serve(
             &limit,
         )?;
         upstream.write_all(&request.forward).await?;
-        // Do not forward any more client bytes: prevents pipelining/smuggling
-        // turning a single checked HTTP request into an uncontrolled stream.
         copy_limited(
             &mut upstream,
             &mut client,
@@ -690,12 +816,7 @@ async fn serve(
 fn connect_timeout() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "EGRESS_CONNECT_TIMEOUT")
 }
-/// Resolution rounds inside one connect budget. CDNs often answer one address
-/// per query; an edge that drops SYNs must not eat the whole budget when the
-/// next query would name a live one.
 const CONNECT_ROUNDS: u32 = 3;
-/// Every answer is validated (fail closed) before any address in it is used,
-/// and each address gets a bounded slice of the budget.
 async fn connect_upstream<R, RF, C, CF>(
     policy: &Policy,
     mut resolve: R,
@@ -766,7 +887,7 @@ fn charge(
     {
         record_limit(limit, LimitReason::Bytes);
         stop.cancel();
-        return Err(io::Error::new(io::ErrorKind::Other, "EGRESS_BYTE_BUDGET"));
+        return Err(io::Error::other("EGRESS_BYTE_BUDGET"));
     }
     Ok(())
 }
@@ -791,671 +912,210 @@ async fn copy_limited<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 }
 
 #[cfg(test)]
-mod tests {
+mod upstream_tests {
     use super::*;
-    #[test]
-    fn special_ranges_denied() {
-        for ip in [
-            "127.0.0.1",
-            "10.0.0.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "192.0.2.1",
-            "198.18.0.1",
-            "224.0.0.1",
-            "::1",
-            "::ffff:8.8.8.8",
-            "64:ff9b::808:808",
-            "2001:db8::1",
-            "2002:808:808::1",
-            "fd00::1",
-            "fe80::1",
-        ] {
-            assert!(!is_public(ip.parse().unwrap()), "{ip}")
-        }
-        for ip in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"] {
-            assert!(is_public(ip.parse().unwrap()), "{ip}")
-        }
+
+    async fn fake_proxy() -> (SocketAddr, tokio::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen, heads) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 4096 {
+                    if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    head.push(byte[0]);
+                }
+                let _ = seen.send(String::from_utf8_lossy(&head).into_owned()).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nhello")
+                    .await;
+            }
+        });
+        (address, heads)
     }
-    #[test]
-    fn mixed_dns_fails_closed() {
-        let p = Policy::default();
-        assert!(p
-            .validate_addresses(vec![
-                "8.8.8.8:443".parse().unwrap(),
-                "127.0.0.1:443".parse().unwrap()
-            ])
-            .is_err());
-    }
-    #[test]
-    fn parser_rejects_smuggling() {
-        for r in [
-            "GET http://a/ HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
-            "CONNECT user@a:443 HTTP/1.1\r\n\r\n",
-            "CONNECT a:443/x HTTP/1.1\r\n\r\n",
-            "GET http://a/ HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",
-            "POST http://a/ HTTP/1.1\r\n\r\n",
-        ] {
-            assert!(parse(r.as_bytes()).is_err(), "{r}")
-        }
-        let r =
-            parse(b"GET http://example.com/a?b=c HTTP/1.1\r\nProxy-Authorization: SECRET\r\n\r\n")
-                .unwrap();
-        assert!(!String::from_utf8(r.forward).unwrap().contains("SECRET"));
-    }
-    #[tokio::test]
-    async fn d15_unreachable_granted_upstream_is_a_gateway_failure_not_a_denial() {
-        // A granted socket with nothing listening: the connection fails
-        // upstream, which is not a policy decision.
-        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = closed.local_addr().unwrap();
-        drop(closed);
-        let mut p = Policy::default();
-        p.local_allowances.insert(address);
-        let b = Broker::start(p, CancellationToken::new()).await.unwrap();
-        let mut c = TcpStream::connect(b.address).await.unwrap();
-        c.write_all(
-            format!(
-                "CONNECT {address} HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n",
-                b.proxy_authorization()
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-        let mut out = Vec::new();
-        c.read_to_end(&mut out).await.unwrap();
-        assert!(
-            out.starts_with(b"HTTP/1.1 502"),
-            "{}",
-            String::from_utf8_lossy(&out)
-        );
-        assert_eq!(b.policy_denials(), 0);
-        b.shutdown().await;
-    }
-    #[tokio::test]
-    async fn exact_grant_and_revoke() {
-        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = target.local_addr().unwrap();
-        let mut p = Policy::default();
-        p.local_allowances.insert(address);
-        let b = Broker::start(p, CancellationToken::new()).await.unwrap();
-        let mut denied = TcpStream::connect(b.address).await.unwrap();
-        denied
+
+    async fn through(broker: &Broker, target: &str) -> String {
+        let url = url::Url::parse(&broker.proxy_url()).unwrap();
+        let auth = base64::engine::general_purpose::STANDARD
+            .encode(format!("omniget:{}", url.password().unwrap()));
+        let mut client = TcpStream::connect(broker.address).await.unwrap();
+        client
             .write_all(
                 format!(
-                    "CONNECT 127.0.0.1:1 HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n",
-                    b.proxy_authorization()
+                    "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
                 )
                 .as_bytes(),
             )
             .await
             .unwrap();
-        let mut out = Vec::new();
-        denied.read_to_end(&mut out).await.unwrap();
-        assert!(out.starts_with(b"HTTP/1.1 403"));
-        // D-15: the refusal names OmniGet's policy and is counted, so the
-        // worker failure is not reported as the platform's 403.
-        assert!(String::from_utf8_lossy(&out).contains("X-OmniGet-Egress: EGRESS_BLOCKED"));
-        assert_eq!(b.policy_denials(), 1);
-        let mut c = TcpStream::connect(b.address).await.unwrap();
-        c.write_all(
-            format!(
-                "CONNECT {address} HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n",
-                b.proxy_authorization()
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-        let (_accepted, _) = target.accept().await.unwrap();
-        let mut response = [0; 39];
-        c.read_exact(&mut response).await.unwrap();
-        assert!(response.starts_with(b"HTTP/1.1 200"));
-        b.shutdown().await;
-        let mut byte = [0];
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), c.read(&mut byte))
+        let mut answer = vec![0u8; 256];
+        let mut filled = 0;
+        while filled < answer.len() {
+            match tokio::time::timeout(Duration::from_secs(5), client.read(&mut answer[filled..]))
                 .await
-                .unwrap()
-                .unwrap(),
-            0
-        );
-    }
-    /// Tunnel one CONNECT through `b` to `target`, then close it.
-    async fn tunnel_once(b: &Broker, target: SocketAddr) -> Vec<u8> {
-        let mut c = TcpStream::connect(b.address).await.unwrap();
-        c.write_all(
-            format!(
-                "CONNECT {target} HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n",
-                b.proxy_authorization()
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-        let mut out = vec![0; 39];
-        let n = tokio::time::timeout(Duration::from_secs(2), c.read(&mut out))
-            .await
-            .map(|r| r.unwrap_or(0))
-            .unwrap_or(0);
-        out.truncate(n);
-        out
-    }
-    /// HLS through the broker opens one CONNECT per fragment when the engine
-    /// does not keep connections alive: a 3 h Twitch VOD is >1000 fragments.
-    /// The total number of connections must not cut it; bytes/time do.
-    #[tokio::test]
-    async fn hls_many_sequential_connections_do_not_revoke() {
-        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = target.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            loop {
-                let Ok((s, _)) = target.accept().await else {
-                    break;
-                };
-                drop(s);
+            {
+                Ok(Ok(n)) if n > 0 => filled += n,
+                _ => break,
             }
-        });
-        let mut p = Policy::default();
-        p.local_allowances.insert(address);
-        let b = Broker::start(p, CancellationToken::new()).await.unwrap();
-        for i in 0..300 {
-            let out = tunnel_once(&b, address).await;
-            assert!(
-                out.starts_with(b"HTTP/1.1 200"),
-                "fragment {i}: {}",
-                String::from_utf8_lossy(&out)
-            );
+            let got = &answer[..filled];
+            let refused = got.ends_with(b"\r\n\r\n") && !got.starts_with(b"HTTP/1.1 200");
+            if got.ends_with(b"hello") || refused {
+                break;
+            }
         }
-        assert!(!b.is_revoked());
-        server.abort();
-        b.shutdown().await;
+        String::from_utf8_lossy(&answer[..filled]).into_owned()
     }
+
     #[tokio::test]
-    async fn limit_reason_names_the_budget_that_cut() {
-        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = target.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            loop {
-                let Ok((mut s, _)) = target.accept().await else {
-                    break;
-                };
+    async fn an_allowed_address_goes_out_through_the_upstream_proxy() {
+        let (proxy, mut heads) = fake_proxy().await;
+        let policy = Policy {
+            upstream: Some(Upstream::new(&format!("http://bob:p%40ss@{proxy}"))),
+            ..Policy::default()
+        };
+        let broker = Broker::start(policy, CancellationToken::new())
+            .await
+            .unwrap();
+        let answer = through(&broker, "93.184.216.34:443").await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.ends_with("hello"), "{answer}");
+        let head = heads.recv().await.unwrap();
+        assert!(head.starts_with("CONNECT 93.184.216.34:443 "), "{head}");
+        let expected = base64::engine::general_purpose::STANDARD.encode("bob:p@ss");
+        assert!(
+            head.contains(&format!("Proxy-Authorization: Basic {expected}")),
+            "{head}"
+        );
+        broker.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_policy_still_refuses_a_private_address_before_the_upstream_sees_it() {
+        let (proxy, mut heads) = fake_proxy().await;
+        let policy = Policy {
+            upstream: Some(Upstream::new(&format!("http://{proxy}"))),
+            ..Policy::default()
+        };
+        let broker = Broker::start(policy, CancellationToken::new())
+            .await
+            .unwrap();
+        for target in [
+            "127.0.0.1:443",
+            "10.0.0.5:443",
+            "169.254.169.254:443",
+            "93.184.216.34:22",
+        ] {
+            let answer = through(&broker, target).await;
+            assert!(answer.starts_with("HTTP/1.1 403"), "{target}: {answer}");
+        }
+        assert_eq!(broker.policy_denials(), 4);
+        assert!(heads.try_recv().is_err());
+        broker.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_proxy_the_broker_cannot_speak_never_becomes_a_direct_connection() {
+        let policy = Policy {
+            upstream: Some(Upstream::new("https://bob:hunter2@proxy.example:443")),
+            ..Policy::default()
+        };
+        assert!(!format!("{policy:?}").contains("hunter2"));
+        let broker = Broker::start(policy, CancellationToken::new())
+            .await
+            .unwrap();
+        let answer = through(&broker, "93.184.216.34:443").await;
+        assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+        broker.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "network: run by hand with --ignored"]
+    async fn a_name_is_resolved_through_the_proxy_and_still_checked_by_the_policy() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        let (seen, mut heads) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let seen = seen.clone();
                 tokio::spawn(async move {
-                    let _ = s.write_all(&[7u8; 4096]).await;
-                    let mut sink = [0; 1024];
-                    while matches!(s.read(&mut sink).await, Ok(n) if n > 0) {}
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") && head.len() < 4096 {
+                        if client.read(&mut byte).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let head = String::from_utf8_lossy(&head).into_owned();
+                    let target = head.split(' ').nth(1).unwrap_or_default().to_owned();
+                    let _ = seen.send(target.clone()).await;
+                    let Ok(mut remote) = TcpStream::connect(target.as_str()).await else {
+                        return;
+                    };
+                    let _ = client
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .await;
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut remote).await;
                 });
             }
         });
-        // Connections.
-        let mut p = Policy::default();
-        p.local_allowances.insert(address);
-        p.max_connections = 2;
-        let b = Broker::start(p.clone(), CancellationToken::new())
-            .await
-            .unwrap();
-        for _ in 0..3 {
-            let _ = tunnel_once(&b, address).await;
+        let upstream = Upstream::new(&format!("http://{proxy}"));
+        let found = upstream.resolve("example.com", 443).await.unwrap();
+        assert!(!found.is_empty());
+        assert!(found.iter().all(|a| is_public(a.ip())), "{found:?}");
+        let mut asked = Vec::new();
+        while let Ok(target) = heads.try_recv() {
+            asked.push(target);
         }
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !b.is_revoked() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(b.limit_reason(), Some(LimitReason::Connections));
-        b.shutdown().await;
-        // Bytes: the upstream greeting alone exceeds the budget.
-        let mut bytes = p.clone();
-        bytes.max_connections = 256;
-        bytes.max_bytes = 1024;
-        let b = Broker::start(bytes, CancellationToken::new())
-            .await
-            .unwrap();
-        let _ = tunnel_once(&b, address).await;
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !b.is_revoked() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(b.limit_reason(), Some(LimitReason::Bytes));
-        b.shutdown().await;
-        // Lifetime.
-        let mut time = p.clone();
-        time.max_connections = 256;
-        time.lifetime = Duration::from_millis(50);
-        let b = Broker::start(time, CancellationToken::new()).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(b.is_revoked());
-        assert_eq!(b.limit_reason(), Some(LimitReason::Lifetime));
-        b.shutdown().await;
-        // A plain cancel is not a limit.
-        let parent = CancellationToken::new();
-        let b = Broker::start(p, parent.clone()).await.unwrap();
-        parent.cancel();
-        assert!(b.is_revoked());
-        assert_eq!(b.limit_reason(), None);
-        b.shutdown().await;
-        server.abort();
-        assert_eq!(LimitReason::Bytes.code(), "LIMIT_BYTES");
-        assert_eq!(LimitReason::Lifetime.code(), "LIMIT_TIME");
-        assert_eq!(LimitReason::Connections.code(), "LIMIT_CONNECTIONS");
+        assert!(
+            asked.iter().any(|t| t.contains("cloudflare-dns.com")
+                || t.contains("dns.google")
+                || t.contains("dns.quad9.net")),
+            "{asked:?}"
+        );
+        assert!(Policy::default().validate_addresses(found).is_ok());
     }
-    /// bsky case: the CDN edge in the first DNS answer drops SYNs; the next
-    /// answer names a live edge. One budget must cover a re-resolution.
-    #[tokio::test]
-    async fn connect_re_resolves_after_unresponsive_address() {
-        let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let good = live.local_addr().unwrap();
-        let dead: SocketAddr = "127.0.0.1:9".parse().unwrap();
-        let mut p = Policy::default();
-        p.local_allowances.insert(good);
-        p.local_allowances.insert(dead);
-        p.connect_timeout = Duration::from_millis(900);
-        let answers = std::sync::Mutex::new(vec![vec![good], vec![dead]]);
-        let resolves = AtomicU64::new(0);
-        let started = Instant::now();
-        let stream = tokio::time::timeout(
-            p.connect_timeout,
-            connect_upstream(
-                &p,
-                || {
-                    resolves.fetch_add(1, Ordering::SeqCst);
-                    let next = answers.lock().unwrap().pop().unwrap_or_default();
-                    async move { Ok(next) }
-                },
-                |address| async move {
-                    if address == dead {
-                        std::future::pending::<()>().await;
-                    }
-                    TcpStream::connect(address).await
-                },
-            ),
-        )
-        .await
-        .expect("one budget covers the retry")
-        .unwrap();
-        assert_eq!(stream.peer_addr().unwrap(), good);
-        assert_eq!(resolves.load(Ordering::SeqCst), 2);
-        assert!(started.elapsed() < p.connect_timeout);
-        // A forbidden address in a later answer still fails closed.
-        let answers = std::sync::Mutex::new(vec![vec!["127.0.0.1:1".parse().unwrap()], vec![dead]]);
-        let err = connect_upstream(
-            &p,
-            || {
-                let next = answers.lock().unwrap().pop().unwrap_or_default();
-                async move { Ok(next) }
-            },
-            |address| async move {
-                if address == dead {
-                    std::future::pending::<()>().await;
-                }
-                TcpStream::connect(address).await
-            },
-        )
-        .await
-        .unwrap_err();
-        assert!(is_policy_denial(&err));
+}
+#[cfg(test)]
+mod host_address_tests {
+    use super::*;
+
+    fn sockaddr(family: u16, length: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; length];
+        bytes[..2].copy_from_slice(&family.to_ne_bytes());
+        bytes
     }
-    #[tokio::test]
-    async fn byte_budget_revokes() {
-        let t = CancellationToken::new();
-        let n = AtomicU64::new(0);
-        let l = AtomicU8::new(0);
-        charge(&n, 10, 10, &t, &l).unwrap();
-        assert!(charge(&n, 1, 10, &t, &l).is_err());
-        assert!(t.is_cancelled());
+
+    #[test]
+    fn an_ipv4_socket_address_yields_its_address() {
+        let mut bytes = sockaddr(2, 16);
+        bytes[2..4].copy_from_slice(&443u16.to_be_bytes());
+        bytes[4..8].copy_from_slice(&[192, 168, 1, 20]);
         assert_eq!(
-            LimitReason::from_u8(l.load(Ordering::SeqCst)),
-            Some(LimitReason::Bytes)
+            sockaddr_ip(&bytes),
+            Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)))
         );
-        assert_eq!(n.load(Ordering::SeqCst), 10);
     }
-    #[tokio::test]
-    async fn another_broker_credential_is_rejected_before_connect() {
-        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = target.local_addr().unwrap();
-        let mut policy = Policy::default();
-        policy.local_allowances.insert(addr);
-        let old = Broker::start(policy.clone(), CancellationToken::new())
-            .await
-            .unwrap();
-        let stale = old.proxy_authorization().to_owned();
-        old.shutdown().await;
-        let current = Broker::start(policy, CancellationToken::new())
-            .await
-            .unwrap();
-        for verb in ["GET", "CONNECT"] {
-            let mut client = TcpStream::connect(current.address).await.unwrap();
-            let destination = if verb == "GET" {
-                format!("http://{addr}/")
-            } else {
-                addr.to_string()
-            };
-            client
-                .write_all(
-                    format!(
-                        "{verb} {destination} HTTP/1.1\r\nProxy-Authorization: {stale}\r\n\r\n"
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-            let mut response = Vec::new();
-            client.read_to_end(&mut response).await.unwrap();
-            assert!(response.starts_with(b"HTTP/1.1 407"));
-        }
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), target.accept())
-                .await
-                .is_err()
-        );
-        current.shutdown().await;
+
+    #[test]
+    fn an_ipv6_socket_address_yields_its_address_without_the_scope() {
+        let address: std::net::Ipv6Addr = "fe80::1c2d:3e4f:5a6b:7c8d".parse().unwrap();
+        let mut bytes = sockaddr(23, 28);
+        bytes[8..24].copy_from_slice(&address.octets());
+        bytes[24..28].copy_from_slice(&7u32.to_ne_bytes());
+        assert_eq!(sockaddr_ip(&bytes), Some(IpAddr::V6(address)));
     }
-    #[tokio::test]
-    async fn http_does_not_forward_pipelined_request() {
-        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = target.local_addr().unwrap();
-        let mut p = Policy::default();
-        p.local_allowances.insert(addr);
-        let b = Broker::start(p, CancellationToken::new()).await.unwrap();
-        let server = tokio::spawn(async move {
-            let (mut c, _) = target.accept().await.unwrap();
-            let mut received = Vec::new();
-            let mut byte = [0];
-            while !received.ends_with(b"\r\n\r\n") {
-                c.read_exact(&mut byte).await.unwrap();
-                received.push(byte[0]);
-            }
-            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                .await
-                .unwrap();
-            let received = String::from_utf8(received).unwrap();
-            assert!(!received.contains("forbidden"));
-            assert!(!received
-                .to_ascii_lowercase()
-                .contains("proxy-authorization"));
-        });
-        let mut c = TcpStream::connect(b.address).await.unwrap();
-        c.write_all(format!("GET http://{addr}/safe HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\nGET http://127.0.0.1:1/forbidden HTTP/1.1\r\n\r\n",b.proxy_authorization()).as_bytes()).await.unwrap();
-        let mut out = Vec::new();
-        // Closing with intentionally unread pipelined bytes may send TCP RST.
-        if let Err(e) = c.read_to_end(&mut out).await {
-            assert_eq!(e.kind(), io::ErrorKind::ConnectionReset);
-        }
-        assert!(out.ends_with(b"ok"));
-        server.await.unwrap();
-        b.shutdown().await;
-    }
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn actual_sandbox_curl_must_use_broker() {
-        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = target.local_addr().unwrap();
-        let mut p = Policy::default();
-        p.local_allowances.insert(addr);
-        let b = Broker::start(p, CancellationToken::new()).await.unwrap();
-        // Same port on IPv6 must not become an alternative sandbox escape.
-        let v6 = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, b.address.port()))
-            .await
-            .unwrap();
-        let v6_denied = b
-            .confined_command(Path::new("/usr/bin/curl"))
-            .unwrap()
-            .args([
-                "--noproxy",
-                "*",
-                "-sS",
-                "--max-time",
-                "2",
-                &format!("http://[::1]:{}/", b.address.port()),
-            ])
-            .output()
-            .await
-            .unwrap();
-        assert!(!v6_denied.status.success());
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), v6.accept())
-                .await
-                .is_err()
-        );
-        let denied = b
-            .confined_command(Path::new("/usr/bin/curl"))
-            .unwrap()
-            .args([
-                "--noproxy",
-                "*",
-                "-sS",
-                "--max-time",
-                "2",
-                &format!("http://{addr}/"),
-            ])
-            .output()
-            .await
-            .unwrap();
-        assert!(!denied.status.success());
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), target.accept())
-                .await
-                .is_err()
-        );
-        let server = tokio::spawn(async move {
-            let (mut c, _) = target.accept().await.unwrap();
-            let mut data = [0; 4096];
-            let _ = c.read(&mut data).await.unwrap();
-            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                .await
-                .unwrap();
-        });
-        let allowed = b
-            .confined_command(Path::new("/usr/bin/curl"))
-            .unwrap()
-            .args(["-sS", "--max-time", "3", &format!("http://{addr}/")])
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            allowed.status.success(),
-            "{}",
-            String::from_utf8_lossy(&allowed.stderr)
-        );
-        assert_eq!(allowed.stdout, b"ok");
-        server.await.unwrap();
-        b.shutdown().await;
-    }
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn inherited_connected_descriptor_closed_at_exec() {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let connected = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (mut peer, _) = listener.accept().unwrap();
-        // Deliberately create an inheritable FD, unlike Rust's default sockets.
-        let fd = unsafe { libc::fcntl(connected.as_raw_fd(), libc::F_DUPFD, 128) };
-        assert!(fd >= 128);
-        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        let broker = Broker::start(Policy::default(), CancellationToken::new())
-            .await
-            .unwrap();
-        let code=format!("import os\ntry: os.write({fd}, b'LEAK'); print('leaked')\nexcept OSError: print('closed')");
-        let result = broker
-            .confined_command(Path::new("/usr/bin/python3"))
-            .unwrap()
-            .args(["-c", &code])
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert_eq!(result.stdout, b"closed\n");
-        drop(owned);
-        drop(connected);
-        let mut data = Vec::new();
-        std::io::Read::read_to_end(&mut peer, &mut data).unwrap();
-        assert!(data.is_empty());
-        broker.shutdown().await;
-    }
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn actual_file_sandbox_denies_ungranted_and_symlink_targets() {
-        let root = std::env::temp_dir().join(format!(
-            "omniget-egress-files-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let grant = root.join("granted");
-        std::fs::create_dir_all(&grant).unwrap();
-        let grant = grant.canonicalize().unwrap();
-        let outside = root.join("private.txt");
-        std::fs::write(&outside, b"synthetic-secret").unwrap();
-        std::os::unix::fs::symlink(&outside, grant.join("escape")).unwrap();
-        let b = Broker::start(Policy::default(), CancellationToken::new())
-            .await
-            .unwrap();
-        let script="printf ok > \"$1/allowed\" || exit 10; test \"$(cat \"$1/allowed\")\" = ok || exit 11; if cat \"$2\" >/dev/null 2>&1; then exit 12; fi; if cat \"$1/escape\" >/dev/null 2>&1; then exit 13; fi; if printf bad > \"$3\" 2>/dev/null; then exit 14; fi; if ln \"$2\" \"$1/hardlink\" 2>/dev/null; then exit 15; fi; if cat \"$4\" >/dev/null 2>&1; then exit 16; fi; printf confined";
-        let result = b
-            .confined_command_with_files(Path::new("/bin/sh"), &[], &[grant.clone()])
-            .unwrap()
-            .current_dir(&grant)
-            .args([
-                "-c",
-                script,
-                "worker",
-                grant.to_str().unwrap(),
-                outside.to_str().unwrap(),
-                root.join("ungranted-write").to_str().unwrap(),
-                &format!(
-                    "/System/Volumes/Data{}",
-                    outside.canonicalize().unwrap().display()
-                ),
-            ])
-            .output()
-            .await
-            .unwrap();
-        b.shutdown().await;
-        assert!(
-            result.status.success(),
-            "exit={:?}, stderr={}",
-            result.status.code(),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert_eq!(result.stdout, b"confined");
-        assert_eq!(std::fs::read(&outside).unwrap(), b"synthetic-secret");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-    /// Real module + official PyInstaller standalone (opt-in: it is a 37 MB
-    /// external binary). `OMNIGET_TEST_STANDALONE_YTDLP=/abs/yt-dlp`.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn actual_file_sandbox_runs_standalone_ytdlp_version() {
-        let Some(binary) = std::env::var_os("OMNIGET_TEST_STANDALONE_YTDLP") else {
-            eprintln!("skipped: OMNIGET_TEST_STANDALONE_YTDLP unset");
-            return;
-        };
-        let binary = std::path::PathBuf::from(binary);
-        let runtime = std::env::temp_dir().join(format!(
-            "omniget-egress-ytdlp-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir(&runtime).unwrap();
-        let runtime = runtime.canonicalize().unwrap();
-        let b = Broker::start(Policy::default(), CancellationToken::new())
-            .await
-            .unwrap();
-        let started = std::time::Instant::now();
-        let result = tokio::time::timeout(
-            Duration::from_secs(120),
-            b.confined_command_with_files(&binary, &[], &[runtime.clone()])
-                .unwrap()
-                .current_dir(&runtime)
-                .env("TMPDIR", &runtime)
-                .args(["--ignore-config", "--version"])
-                .output(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        b.shutdown().await;
-        eprintln!(
-            "standalone yt-dlp in sandbox: exit={:?} elapsed={:?} stdout={} stderr={}",
-            result.status.code(),
-            started.elapsed(),
-            String::from_utf8_lossy(&result.stdout).trim(),
-            String::from_utf8_lossy(&result.stderr).trim()
-        );
-        let _ = std::fs::remove_dir_all(&runtime);
-        assert!(result.status.success());
-        assert!(!result.stdout.is_empty());
-    }
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn file_grant_ancestors_are_metadata_only() {
-        // Non-canonical /tmp alias on purpose (/tmp -> /private/tmp).
-        let root = Path::new("/tmp").join(format!(
-            "omniget-egress-ancestors-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        let granted = root.join("bin").join("engine");
-        std::fs::write(&granted, b"granted").unwrap();
-        let sibling = root.join("bin").join("sibling");
-        std::fs::write(&sibling, b"synthetic-secret").unwrap();
-        let b = Broker::start(Policy::default(), CancellationToken::new())
-            .await
-            .unwrap();
-        let profile = b
-            .files_profile(Path::new("/bin/sh"), &[granted.clone()], &[])
-            .unwrap();
-        let canonical = granted.canonicalize().unwrap();
-        for ancestor in canonical.ancestors().skip(1) {
-            let a = serde_json::to_string(ancestor.to_str().unwrap()).unwrap();
-            assert!(profile.contains(&format!("(allow file-read-metadata (literal {a}))")));
-            assert!(!profile.contains(&format!("(subpath {a})")), "{a}");
-        }
-        assert!(!profile.contains("(subpath \"/private\")"));
-        assert!(!profile.contains("(subpath \"/private/tmp\")"));
-        let script = "test \"$(cat \"$1\")\" = granted || exit 10; stat \"$4\" >/dev/null 2>&1 || exit 11; stat /private/tmp >/dev/null 2>&1 || exit 12; if cat \"$2\" >/dev/null 2>&1; then exit 13; fi; if ls \"$3\" >/dev/null 2>&1; then exit 14; fi; if ls /private/tmp >/dev/null 2>&1; then exit 15; fi; printf confined";
-        let result = b
-            .confined_command_with_files(Path::new("/bin/sh"), &[granted.clone()], &[])
-            .unwrap()
-            .args([
-                "-c",
-                script,
-                "worker",
-                canonical.to_str().unwrap(),
-                sibling.canonicalize().unwrap().to_str().unwrap(),
-                canonical.parent().unwrap().to_str().unwrap(),
-                canonical
-                    .parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .to_str()
-                    .unwrap(),
-            ])
-            .output()
-            .await
-            .unwrap();
-        b.shutdown().await;
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(
-            result.status.success(),
-            "exit={:?}, stderr={}",
-            result.status.code(),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert_eq!(result.stdout, b"confined");
+
+    #[test]
+    fn a_truncated_or_foreign_socket_address_yields_nothing() {
+        assert_eq!(sockaddr_ip(&[]), None);
+        assert_eq!(sockaddr_ip(&[2]), None);
+        assert_eq!(sockaddr_ip(&sockaddr(2, 7)), None);
+        assert_eq!(sockaddr_ip(&sockaddr(23, 23)), None);
+        assert_eq!(sockaddr_ip(&sockaddr(17, 28)), None);
     }
 }

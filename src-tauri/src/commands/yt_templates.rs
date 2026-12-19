@@ -25,9 +25,7 @@ fn templates_path() -> PathBuf {
 }
 
 fn load() -> YtTemplateStore {
-    // `load()` é seguido de `save()` nos comandos de escrita, então devolver
-    // default em cima de um arquivo corrompido apagaria os templates.
-    crate::core::state_file::load_or_quarantine(&templates_path(), "templates do yt-dlp")
+    crate::core::state_file::load_or_quarantine(&templates_path(), "yt-dlp templates")
         .unwrap_or_default()
 }
 
@@ -47,7 +45,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub fn yt_templates_list() -> Result<Vec<YtTemplate>, String> {
     Ok(load().templates)
 }
@@ -59,7 +57,7 @@ pub struct SaveRequest {
     pub args: Vec<String>,
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub fn yt_templates_save(request: SaveRequest) -> Result<YtTemplate, String> {
     let name = request.name.trim().to_string();
     if name.is_empty() {
@@ -94,7 +92,7 @@ pub struct DeleteRequest {
     pub id: String,
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub fn yt_templates_delete(request: DeleteRequest) -> Result<(), String> {
     let mut store = load();
     let before = store.templates.len();

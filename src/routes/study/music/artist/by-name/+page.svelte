@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { t } from "$lib/i18n";
   import { fmtDurationLong, colorFromString } from "$lib/study-music/format";
@@ -17,7 +17,7 @@
     year: number | null;
   };
 
-  const artistName = $derived($page.url.searchParams.get("name") ?? "");
+  const artistName = $derived(page.url.searchParams.get("name") ?? "");
 
   let albums = $state<Album[]>([]);
   let topTracks = $state<MusicTrack[]>([]);

@@ -1,17 +1,24 @@
 <script lang="ts">
-  import Confetti from "$components/celebrate/Confetti.svelte";
-  import type { HomeArt } from "$lib/home/omnibox-controller";
+  import Confetti from "#components/celebrate/Confetti.svelte";
+  import LoopMascot from "#components/mascot/LoopMascot.svelte";
   import { authUser } from "$lib/firebase";
   import { t } from "$lib/i18n";
+  import type { HomeArt } from "$lib/home/omnibox-controller";
 
   let {
     art,
-    size = 132,
+    size = 120,
     celebrate = false,
+    interactive = false,
+    label = "",
+    onclick,
   }: {
     art: HomeArt;
     size?: number;
     celebrate?: boolean;
+    interactive?: boolean;
+    label?: string;
+    onclick?: () => void;
   } = $props();
 
   let firstName = $derived.by(() => {
@@ -34,43 +41,38 @@
   });
 </script>
 
-<!-- GuroHub mascot. Decorative: the state is always said in text next to it. -->
 <div class="home-hero" style:--hero-size="{size}px">
-  <img class="hero-art" src="/guro_ai.gif" width={size} height={size} alt="" draggable="false" />
-  {#if greeting}
-    <h2 class="hero-greeting">{greeting}</h2>
-    <div class="hero-divider" aria-hidden="true"></div>
-  {/if}
+  <LoopMascot
+    variant={art}
+    {size}
+    {celebrate}
+    {interactive}
+    alt={label}
+    {onclick}
+  />
   <Confetti active={celebrate} />
 </div>
+{#if greeting}
+  <h2 class="hero-greeting">{greeting}</h2>
+  <div class="hero-divider" aria-hidden="true"></div>
+{/if}
 
 <style>
   .home-hero {
     position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--space-3);
-    width: 100%;
-  }
-
-  .hero-art {
+    display: grid;
+    place-items: center;
     width: var(--hero-size);
     height: var(--hero-size);
-    border-radius: 50%;
-    object-fit: cover;
-    user-select: none;
-    -webkit-user-drag: none;
-    filter: drop-shadow(0 10px 18px rgba(var(--shadow-ink), var(--elev-alpha-1)));
-    transition: width var(--duration-slow) var(--ease-out), height var(--duration-slow) var(--ease-out);
+    transition: width var(--duration-base, 200ms) var(--ease-out), height var(--duration-base, 200ms) var(--ease-out);
   }
 
   .hero-greeting {
-    margin: 0;
+    margin: var(--space-3) 0;
     font-size: var(--text-2xl);
     line-height: var(--leading-2xl);
     font-weight: 700;
-    color: var(--secondary);
+    color: var(--text);
     text-align: center;
   }
 
@@ -82,6 +84,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .hero-art { transition: none; }
+    .home-hero {
+      transition: none;
+    }
   }
 </style>

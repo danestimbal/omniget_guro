@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
 
-  export type MenuItem = {
+  type MenuItem = {
     id: string;
     label: string;
     icon?: string;
@@ -17,12 +17,12 @@
     y,
     items,
     onClose,
-  } = $props<{
+  }: {
     x: number;
     y: number;
     items: MenuItemOrSeparator[];
     onClose: () => void;
-  }>();
+  } = $props();
 
   let menuEl: HTMLDivElement | undefined = $state();
   let activeIdx = $state<number>(-1);

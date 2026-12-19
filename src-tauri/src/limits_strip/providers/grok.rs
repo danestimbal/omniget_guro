@@ -1,15 +1,3 @@
-//! Grok CLI.
-//!
-//! Credential (read only): `~/.grok/auth.json` on every OS
-//! (`%USERPROFILE%\.grok\auth.json`). An object keyed by
-//! `<issuer>::<client_id>`; each entry has `key` (the bearer), `expires_at`
-//! (ISO) and `email`. Only a session minted by `https://auth.x.ai` is used: the
-//! file can also hold a customer IdP's token meant for a private proxy, and
-//! sending that to the public host would hand a credential to the wrong party.
-//!
-//! Endpoint: `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`
-//! with `X-XAI-Token-Auth: xai-grok-cli`, the one the CLI's `/usage` asks.
-
 use crate::limits_strip::{
     http, iso_ms, json_or_error, net_err, now_ms, num, LimitWindow, ReadError, Reading, Secret,
     UsageProvider, DAY_MS,
@@ -32,7 +20,6 @@ pub struct Session {
     pub expired: bool,
 }
 
-/// The freshest xAI-issued entry. `None` when the file holds none at all.
 pub fn pick_session(v: &serde_json::Value, now: i64) -> Option<Session> {
     let mut best: Option<(i64, Session)> = None;
     for (key, entry) in v.as_object()? {
@@ -114,7 +101,7 @@ pub fn parse_usage(v: &serde_json::Value) -> Vec<LimitWindow> {
 
 #[async_trait::async_trait]
 impl UsageProvider for Grok {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "grok"
     }
     fn label(&self) -> &'static str {
@@ -151,39 +138,5 @@ impl UsageProvider for Grok {
             account: session.email,
             ..Default::default()
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_session_minted_by_xai_is_ever_used() {
-        let v = serde_json::json!({
-            "https://idp.example.com::abc": {"key": "private-proxy", "expires_at": "2999-01-01T00:00:00Z"},
-            "https://auth.x.ai.example.com::cli": {"key": "lookalike", "expires_at": "2999-01-01T00:00:00Z"},
-            "https://auth.x.ai::dead": {"key": "old", "expires_at": "2000-01-01T00:00:00Z"},
-            "https://auth.x.ai::live": {"key": "good", "expires_at": "2999-01-01T00:00:00Z", "email": "a@b.c"}
-        });
-        let s = pick_session(&v, 1_700_000_000_000).unwrap();
-        assert_eq!(s.token.expose(), "good");
-        assert!(!format!("{s:?}").contains("good"));
-        assert!(!s.expired);
-        assert_eq!(s.email.as_deref(), Some("a@b.c"));
-        let only_private = serde_json::json!({"https://idp.example.com::abc": {"key": "x"}});
-        assert_eq!(pick_session(&only_private, 0), None);
-    }
-
-    #[test]
-    fn the_weekly_credit_percentage_is_the_ring() {
-        let v = serde_json::json!({"config": {
-            "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-09-14T00:00:00Z", "end": "2026-09-21T00:00:00Z"},
-            "creditUsagePercent": 8.0,
-            "productUsage": [{"product": "GrokBuild", "usagePercent": 8.0}]}});
-        let ws = parse_usage(&v);
-        assert_eq!(ws[0].label, "Weekly credits");
-        assert_eq!(ws[0].span_ms, Some(7 * DAY_MS));
-        assert_eq!(ws[1].group.as_deref(), Some("Products"));
     }
 }

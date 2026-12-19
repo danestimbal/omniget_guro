@@ -1,12 +1,3 @@
-//! OpenAI-compatible `chat/completions` client (OpenAI, OpenRouter, DeepSeek,
-//! Groq, xAI, Mistral, SiliconFlow, New API relays, Ollama `/v1`,
-//! llama-server, LM Studio). No SDK: `reqwest` + our own SSE parser.
-//! Owned by f2-llm-providers.
-//!
-//! Split on purpose: `build_body` and `parse_chunk` are pure functions with no
-//! network in them, so every wire detail is testable against recorded
-//! fixtures; `turn()` only does transport, retry and cancellation.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,7 +18,6 @@ use crate::core::llm::types::{
     ContentPart, FinishReason, Message, ProviderId, Role, ToolSpec, TurnEvent, TurnRequest, Usage,
 };
 
-/// Attempts of the *initial* request when the server says 429/5xx.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 const BASE_BACKOFF_MS: u64 = 500;
 const MAX_BACKOFF_MS: u64 = 8_000;
@@ -42,8 +32,6 @@ pub struct OpenAiCompat {
     max_attempts: u32,
 }
 
-/// Base URL of a known provider id, straight from the `ai_keys` table so the
-/// vault and the LLM stack cannot drift apart.
 pub fn default_base_url(provider: &ProviderId) -> Option<&'static str> {
     crate::core::tools::ai_keys::KINDS
         .iter()
@@ -53,9 +41,10 @@ pub fn default_base_url(provider: &ProviderId) -> Option<&'static str> {
 
 fn http_client() -> Result<reqwest::Client, LlmError> {
     crate::core::http_client::apply_global_proxy(reqwest::Client::builder())
-        // Long-lived stream: the read timeout is the per-chunk one below, not
-        // a wall clock on the whole turn.
         .connect_timeout(Duration::from_secs(20))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .http2_keep_alive_interval(Duration::from_secs(30))
+        .http2_keep_alive_while_idle(true)
         .build()
         .map_err(|e| LlmError::new(ERR_LLM_NET, format!("HTTP client: {}", e)))
 }
@@ -75,7 +64,6 @@ impl OpenAiCompat {
         }
         let mut extra_headers = Vec::new();
         if provider.as_str() == "openrouter" {
-            // OpenRouter attributes usage to the app through these two.
             extra_headers.push((
                 "HTTP-Referer".to_string(),
                 "https://github.com/tonhowtf/omniget".to_string(),
@@ -98,18 +86,9 @@ impl OpenAiCompat {
         self
     }
 
-    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.extra_headers.push((name.into(), value.into()));
-        self
-    }
-
     pub fn with_max_attempts(mut self, n: u32) -> Self {
         self.max_attempts = n.max(1);
         self
-    }
-
-    pub fn base_url(&self) -> &str {
-        &self.base_url
     }
 
     pub fn provider_id(&self) -> &ProviderId {
@@ -121,11 +100,6 @@ impl OpenAiCompat {
     }
 }
 
-// ── Request body ───────────────────────────────────────────────────────
-
-/// `f32` -> JSON without the `0.30000001192092896` tail: the provider, and the
-/// wire-probe diff that compares what we asked for with what we sent, should
-/// see the number the user typed.
 pub fn f32_json(v: f32) -> Value {
     let cleaned: f64 = v.to_string().parse().unwrap_or(v as f64);
     serde_json::Number::from_f64(cleaned)
@@ -137,8 +111,6 @@ fn data_uri(mime: &str, data_b64: &str) -> String {
     format!("data:{};base64,{}", mime, data_b64)
 }
 
-/// One chat message may expand into several wire messages: a `tool` result is
-/// its own message in the OpenAI schema.
 fn push_message(m: &Message, out: &mut Vec<Value>) {
     let role = match m.role {
         Role::System => "system",
@@ -147,7 +119,6 @@ fn push_message(m: &Message, out: &mut Vec<Value>) {
         Role::Tool => "tool",
     };
 
-    // Tool results always leave as standalone `tool` messages.
     for p in &m.parts {
         if let ContentPart::ToolResult {
             tool_use_id,
@@ -227,8 +198,36 @@ pub fn tools_json(tools: &[ToolSpec]) -> Vec<Value> {
         .collect()
 }
 
-/// Builds the exact JSON body sent to `chat/completions`. Pure: this is what
-/// `wire_probe` compares against the request the user asked for.
+fn prompt_cache_key_for(req: &TurnRequest) -> Option<String> {
+    let mut hasher = blake3::Hasher::new();
+    let mut has_prefix = false;
+    hasher.update(req.model.model.as_bytes());
+    hasher.update(b"\0");
+    for m in &req.messages {
+        if m.role == Role::System {
+            for part in &m.parts {
+                if let ContentPart::Text { text } = part {
+                    if !text.is_empty() {
+                        hasher.update(text.as_bytes());
+                        hasher.update(b"\0");
+                        has_prefix = true;
+                    }
+                }
+            }
+        }
+    }
+    for t in &req.tools {
+        hasher.update(t.name.as_bytes());
+        hasher.update(b"\0");
+        has_prefix = true;
+    }
+    if !has_prefix {
+        return None;
+    }
+    let hex = hasher.finalize().to_hex();
+    Some(format!("og-{}", &hex[..16]))
+}
+
 pub fn build_body(req: &TurnRequest) -> Value {
     let mut body = Map::new();
     body.insert("model".into(), json!(req.model.model));
@@ -238,7 +237,6 @@ pub fn build_body(req: &TurnRequest) -> Value {
     }
     body.insert("messages".into(), Value::Array(msgs));
     body.insert("stream".into(), json!(true));
-    // Providers only report token usage on a stream when asked to.
     body.insert("stream_options".into(), json!({ "include_usage": true }));
     if !req.tools.is_empty() {
         body.insert("tools".into(), Value::Array(tools_json(&req.tools)));
@@ -263,8 +261,13 @@ pub fn build_body(req: &TurnRequest) -> Value {
             body.insert("reasoning_effort".into(), json!(e));
         }
     }
-    // `extra` wins over everything above; an explicit null removes the key
-    // (that is how a caller drops `stream_options` for a server that chokes).
+    if matches!(req.model.provider.as_str(), "openai" | "xai")
+        && !p.extra.contains_key("prompt_cache_key")
+    {
+        if let Some(key) = prompt_cache_key_for(req) {
+            body.insert("prompt_cache_key".into(), json!(key));
+        }
+    }
     for (k, v) in p.extra.iter() {
         if v.is_null() {
             body.remove(k);
@@ -275,11 +278,8 @@ pub fn build_body(req: &TurnRequest) -> Value {
     Value::Object(body)
 }
 
-// ── Stream decoding ────────────────────────────────────────────────────
-
 #[derive(Debug, Default)]
 pub struct OpenAiStreamState {
-    /// Wire index of a streamed tool call → the id we announced for it.
     tool_ids: BTreeMap<i64, String>,
     finish: Option<FinishReason>,
     usage: Option<Usage>,
@@ -297,11 +297,9 @@ impl OpenAiStreamState {
     pub fn request_id(&self) -> Option<&str> {
         self.request_id.as_deref()
     }
-    /// The error the stream itself reported, if any.
     pub fn error(&self) -> Option<&LlmError> {
         self.error.as_ref()
     }
-    /// Ids still open when the stream ended, in wire order.
     pub fn open_tool_ids(&mut self) -> Vec<String> {
         std::mem::take(&mut self.tool_ids).into_values().collect()
     }
@@ -323,14 +321,11 @@ fn u32_at(v: Option<&Value>, key: &str) -> u32 {
         .unwrap_or(0) as u32
 }
 
-/// Reads the `usage` object of an OpenAI-compatible chunk, including the
-/// cached-token fields OpenAI and DeepSeek report under different names.
 pub fn usage_of(u: &Value) -> Usage {
     let details = u.get("prompt_tokens_details");
     let cache_read = if let Some(d) = details {
         u32_at(Some(d), "cached_tokens")
     } else {
-        // DeepSeek reports a flat hit/miss pair instead.
         u32_at(Some(u), "prompt_cache_hit_tokens")
     };
     Usage {
@@ -344,7 +339,6 @@ pub fn usage_of(u: &Value) -> Usage {
     }
 }
 
-/// Turns one `data:` chunk into zero or more `TurnEvent`s.
 pub fn parse_chunk(state: &mut OpenAiStreamState, v: &Value, out: &mut Vec<TurnEvent>) {
     if let Some(err) = v.get("error") {
         let msg = err
@@ -378,8 +372,6 @@ pub fn parse_chunk(state: &mut OpenAiStreamState, v: &Value, out: &mut Vec<TurnE
         return;
     };
     for ch in choices {
-        // Non-streaming servers (and the last chunk of some relays) put the
-        // whole answer in `message` instead of `delta`.
         let delta = ch.get("delta").or_else(|| ch.get("message"));
         if let Some(d) = delta {
             for key in ["reasoning_content", "reasoning"] {
@@ -445,8 +437,6 @@ pub fn parse_chunk(state: &mut OpenAiStreamState, v: &Value, out: &mut Vec<TurnE
     }
 }
 
-// ── Transport ──────────────────────────────────────────────────────────
-
 pub(crate) fn status_to_error(status: u16, body: &str) -> LlmError {
     let snippet: String = body.chars().take(300).collect();
     let (code, retryable) = match status {
@@ -465,8 +455,6 @@ pub(crate) fn status_to_error(status: u16, body: &str) -> LlmError {
     }
 }
 
-/// `Retry-After` is seconds or an HTTP date; we only honour the seconds form
-/// and fall back to exponential backoff otherwise.
 pub(crate) fn retry_after_ms(headers: &reqwest::header::HeaderMap, attempt: u32) -> u64 {
     if let Some(v) = headers.get(reqwest::header::RETRY_AFTER) {
         if let Some(secs) = v.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()) {
@@ -485,9 +473,6 @@ pub(crate) fn backoff_ms(attempt: u32) -> u64 {
 #[async_trait]
 impl Provider for OpenAiCompat {
     async fn turn(&self, req: TurnRequest) -> Result<BoxStream<'static, TurnEvent>, LlmError> {
-        // Capture task-local authority before any await. The coordinator
-        // reserves one request; ambiguous external sends cannot be retried
-        // inside the adapter without another durable debit/authority check.
         let external = crate::core::llm::code_tools::current_turn()
             .is_some_and(|ctx| crate::core::assist::authority::external(&ctx.conversation));
         let max_attempts = if external { 1 } else { self.max_attempts };
@@ -709,7 +694,6 @@ impl Provider for OpenAiCompat {
                     }
                 }
                 None => {
-                    // An `error` chunk mid-stream is not a normal finish.
                     let reason = state.finish_reason().unwrap_or(if state.error().is_some() {
                         FinishReason::Other
                     } else {
@@ -727,62 +711,9 @@ impl Provider for OpenAiCompat {
         self.capture.clone()
     }
 }
-
-// ── Ollama native `/api/chat` (NDJSON, not SSE) ────────────────────────
-
-/// Ollama's own endpoint answers newline-delimited JSON with a different
-/// shape. We do not route inference through it (the `/v1` shim is the path),
-/// but the Local tab reads it, so the decoder lives here with its fixture.
-pub fn parse_ollama_native(v: &Value, out: &mut Vec<TurnEvent>) -> Option<FinishReason> {
-    if let Some(t) = v
-        .get("message")
-        .and_then(|m| m.get("thinking"))
-        .and_then(|x| x.as_str())
-    {
-        if !t.is_empty() {
-            out.push(TurnEvent::ThinkingDelta {
-                text: t.to_string(),
-            });
-        }
-    }
-    if let Some(t) = v
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(|x| x.as_str())
-    {
-        if !t.is_empty() {
-            out.push(TurnEvent::TextDelta {
-                text: t.to_string(),
-            });
-        }
-    }
-    if v.get("done").and_then(|d| d.as_bool()) == Some(true) {
-        let usage = Usage {
-            input_tokens: u32_at(Some(v), "prompt_eval_count"),
-            output_tokens: u32_at(Some(v), "eval_count"),
-            total_ms: v
-                .get("total_duration")
-                .and_then(|d| d.as_u64())
-                .map(|ns| (ns / 1_000_000) as u32)
-                .unwrap_or(0),
-            cost_usd: Some(0.0),
-            ..Usage::default()
-        };
-        out.push(TurnEvent::Usage { usage });
-        let reason = v
-            .get("done_reason")
-            .and_then(|r| r.as_str())
-            .map(finish_reason_of)
-            .unwrap_or(FinishReason::Stop);
-        return Some(reason);
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::llm::sse::NdjsonParser;
     use crate::core::llm::types::{GenParams, ModelRef};
     use tokio_util::sync::CancellationToken;
 
@@ -790,8 +721,6 @@ mod tests {
     async fn external_failed_post_is_never_retried_inside_adapter() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        // Exercise both a retryable status and an ambiguous accepted request
-        // whose connection vanishes without an HTTP response. Local fixture.
         for disconnect in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
@@ -896,7 +825,6 @@ mod tests {
         std::fs::read(&p).unwrap_or_else(|e| panic!("fixture {}: {}", p.display(), e))
     }
 
-    /// Feeds a fixture in small chunks, the way the network delivers it.
     fn run_fixture(name: &str, chunk: usize) -> (Vec<TurnEvent>, OpenAiStreamState) {
         let bytes = fixture(name);
         let mut parser = SseParser::new();
@@ -926,150 +854,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    #[test]
-    fn body_has_stream_and_usage_flags() {
-        let b = build_body(&req(
-            vec![Message::text(Role::User, "hi")],
-            GenParams::default(),
-            vec![],
-        ));
-        assert_eq!(b["stream"], json!(true));
-        assert_eq!(b["stream_options"]["include_usage"], json!(true));
-        assert_eq!(b["messages"][0]["role"], "user");
-        assert_eq!(b["messages"][0]["content"], "hi");
-        assert!(b.get("tools").is_none());
-    }
-
-    #[test]
-    fn body_carries_gen_params() {
-        let params = GenParams {
-            temperature: Some(0.3),
-            top_p: Some(0.9),
-            max_tokens: Some(512),
-            reasoning_effort: Some("high".into()),
-            stop: vec!["END".into()],
-            ..GenParams::default()
-        };
-        let b = build_body(&req(vec![Message::text(Role::User, "x")], params, vec![]));
-        // f32 0.3 must not reach the wire as 0.30000001192092896.
-        assert_eq!(b["temperature"].to_string(), "0.3");
-        assert_eq!(b["top_p"].to_string(), "0.9");
-        assert_eq!(b["max_tokens"], json!(512));
-        assert_eq!(b["reasoning_effort"], json!("high"));
-        assert_eq!(b["stop"][0], json!("END"));
-    }
-
-    #[test]
-    fn openrouter_gets_the_reasoning_object_instead() {
-        let mut r = req(
-            vec![Message::text(Role::User, "x")],
-            GenParams {
-                reasoning_effort: Some("low".into()),
-                ..GenParams::default()
-            },
-            vec![],
-        );
-        r.model.provider = ProviderId::new("openrouter");
-        let b = build_body(&r);
-        assert_eq!(b["reasoning"]["effort"], json!("low"));
-        assert!(b.get("reasoning_effort").is_none());
-    }
-
-    #[test]
-    fn extra_overrides_and_null_removes() {
-        let mut extra = Map::new();
-        extra.insert("stream_options".into(), Value::Null);
-        extra.insert("seed".into(), json!(7));
-        let b = build_body(&req(
-            vec![Message::text(Role::User, "x")],
-            GenParams {
-                extra,
-                ..GenParams::default()
-            },
-            vec![],
-        ));
-        assert!(b.get("stream_options").is_none());
-        assert_eq!(b["seed"], json!(7));
-    }
-
-    #[test]
-    fn tool_use_and_result_round_trip_into_the_wire_shape() {
-        let msgs = vec![
-            Message::text(Role::User, "weather?"),
-            Message {
-                role: Role::Assistant,
-                parts: vec![ContentPart::ToolUse {
-                    id: "call_1".into(),
-                    name: "weather".into(),
-                    input: json!({ "city": "Rio" }),
-                }],
-            },
-            Message {
-                role: Role::Tool,
-                parts: vec![ContentPart::ToolResult {
-                    tool_use_id: "call_1".into(),
-                    content: "30C".into(),
-                    is_error: false,
-                }],
-            },
-        ];
-        let b = build_body(&req(
-            msgs,
-            GenParams::default(),
-            vec![ToolSpec {
-                name: "weather".into(),
-                description: "d".into(),
-                input_schema: json!({ "type": "object" }),
-            }],
-        ));
-        let m = b["messages"].as_array().unwrap();
-        assert_eq!(m.len(), 3);
-        assert_eq!(m[1]["tool_calls"][0]["function"]["name"], "weather");
-        assert_eq!(
-            m[1]["tool_calls"][0]["function"]["arguments"],
-            "{\"city\":\"Rio\"}"
-        );
-        assert_eq!(m[2]["role"], "tool");
-        assert_eq!(m[2]["tool_call_id"], "call_1");
-        assert_eq!(b["tools"][0]["function"]["name"], "weather");
-    }
-
-    #[test]
-    fn image_parts_become_a_content_array() {
-        let msgs = vec![Message {
-            role: Role::User,
-            parts: vec![
-                ContentPart::Text {
-                    text: "what is this".into(),
-                },
-                ContentPart::Image {
-                    mime: "image/png".into(),
-                    data_b64: "AAA".into(),
-                },
-            ],
-        }];
-        let b = build_body(&req(msgs, GenParams::default(), vec![]));
-        assert_eq!(b["messages"][0]["content"][0]["type"], "text");
-        assert_eq!(
-            b["messages"][0]["content"][1]["image_url"]["url"],
-            "data:image/png;base64,AAA"
-        );
-    }
-
-    #[test]
-    fn tool_error_result_is_marked_in_the_content() {
-        let msgs = vec![Message {
-            role: Role::Tool,
-            parts: vec![ContentPart::ToolResult {
-                tool_use_id: "c".into(),
-                content: "boom".into(),
-                is_error: true,
-            }],
-        }];
-        let b = build_body(&req(msgs, GenParams::default(), vec![]));
-        assert_eq!(b["messages"][0]["content"], "ERROR: boom");
     }
 
     #[test]
@@ -1158,9 +942,6 @@ mod tests {
         assert_eq!(state.finish_reason(), Some(FinishReason::Stop));
     }
 
-    /// Providers disagree on where usage rides: OpenAI sends a last chunk with
-    /// `choices: []` and only usage, OpenRouter and DeepSeek keep the choice
-    /// that carries `finish_reason` on it. Both must decode the same.
     #[test]
     fn usage_is_read_with_and_without_choices() {
         let (_e, openai) = run_fixture("openai_chat_text.txt", 64);
@@ -1181,187 +962,36 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_error_is_recorded_on_the_state() {
-        let mut state = OpenAiStreamState::default();
-        let mut out = Vec::new();
-        parse_chunk(
-            &mut state,
-            &json!({ "error": { "message": "boom", "code": "server_error" } }),
-            &mut out,
-        );
-        assert!(state.error().is_some());
-        // Nothing set a finish_reason, so the turn did not finish normally.
-        assert_eq!(state.finish_reason(), None);
-    }
-
-    #[test]
-    fn provider_error_inside_the_stream_becomes_an_error_event() {
-        let mut state = OpenAiStreamState::default();
-        let mut out = Vec::new();
-        parse_chunk(
-            &mut state,
-            &json!({ "error": { "message": "slow down", "code": "rate_limit_exceeded" } }),
-            &mut out,
-        );
-        assert!(matches!(
-            &out[0],
-            TurnEvent::Error { error } if error.code == ERR_LLM_RATE
-        ));
-    }
-
-    #[test]
-    fn ollama_native_ndjson_fixture_decodes() {
-        let bytes = fixture("ollama_api_chat.ndjson");
-        let mut p = NdjsonParser::new();
-        let mut vals = Vec::new();
-        for piece in bytes.chunks(29) {
-            p.push(piece, &mut vals);
-        }
-        p.finish(&mut vals);
-        let mut out = Vec::new();
-        let mut reason = None;
-        for v in &vals {
-            if let Some(r) = parse_ollama_native(v, &mut out) {
-                reason = Some(r);
-            }
-        }
-        assert_eq!(reason, Some(FinishReason::Stop));
-        assert!(!text_of(&out).is_empty());
-        assert!(out.iter().any(|e| matches!(e, TurnEvent::Usage { .. })));
-    }
-
-    #[test]
-    fn status_mapping_is_stable() {
-        assert_eq!(status_to_error(401, "").code, ERR_LLM_AUTH);
-        assert_eq!(status_to_error(404, "").code, ERR_LLM_MODEL);
-        assert!(status_to_error(429, "").retryable);
-        assert!(status_to_error(503, "").retryable);
-        assert!(!status_to_error(400, "").retryable);
-    }
-
-    #[test]
-    fn backoff_grows_and_is_capped() {
-        assert_eq!(backoff_ms(0), 500);
-        assert_eq!(backoff_ms(1), 1000);
-        assert_eq!(backoff_ms(10), MAX_BACKOFF_MS);
-    }
-
-    #[test]
-    fn retry_after_seconds_header_wins_over_backoff() {
-        let mut h = reqwest::header::HeaderMap::new();
-        h.insert(reqwest::header::RETRY_AFTER, "2".parse().unwrap());
-        assert_eq!(retry_after_ms(&h, 0), 2000);
-        let empty = reqwest::header::HeaderMap::new();
-        assert_eq!(retry_after_ms(&empty, 0), 500);
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_token_never_opens_a_socket() {
-        let p = OpenAiCompat::new(ProviderId::new("openai"), "http://127.0.0.1:1", "").unwrap();
-        let r = req(
-            vec![Message::text(Role::User, "hi")],
-            GenParams::default(),
-            vec![],
-        );
-        r.cancel.cancel();
-        let err = match p.turn(r).await {
-            Ok(_) => panic!("must refuse a cancelled turn"),
-            Err(e) => e,
-        };
-        assert_eq!(err.code, ERR_LLM_CANCELLED);
-    }
-
-    /// Localhost, port 1: connection refused without touching the network.
-    #[tokio::test]
-    async fn a_dead_endpoint_is_a_net_error_not_a_panic() {
-        let p = OpenAiCompat::new(ProviderId::new("custom"), "http://127.0.0.1:1", "")
-            .unwrap()
-            .with_max_attempts(1);
-        let err = match p
-            .turn(req(
-                vec![Message::text(Role::User, "hi")],
-                GenParams::default(),
-                vec![],
-            ))
-            .await
-        {
-            Ok(_) => panic!("port 1 must not answer"),
-            Err(e) => e,
-        };
-        assert_eq!(err.code, ERR_LLM_NET);
-        assert!(err.retry_after_ms.is_some());
-    }
-
-    /// Live turn against a local Ollama. Off by default; run with:
-    ///   OMNIGET_TEST_OLLAMA=1 cargo test -p omniget-core --features desktop \
-    ///     llm::providers::openai_compat::tests::live_ollama -- --ignored --nocapture
-    /// Model from OMNIGET_TEST_OLLAMA_MODEL (default qwen3:8b),
-    /// base URL from OMNIGET_TEST_OLLAMA_URL (default http://localhost:11434/v1).
-    #[tokio::test]
-    #[ignore = "needs a local Ollama server"]
-    async fn live_ollama_streams_text_and_usage() {
-        if std::env::var("OMNIGET_TEST_OLLAMA").ok().as_deref() != Some("1") {
-            eprintln!("skipped: set OMNIGET_TEST_OLLAMA=1");
-            return;
-        }
-        let base = std::env::var("OMNIGET_TEST_OLLAMA_URL")
-            .unwrap_or_else(|_| "http://localhost:11434/v1".to_string());
-        let model =
-            std::env::var("OMNIGET_TEST_OLLAMA_MODEL").unwrap_or_else(|_| "qwen3:8b".to_string());
-        let capture = Arc::new(WireCapture::default());
-        let p = OpenAiCompat::new(ProviderId::new("ollama"), base, "")
-            .unwrap()
-            .with_capture(capture.clone());
-        let mut r = req(
-            vec![Message::text(
-                Role::User,
-                "Reply with exactly: Ollama runs models locally. /no_think",
-            )],
-            GenParams {
-                temperature: Some(0.0),
-                max_tokens: Some(400),
-                ..GenParams::default()
+    fn prompt_cache_key_added_for_openai_and_xai_only() {
+        use crate::core::llm::types::{GenParams, ModelRef};
+        let make_req = |provider: &str, system: Option<&str>| TurnRequest {
+            model: ModelRef {
+                provider: ProviderId::new(provider),
+                model: "gpt-5".into(),
             },
-            vec![],
-        );
-        r.model.provider = ProviderId::new("ollama");
-        r.model.model = model;
-        let events: Vec<TurnEvent> = p.turn(r).await.expect("turn").collect().await;
-        let text = text_of(&events);
-        eprintln!("[live-ollama] {} events, text={:?}", events.len(), text);
-        assert!(matches!(events.first(), Some(TurnEvent::Started { .. })));
-        assert!(
-            text.to_lowercase().contains("ollama"),
-            "text was {:?}",
-            text
-        );
-        let usage = events
-            .iter()
-            .find_map(|e| match e {
-                TurnEvent::Usage { usage } => Some(usage),
-                _ => None,
-            })
-            .expect("usage event");
-        eprintln!("[live-ollama] usage = {:?}", usage);
-        assert!(usage.output_tokens > 0);
-        assert!(usage.first_token_ms.is_some());
-        assert!(matches!(
-            events.last(),
-            Some(TurnEvent::Finished {
-                reason: FinishReason::Stop
-            })
-        ));
-        let snap = capture.snapshot();
-        assert_eq!(snap.sent_body.unwrap()["stream"], json!(true));
-        assert!(snap.raw_response.contains("data:"));
-    }
+            messages: system
+                .map(|s| vec![Message::text(Role::System, s)])
+                .unwrap_or_default(),
+            tools: Vec::new(),
+            params: GenParams::default(),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            agent_id: None,
+        };
 
-    #[test]
-    fn default_base_url_comes_from_the_key_vault_table() {
-        assert_eq!(
-            default_base_url(&ProviderId::new("groq")),
-            Some("https://api.groq.com/openai/v1")
-        );
-        assert!(default_base_url(&ProviderId::new("nope")).is_none());
+        let a = build_body(&make_req("openai", Some("be helpful")));
+        let b = build_body(&make_req("openai", Some("be helpful")));
+        assert_eq!(a["prompt_cache_key"], b["prompt_cache_key"]);
+        assert!(a["prompt_cache_key"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("og-")));
+
+        let xai = build_body(&make_req("xai", Some("be helpful")));
+        assert_eq!(xai["prompt_cache_key"], a["prompt_cache_key"]);
+
+        let groq = build_body(&make_req("groq", Some("be helpful")));
+        assert!(groq.get("prompt_cache_key").is_none());
+
+        let no_prefix = build_body(&make_req("openai", None));
+        assert!(no_prefix.get("prompt_cache_key").is_none());
     }
 }

@@ -73,7 +73,7 @@
   </header>
   <div class="body">
     {#if loading && !graph}
-      <p class="empty">Construindo graph…</p>
+      <p class="empty">Building graph…</p>
     {:else if pageId == null}
       <p class="empty">No active page.</p>
     {:else if !center}

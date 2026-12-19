@@ -303,12 +303,12 @@
         onclick={clearCache}
         disabled={clearingCache}
       >
-        {clearingCache ? "Limpando…" : "Limpar cache"}
+        {clearingCache ? "Clearing…" : "Clear cache"}
       </button>
     </section>
 
     <section class="block">
-      <h3>Browser auxiliar</h3>
+      <h3>Helper browser</h3>
       <p class="muted small">
         Alguns mirrors exigem JavaScript pra retornar HTML. Habilite o browser
         embutido pra esses casos. Pode ficar mais lento.

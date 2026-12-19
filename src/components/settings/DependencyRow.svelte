@@ -2,55 +2,63 @@
   import { untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import DialogContainer from "#components/dialog/DialogContainer.svelte";
+  import { localToolPath } from "$lib/engine-dependencies";
+  import { currentOs } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { t } from "$lib/i18n";
-
-  type DependencyVariantInfo = {
-    id: string;
-    label: string;
-    recommended: boolean;
-  };
 
   type Props = {
     name: string;
     installed: boolean;
     version: string | null;
     source?: string;
-    /** Absolute path where the binary was found */
     path?: string | null;
     outdated?: boolean;
     busy: boolean;
-    onInstall: (variant: string | null) => void | Promise<void>;
+    error?: string | null;
+    onInstall: () => void | Promise<void>;
     onAfterCustomFile?: () => void | Promise<void>;
   };
 
-  let { name, installed, version, source = "missing", path = null, outdated = false, busy, onInstall, onAfterCustomFile }: Props =
+  let { name, installed, version, source = "missing", path = null, outdated = false, busy, error = null, onInstall, onAfterCustomFile }: Props =
     $props();
 
-  let variants = $state<DependencyVariantInfo[]>([]);
-  let selectedVariant = $state<string | null>(null);
   let installDir = $state<string | null>(null);
   let menuOpen = $state(false);
-  let loadingVariants = $state(false);
+  let menuButton: HTMLButtonElement;
+  let pathOpen = $state(false);
+  let pathDraft = $state("");
+  let pathError = $state("");
+  let checking = $state(false);
+  const windows = currentOs() === "windows";
+  let typedPath = $derived(localToolPath(pathDraft, windows));
 
-  async function loadVariants() {
-    if (loadingVariants) return;
-    loadingVariants = true;
+  function openPathEntry() {
+    menuOpen = false;
+    menuButton.focus();
+    pathDraft = customPath ?? "";
+    pathError = "";
+    pathOpen = true;
+  }
+
+  async function useCustomPath(sourcePath: string) {
+    if (checking || busy) return;
+    checking = true;
+    pathError = "";
     try {
-      const list = await invoke<DependencyVariantInfo[]>("dependency_variants", {
-        name,
-      });
-      variants = list;
-      const recommended = list.find((v) => v.recommended);
-      if (recommended && selectedVariant === null) {
-        selectedVariant = recommended.id;
-      } else if (list.length > 0 && selectedVariant === null) {
-        selectedVariant = list[0].id;
-      }
+      const result = await invoke<string>("set_dependency_path", { name, sourcePath });
+      pathOpen = false;
+      showToast("success", `${name}: ${result}`);
+      void loadCustomPath();
+      void onAfterCustomFile?.();
     } catch (e) {
-      console.error("dependency_variants failed", e);
+      const msg = e instanceof Error ? e.message : String(e);
+      const detail = $t("settings.dependencies.set_file_failed", { msg }) as string;
+      if (pathOpen) pathError = detail;
+      else showToast("error", detail);
     } finally {
-      loadingVariants = false;
+      checking = false;
     }
   }
 
@@ -62,47 +70,27 @@
     }
   }
 
-  // Only `name` may retrigger this. The loaders read and write their own
-  // state, so tracking them turns each completed round trip into the next
-  // one — an unbounded loop that reaches ensure_ytdlp() and spawns a
-  // yt-dlp and a deno process every pass (#281).
+  // WHY: only name may retrigger this effect: anything else loops into ensure_ytdlp() and spawns yt-dlp and deno every pass (#281).
   $effect(() => {
     const dep = name;
     untrack(() => {
       if (!dep) return;
-      void loadVariants();
       void loadInstallDir();
       void loadArchived();
       void loadCustomPath();
     });
   });
 
-  async function handleInstall() {
-    await onInstall(selectedVariant);
-  }
-
   async function handlePickCustom() {
     menuOpen = false;
-    const filters: { name: string; extensions: string[] }[] = [];
-    if (name === "PDFium") {
-      filters.push({ name: $t("settings.dependencies.filter_pdfium") as string, extensions: ["dll", "dylib", "so"] });
-    }
-    filters.push({ name: $t("settings.dependencies.filter_all_files") as string, extensions: ["*"] });
     try {
       const selected = await openDialog({
         title: $t("settings.dependencies.pick_dialog_title", { name }) as string,
         multiple: false,
         directory: false,
-        filters,
       });
       if (!selected || typeof selected !== "string") return;
-      const result = await invoke<string>("set_dependency_path", {
-        name,
-        sourcePath: selected,
-      });
-      showToast("success", `${name}: ${result}`);
-      void loadCustomPath();
-      void onAfterCustomFile?.();
+      await useCustomPath(selected);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       showToast("error", $t("settings.dependencies.set_file_failed", { msg }) as string);
@@ -134,24 +122,75 @@
     if (menuOpen) menuOpen = false;
   }
 
-  $effect(() => {
-    if (menuOpen) {
-      window.addEventListener("click", onWindowClick);
-      return () => window.removeEventListener("click", onWindowClick);
+  // The table scrolls independently and would clip a menu inside the last row.
+  function placeMenu(node: HTMLDivElement) {
+    const position = () => {
+      const anchor = menuButton.getBoundingClientRect();
+      const x = getComputedStyle(menuButton).direction === "rtl" ? anchor.left : anchor.right - node.offsetWidth;
+      const above = anchor.top - 12;
+      const below = window.innerHeight - anchor.bottom - 12;
+      const up = below < node.scrollHeight && above > below;
+      node.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
+      node.style.top = `${up ? anchor.top - node.offsetHeight - 4 : anchor.bottom + 4}px`;
+      node.style.left = `${Math.max(8, Math.min(x, window.innerWidth - node.offsetWidth - 8))}px`;
+    };
+    const items = () => Array.from(node.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+    function navigate(event: KeyboardEvent) {
+      if (event.key === "Escape" || event.key === "Tab") {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        menuOpen = false;
+        menuButton.focus({ preventScroll: true });
+        return;
+      }
+      if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const choices = items();
+      const index = choices.findIndex((item) => item === document.activeElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1
+        : (index + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
+      choices[next]?.focus();
     }
-  });
+    node.showPopover?.();
+    position();
+    items()[0]?.focus({ preventScroll: true });
+    node.addEventListener("keydown", navigate);
+    window.addEventListener("click", onWindowClick);
+    window.addEventListener("resize", position);
+    document.addEventListener("scroll", position, true);
+    return { destroy() {
+      node.removeEventListener("keydown", navigate);
+      window.removeEventListener("click", onWindowClick);
+      window.removeEventListener("resize", position);
+      document.removeEventListener("scroll", position, true);
+    } };
+  }
 
-  // #222: as tres, e nao so o PDFium.
-  let supportsCustomFile = $derived(["yt-dlp", "FFmpeg", "PDFium"].includes(name));
+  let supportsCustomFile = $derived(["yt-dlp", "FFmpeg"].includes(name));
 
   let customPath = $state<string | null>(null);
+  let lastCustomPath = $state<string | null>(null);
+
+  let usingCustomFile = $derived(source === "custom" || !!customPath);
+  let sourceLabel = $derived(
+    usingCustomFile ? ($t("settings.dependencies.custom_in_use") as string) : source === "system" ? "PATH" : source === "managed" ? ($t("settings.dependencies.source_managed") as string) : source === "flatpak" ? "Flatpak" : "",
+  );
 
   async function loadCustomPath() {
     try {
       customPath = await invoke<string | null>("dependency_custom_path", { name });
+      lastCustomPath = customPath ? null : await invoke<string | null>("dependency_last_custom_path", { name });
     } catch {
       customPath = null;
+      lastCustomPath = null;
     }
+  }
+
+  function handleUseLastCustom() {
+    menuOpen = false;
+    if (lastCustomPath) void useCustomPath(lastCustomPath);
   }
 
   async function handleClearCustom() {
@@ -199,57 +238,41 @@
 
 <tr class="deps-table-row">
   <td class="deps-cell-name">
-    <span class="deps-name">{name}</span>
-  </td>
-  <td class="deps-cell-version">
-    {#if installed && version}
-      <span class="deps-version">v{version}</span>
-    {:else}
-      <span class="deps-version deps-version-missing">—</span>
+    <span class="deps-name" id={`dep-${name}-name`} dir="ltr">{name}</span>
+    <span class="deps-meta" dir="ltr">
+      {#if installed && version}v{version}{:else}—{/if}{#if sourceLabel} · <span title={customPath ?? path ?? ""}>{sourceLabel}</span>{/if}
+    </span>
+    {#if error}
+      <p class="deps-error" role="alert">{error}</p>
+      {#if supportsCustomFile && !usingCustomFile}
+        <button type="button" class="btn btn-ghost btn-sm" disabled={busy || checking} onclick={handlePickCustom} aria-describedby={`dep-${name}-name`}>
+          {$t("settings.dependencies.pick_custom_file")}
+        </button>
+      {/if}
     {/if}
   </td>
   <td class="deps-cell-status">
-    <div class="deps-status-group">
-      {#if installed && outdated}
-        <span class="deps-status deps-status-outdated" title={$t("settings.dependencies.outdated_hint") as string}>
-          {$t("settings.dependencies.status_outdated")}
-        </span>
-      {:else if installed}
-        <span class="deps-status deps-status-ok">{$t("settings.dependencies.status_installed")}</span>
-      {:else}
-        <span class="deps-status deps-status-missing">{$t("settings.dependencies.status_missing")}</span>
-      {/if}
-      {#if source === "system"}
-        <span class="deps-source deps-source-system" title={path ?? ""}>PATH</span>
-      {:else if source === "managed"}
-        <span class="deps-source deps-source-managed">{$t("settings.dependencies.source_managed")}</span>
-      {:else if source === "flatpak"}
-        <span class="deps-source deps-source-flatpak">Flatpak</span>
-      {/if}
-    </div>
+    {#if installed && outdated}
+      <span class="deps-status deps-status-outdated" title={$t("settings.dependencies.outdated_hint") as string}>
+        {$t("settings.dependencies.status_outdated")}
+      </span>
+    {:else if installed}
+      <span class="deps-status deps-status-ok">{$t("settings.dependencies.status_installed")}</span>
+    {:else}
+      <span class="deps-status deps-status-missing">{$t("settings.dependencies.status_missing")}</span>
+    {/if}
   </td>
   <td class="deps-cell-action">
     <div class="deps-actions">
-      {#if variants.length > 0}
-        <select
-          class="variant-select"
-          value={selectedVariant ?? ""}
-          onchange={(e) => (selectedVariant = (e.currentTarget as HTMLSelectElement).value)}
-          disabled={busy}
-          aria-label={$t("settings.dependencies.variant_aria") as string}
-        >
-          {#each variants as v (v.id)}
-            <option value={v.id}>
-              {v.label}{v.recommended ? " ★" : ""}
-            </option>
-          {/each}
-        </select>
-      {/if}
-
-      {#if busy}
+      {#if busy || checking}
         <span class="dep-spinner" aria-hidden="true"></span>
-      {:else}
-        <button class="button dep-btn" onclick={handleInstall}>
+        <span class="dep-busy-text" role="status">{$t("settings.rebrand.state.loading")}</span>
+      {:else if usingCustomFile}
+        <button type="button" class="button dep-btn" aria-describedby={`dep-${name}-name`} onclick={handlePickCustom}>
+          {$t("settings.dependencies.pick_custom_file")}
+        </button>
+      {:else if source !== "flatpak"}
+        <button class="button dep-btn" aria-describedby={`dep-${name}-name`} onclick={onInstall}>
           {#if installed}
             {source === "system" ? $t("settings.dependencies.download_managed") : $t("settings.dependencies.update")}
           {:else}
@@ -260,21 +283,26 @@
 
       <div class="menu-wrap">
         <button
+          bind:this={menuButton}
           type="button"
           class="menu-btn"
           onclick={toggleMenu}
-          disabled={busy}
+          disabled={busy || checking}
           aria-label={$t("settings.dependencies.more_options") as string}
+          aria-describedby={`dep-${name}-name`}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
         >
           ⋯
         </button>
         {#if menuOpen}
-          <div class="menu" role="menu">
+          <div class="menu" role="menu" aria-labelledby={`dep-${name}-name`} popover="manual" use:placeMenu>
             {#if supportsCustomFile}
               <button type="button" class="menu-item" onclick={handlePickCustom} role="menuitem">
                 {$t("settings.dependencies.pick_custom_file")}
+              </button>
+              <button type="button" class="menu-item" onclick={openPathEntry} role="menuitem">
+                {$t("settings.dependencies.enter_path")}
               </button>
             {/if}
             <button
@@ -287,11 +315,12 @@
               {$t("settings.dependencies.show_folder")}
             </button>
             {#if customPath}
-              <div class="menu-label" title={customPath}>
-                {$t("settings.dependencies.custom_in_use")}
-              </div>
-              <button type="button" class="menu-item" onclick={handleClearCustom} role="menuitem">
+              <button type="button" class="menu-item" onclick={handleClearCustom} title={customPath} role="menuitem">
                 {$t("settings.dependencies.use_managed_again")}
+              </button>
+            {:else if supportsCustomFile && lastCustomPath}
+              <button type="button" class="menu-item" onclick={handleUseLastCustom} title={lastCustomPath} role="menuitem">
+                {$t("settings.dependencies.use_custom_again")}
               </button>
             {/if}
             {#if archived.length > 0}
@@ -313,33 +342,84 @@
             {/if}
             {#if path}
               <div class="menu-path" title={path}>
-                <code>{path}</code>
+                <code dir="ltr">{path}</code>
               </div>
             {:else if installDir}
               <div class="menu-path" title={installDir}>
-                <code>{installDir}</code>
+                <code dir="ltr">{installDir}</code>
               </div>
             {/if}
           </div>
         {/if}
       </div>
     </div>
+    {#if supportsCustomFile}
+      <DialogContainer bind:isOpen={pathOpen} titleId={`dep-${name}-title`}>
+        <form class="tool-path" onsubmit={(event) => { event.preventDefault(); if (typedPath) void useCustomPath(typedPath); }}>
+          <h2 id={`dep-${name}-title`}>{$t("settings.dependencies.pick_dialog_title", { name })}</h2>
+          <p id={`dep-${name}-hint`}>{$t("settings.dependencies.path_hint", { name })}</p>
+          <input
+            type="text" dir="ltr" autocomplete="off" spellcheck="false" required
+            aria-labelledby={`dep-${name}-title`} aria-describedby={`dep-${name}-hint`}
+            placeholder={windows ? `C:\\Tools\\${name.toLowerCase()}.exe` : `/usr/local/bin/${name.toLowerCase()}`}
+            bind:value={pathDraft} disabled={checking} oninput={() => { pathError = ""; }}
+          />
+          {#if pathError}<p class="deps-error" role="alert">{pathError}</p>{/if}
+          <div class="tool-actions">
+            <button class="btn btn-secondary" type="button" disabled={checking} onclick={() => { pathOpen = false; }}>{$t("common.cancel")}</button>
+            <button class="btn btn-primary" type="submit" disabled={!typedPath || busy || checking} aria-busy={checking}>
+              {checking ? $t("settings.rebrand.state.loading") : $t("settings.dependencies.check_and_use")}
+            </button>
+          </div>
+        </form>
+      </DialogContainer>
+    {/if}
   </td>
 </tr>
 
 <style>
+  .tool-path { display: grid; gap: var(--space-3); padding: var(--space-5); text-align: start; white-space: normal; }
+  .tool-path h2 { margin: 0; font-size: 16px; color: var(--text); }
+  .tool-path p { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+  .tool-path input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 10px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-md);
+    font: 13px/1.5 var(--font-mono, monospace);
+  }
+  .tool-path input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tool-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); }
+  .dep-busy-text {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .deps-name {
-    font-size: 13px;
+    display: block;
+    font-size: var(--text-base);
     font-weight: 600;
     color: var(--text);
   }
-  .deps-version {
-    font-size: 12px;
+  .deps-meta {
+    display: block;
+    font-size: var(--text-xs);
     font-family: var(--font-mono, ui-monospace, monospace);
-    color: var(--text-dim, var(--gray));
+    color: var(--text-muted);
   }
-  .deps-version-missing {
-    opacity: 0.5;
+  .deps-error {
+    margin: 4px 0 0;
+    font-size: var(--text-xs);
+    line-height: 1.45;
+    color: var(--danger);
+    overflow-wrap: anywhere;
   }
   .deps-status {
     display: inline-flex;
@@ -347,12 +427,6 @@
     border-radius: 999px;
     font-size: 11px;
     font-weight: 600;
-  }
-  .deps-status-group {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    align-items: flex-start;
   }
   .deps-status-ok {
     background: color-mix(in srgb, var(--success) 18%, transparent);
@@ -366,46 +440,12 @@
     background: color-mix(in srgb, var(--text) 8%, transparent);
     color: var(--text-dim, var(--gray));
   }
-  .deps-source {
-    display: inline-flex;
-    padding: 1px 6px;
-    border-radius: 999px;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-  }
-  .deps-source-system {
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
-  .deps-source-managed {
-    background: color-mix(in srgb, var(--accent) 15%, transparent);
-    color: var(--accent);
-  }
-  .deps-source-flatpak {
-    background: color-mix(in srgb, var(--warning) 15%, transparent);
-    color: var(--warning);
-  }
   .deps-actions {
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
-    flex-wrap: wrap;
-  }
-  .variant-select {
-    padding: 5px 8px;
-    border: none;
-    border-radius: var(--radius-sm, 6px);
-    background: var(--surface);
-    color: var(--text);
-    font: inherit;
-    font-size: 12px;
-    max-width: 160px;
-  }
-  .variant-select:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
+    flex-wrap: nowrap;
   }
   .button.dep-btn {
     padding: 5px 12px;
@@ -435,7 +475,7 @@
   .menu-label {
     padding: 4px 10px;
     font-size: var(--text-xs, 0.75rem);
-    color: var(--text-muted, var(--text-secondary));
+    color: var(--text-muted);
   }
   .menu-btn {
     padding: 5px 10px;
@@ -458,11 +498,13 @@
     cursor: not-allowed;
   }
   .menu {
-    position: absolute;
-    top: calc(100% + 4px);
-    right: 0;
+    position: fixed;
+    inset: auto;
+    margin: 0;
     z-index: 50;
-    min-width: 240px;
+    box-sizing: border-box;
+    width: min(280px, calc(100vw - 16px));
+    overflow-y: auto;
     background: var(--surface);
     border: none;
     border-radius: var(--radius-md, 8px);
@@ -471,6 +513,7 @@
     display: flex;
     flex-direction: column;
   }
+  .menu > * { flex-shrink: 0; }
   .menu-item {
     padding: 8px 12px;
     border: 0;
@@ -478,7 +521,7 @@
     color: var(--text);
     font: inherit;
     font-size: 12px;
-    text-align: left;
+    text-align: start;
     border-radius: 4px;
     cursor: pointer;
   }
@@ -511,6 +554,9 @@
     border-top-color: var(--accent);
     border-radius: 50%;
     animation: spin 800ms linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dep-spinner { animation-duration: 2400ms; }
   }
   @keyframes spin {
     to { transform: rotate(360deg); }

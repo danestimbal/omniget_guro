@@ -273,13 +273,13 @@
   </div>
 
   {#if loading}
-    <div class="state">Carregando…</div>
+    <div class="state">Loading…</div>
   {:else if error}
     <div class="state err">{error}</div>
   {:else if entries.length === 0}
     <div class="empty">
       <p>{$t("study.achv.charts.no_xp_history")}</p>
-      <p class="muted">Estude um pouco e volte aqui pra ver charts.</p>
+      <p class="muted">Study a little, then come back here to see charts.</p>
     </div>
   {:else}
     <div class="grid">
@@ -339,7 +339,7 @@
 
       <article class="card">
         <header class="card-head">
-          <h3>Level ao longo do tempo</h3>
+          <h3>Level over time</h3>
           <span class="meta">
             {$t("study.achv.charts.level_ups", { count: levelPlot.count })}
           </span>
@@ -349,7 +349,7 @@
             viewBox="0 0 {CHART_W} {CHART_H}"
             class="chart"
             role="img"
-            aria-label="Level ao longo do tempo"
+            aria-label="Level over time"
             onmousemove={(e) => {
               const rect = (e.currentTarget as SVGElement).getBoundingClientRect();
               const x = ((e.clientX - rect.left) / rect.width) * CHART_W;
@@ -431,7 +431,7 @@
 
       <article class="card">
         <header class="card-head">
-          <h3>Unlocks por dia</h3>
+          <h3>Unlocks per day</h3>
           <span class="meta">
             {$t("study.achv.charts.unlocks", { count: filteredAchievements.length })}
           </span>
@@ -441,7 +441,7 @@
             viewBox="0 0 {CHART_W} {CHART_H}"
             class="chart"
             role="img"
-            aria-label="Unlocks por dia"
+            aria-label="Unlocks per day"
             onmousemove={(e) => {
               const rect = (e.currentTarget as SVGElement).getBoundingClientRect();
               const x = ((e.clientX - rect.left) / rect.width) * CHART_W;

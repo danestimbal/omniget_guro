@@ -1,99 +1,72 @@
-# GuroHub rebrand — how it's structured & how to sync upstream
+# GuroHub: how the fork is structured and how to sync upstream
 
-This repo is a **fork of [tonhowtf/omniget](https://github.com/tonhowtf/omniget)**.
-The GuroHub rebrand is kept as a **single commit on top of `upstream/main`** so
-that pulling new upstream work stays cheap. The internal code (Rust crates,
-module names, the `omniget://` deep-link scheme) is **left untouched on purpose** —
-only user-visible identity changes.
+This repo is a fork of [tonhowtf/omniget](https://github.com/tonhowtf/omniget).
+It is upstream's code plus three things:
 
-## One-time setup
+1. the **GuroHub branding** and the Firebase login gate,
+2. the **Study** area, which upstream removed on 2026-09-26 (commit `20eb4ab5`),
+3. the small **plugin loader** Study needs, because its backend is a native plugin.
 
-```bash
-git remote add upstream https://github.com/tonhowtf/omniget   # once
-```
+Internal names (`omniget-*` crates, the `omniget://` scheme, the `omniget`
+command, the `wtf.tonho.omniget` data folder) stay as upstream has them.
 
-## Syncing with upstream (keeps the rebrand, keeps the UI)
+## Syncing with upstream
 
-```bash
-git fetch upstream
-git rebase upstream/main
-```
-
-`git rebase` replays the single rebrand commit on top of the new upstream. If it
-stops with conflicts, they will almost always be in these buckets:
-
-### 1. i18n files (`src/lib/i18n/*.json`) — the common case
-
-Take upstream's version wholesale, then re-run the brand script:
+Merge release tags. Do not rebase: upstream's history deletes Study.
 
 ```bash
-git checkout --theirs src/lib/i18n/*.json
-git add src/lib/i18n/*.json
-node scripts/apply-rebrand.mjs      # OmniGet->GuroHub swap + greeting/auth keys
-pnpm generate:i18n-keys             # refresh keys.ts
-git add -A
-git rebase --continue
+git fetch upstream --tags
+git switch -c update/vX.Y.Z
+git merge vX.Y.Z
+node scripts/apply-rebrand.mjs     # after taking upstream's side of src/lib/i18n/*.json
+pnpm install
 ```
 
-### 2. Structural files — hand-merge (usually a one-line clash)
+If the locale files conflict, take upstream's side, then restore the `study`
+block, the `auth` block and `home.greeting_*` from the previous version.
 
-These carry real rebrand edits. When they conflict, keep upstream's structure and
-re-apply the GuroHub bit:
+### Files that carry GuroHub edits
 
-| File | The GuroHub change to preserve |
-|------|-------------------------------|
-| `src-tauri/tauri.conf.json` | `productName` `GuroHub Video Downloader`, `identifier` `com.gurohub.videodownloader`, window `title`, updater `endpoints` -> `danestimbal/omniget_guro`, `createUpdaterArtifacts: false`. **Keep** `schemes: ["omniget"]`. |
-| `package.json` | `"name": "gurohub-video-downloader"`, `firebase` dependency |
-| `src/app.html` | `<title>GuroHub</title>` |
-| `src/app.css` | `--accent: #D97706` (both themes), `--cta: #1C4ED8` / hover / press, `--on-cta: #FFFFFF` |
-| `src/components/mascot/Mascot.svelte` | `emotionToSrc` returns `/guro_ai.gif`; circular `.mascot-img` (width == height, `border-radius: 50%`, `object-fit: cover`) |
-| `src/components/home/HomeHero.svelte` | Firebase greeting + gradient `.hero-divider` (non-stage branch only) |
-| `src/components/shell/AppToolbar.svelte` | Log Out button, `pageTitle || "GuroHub"` |
-| `src/routes/+layout.svelte` | auth gate: `$isAuthLoading` loader, `LoginScreen` when not `premium_plus` |
-| `src/routes/about/+page.svelte`, `about/project/+page.svelte` | `<h1>GuroHub`, Facebook link instead of GitHub/Discord, `/guro_ai.gif` logo |
-| `README*.md` | cosmetic only — safe to accept `--theirs` and re-swap the H1 / hero by hand, or leave drifted |
+| File | What to keep |
+|------|--------------|
+| `src-tauri/tauri.conf.json` | product name, identifier `com.gurohub.videodownloader`, window title, publisher, updater endpoint, `createUpdaterArtifacts: false`. Keep `schemes: ["omniget"]`. |
+| `package.json` | name, `firebase`, Study's editor and diagram packages |
+| `src/app.html`, `src/app.css` | title; `--accent` and `--cta*` colours in the dark and light themes |
+| `src/routes/+layout.svelte` | login gate (`$isAuthLoading`, `LoginScreen`) |
+| `src/components/mascot/LoopMascot.svelte` | always `/guro_ai.gif`, circular |
+| `src/components/home/HomeHero.svelte` | greeting and divider |
+| `src/components/shell/AppSidebar.svelte` | name, Log Out button |
+| `src/components/shell/{AppToolbar,SidebarGlyph}.svelte`, `src/lib/nav-config.ts` | Study title, icon and menu entry |
+| `src/routes/(system)/community/about/+page.svelte` | name, logo, Facebook link |
+| `scripts/check-i18n.js` | Study and the login screen may hold plain English |
+| `src-tauri/src/{lib,handlers}.rs`, `src-tauri/src/commands/mod.rs`, `src-tauri/Cargo.toml` | Study loader and GuroHub commands |
 
-New files that never conflict: `src/lib/firebase.ts`, `src/components/auth/LoginScreen.svelte`.
+Files that exist only here: `src/routes/study`, `src/lib/study*`, `src/lib/reader*`,
+`src/lib/{firebase,plugin-invoke,notes-bridge,anki-bridge,reading-session}.ts`,
+`src-tauri/omniget-plugin-sdk`, `src-tauri/src/plugin_{host,loader}.rs`,
+`src-tauri/src/commands/{plugins,gurohub,clip}.rs`.
 
-### 3. Assets — binary, `--theirs` then restore
+## The Study plugin is irreplaceable
+
+Study's backend is `omniget_plugin_study.dll`. Upstream took its download source
+down, so keep the backup. The app never downloads plugins; it loads only copies
+already in `%APPDATA%\wtf.tonho.omniget\plugins`.
+
+The plugin only loads in an app built with **exactly Rust 1.97.0**
+(`rust-toolchain.toml`). If upstream moves to another version, keep 1.97.0 or
+Study stops working. After any dependency update, test against a disposable copy
+of the plugin folder:
 
 ```bash
-git checkout --ours src-tauri/icons static/favicon.png static/guro_ai.gif
-git rm -r --ignore-unmatch static/mascot static/loop.png
+GUROHUB_PLUGIN_TEST_DIR=D:/path/to/copy cargo test -p omniget --lib plugin -- --include-ignored
 ```
 
-### 4. Study area — translated Portuguese, not a rebrand edit
+## Build
 
-Separately from the rebrand, upstream ships the whole **Study** feature
-(`src/routes/study/**`, `src/lib/study-components/**`, `src/lib/study-music*/**`)
-with large amounts of **hardcoded Portuguese** in the UI (not routed through
-`$t()`). That has been translated to English across ~150 files, as its own
-stack of `i18n(study): ...` commits on top of the rebrand commit.
-
-This is **not** part of the GuroHub identity — it's a straight PT→EN string
-swap of upstream's own text, done in place (button labels, toasts, dialog
-titles, placeholders). It rebases cleanly most of the time since it doesn't
-touch logic, but any Study file upstream edits will conflict here too. When
-that happens: take upstream's version, then re-translate any hardcoded PT
-strings it (re)introduced the same way — plain English replacement of the
-literal, no `$t()` plumbing added. A repo-wide sanity check for stragglers:
+`.env.local` (not in git) must hold the Firebase settings. C: is short on space:
 
 ```bash
-grep -rnoE '"[A-Za-zÀ-ÿ][^"]{2,90}"|>[A-Za-zÀ-ÿ][^<>{}]{2,90}<' \
-  src/routes/study/ src/lib/study-components/ src/lib/study-music/ src/lib/study-music-components/ \
-  | grep -E 'ç|ã|õ|á[a-z]|é[a-z]|í[a-z]|ó[a-z]|ú[a-z]|ê|â' \
-  | grep -viE 'pt-BR|Français|PT-BR|Español|Português'
+export CARGO_HOME=D:/gurohub-cargo-home CARGO_TARGET_DIR=D:/gurohub-target/v104
+pnpm check && pnpm test
+pnpm exec tauri build --bundles nsis
 ```
-
-Any output is a leftover hardcoded Portuguese string to translate.
-
-## After the rebase
-
-```bash
-pnpm check
-CARGO_TARGET_DIR=D:/gurohub-target pnpm exec tauri build --bundles nsis   # C: is short on space
-git push --force origin main          # history was rewritten by the rebase — expected
-```
-
-`--force` is safe here because `origin/main` is only ever this fork's rebranded
-mirror; nobody else pushes to it.

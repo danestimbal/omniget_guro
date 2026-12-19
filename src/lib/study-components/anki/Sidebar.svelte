@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { t } from "$lib/i18n";
 
   type Item = { href: string; label: string; icon: string };
@@ -38,7 +38,7 @@
     },
   ]);
 
-  const currentPath = $derived($page.url.pathname);
+  const currentPath = $derived(page.url.pathname);
 
   function isActive(href: string): boolean {
     if (href === "/study/anki") return currentPath === "/study/anki";

@@ -5,7 +5,18 @@ const params = new URLSearchParams(window.location.search);
 const code = params.get("code") ?? "LAUNCH_FAILED";
 const message = params.get("message") ?? "";
 const url = params.get("url") ?? "";
-const installUrl = params.get("installUrl") ?? "https://github.com/tonhowtf/omniget/releases/latest";
+const DEFAULT_INSTALL_URL = "https://getomniget.com/download";
+
+function safeInstallUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" ? parsed.href : DEFAULT_INSTALL_URL;
+  } catch {
+    return DEFAULT_INSTALL_URL;
+  }
+}
+
+const installUrl = safeInstallUrl(params.get("installUrl") ?? DEFAULT_INSTALL_URL);
 
 const eyebrow = document.getElementById("eyebrow");
 const title = document.getElementById("title");
@@ -29,8 +40,6 @@ installLink.textContent = content.installLabel;
 openExtensionsBtn.textContent = content.openExtensionsLabel;
 
 openExtensionsBtn.addEventListener("click", () => {
-  // Firefox blocks opening privileged about:addons from extensions, so fall
-  // back to our own options page there; Chromium can deep-link its manager.
   const isFirefox = typeof browser !== "undefined" && !!browser.runtime;
   if (isFirefox) {
     chrome.runtime.openOptionsPage();

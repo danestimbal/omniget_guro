@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
@@ -24,7 +24,7 @@
   import { playYoutubeVideoItem } from "$lib/study-music/youtube-play-helper";
   import { musicPlayer } from "$lib/study-music/player-store.svelte";
 
-  let playlistId = $derived(parseInt($page.params.id ?? "0", 10));
+  let playlistId = $derived(parseInt(page.params.id ?? "0", 10));
   let detail = $state<YoutubeUserPlaylistDetail | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);

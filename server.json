@@ -1,0 +1,35 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tonhowtf/omniget",
+  "title": "OmniGet",
+  "description": "Desktop toolbox for coding agents: downloads, files, pages, ports, chats and cleanup, in OmniGet",
+  "version": "1.0.4",
+  "websiteUrl": "https://getomniget.com",
+  "repository": {
+    "url": "https://github.com/tonhowtf/omniget",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/tonhowtf/omniget/releases/download/v1.0.4/omniget-mcp.mcpb",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "OMNIGET_MCP_TOKEN",
+          "description": "Token of a connection created in OmniGet under Settings → AI & agents → Connect to other apps → More options. Tool calls return TOKEN_MISSING until it is set.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "OMNIGET_MCP_URL",
+          "description": "Local endpoint (default http://127.0.0.1:47720/mcp)",
+          "isRequired": false,
+          "default": "http://127.0.0.1:47720/mcp"
+        }
+      ]
+    }
+  ]
+}

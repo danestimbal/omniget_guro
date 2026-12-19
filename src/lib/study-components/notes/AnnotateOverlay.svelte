@@ -87,14 +87,14 @@ import { t } from "$lib/i18n";
 <div class="annotate-overlay" role="dialog" aria-label={$t("study.notes.nb.annotate_aria")}>
   <header class="head">
     <div class="title-block">
-      <strong>Anotar momento</strong>
+      <strong>Annotate moment</strong>
       <span class="ts">@ {fmtTimestamp(pendingTimestamp)}</span>
     </div>
     <button
       type="button"
       class="close-btn"
-      aria-label="Fechar"
-      title="Fechar (Esc)"
+      aria-label="Close"
+      title="Close (Esc)"
       onclick={() => {
         void flushSave();
         onClose();
@@ -122,7 +122,7 @@ import { t } from "$lib/i18n";
       type="button"
       class="capture-btn"
       onclick={captureTimestamp}
-      title="Recaptura timestamp atual"
+      title="Recapture current timestamp"
     >↻ timestamp</button>
   </footer>
 </div>

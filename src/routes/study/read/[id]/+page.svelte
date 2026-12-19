@@ -2,9 +2,9 @@
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { goto } from "$app/navigation";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { pluginInvoke } from "$lib/plugin-invoke";
-  import { rpcSetSource, rpcClearSource } from "$lib/rpc";
+  import { rpcSetSource, rpcClearSource } from "$lib/study-compat";
   import { awardXp } from "$lib/study-gamification";
   import { t } from "$lib/i18n";
   import SegmentedControl from "$lib/study-components/SegmentedControl.svelte";
@@ -396,7 +396,7 @@
     };
   }
 
-  const bookId = $derived(Number($page.params.id));
+  const bookId = $derived(Number(page.params.id));
   const isEpub = $derived(book?.format === "epub");
   const isTxt = $derived(book?.format === "txt");
   const isHtml = $derived(book?.format === "html");
@@ -1755,7 +1755,7 @@
       <button
         type="button"
         class="title-btn"
-        title="Editar metadados"
+        title="Edit metadata"
         onclick={openMetadataEditor}
       >
         <h1 class="title">{book.title ?? book.file_path.split(/[\\/]/).pop()}</h1>
@@ -2298,7 +2298,7 @@
                 class="hl-edit-popup"
                 role="dialog"
                 tabindex="-1"
-                aria-label="Editar highlight"
+                aria-label="Edit highlight"
                 style:left="{editPopupPos.x}px" style:top="{editPopupPos.y}px"
                 onmousedown={(e) => e.stopPropagation()}
                 onkeydown={onEditorKey}
@@ -2309,7 +2309,7 @@
                     type="button"
                     class="ep-close"
                     onclick={closeHighlightEditor}
-                    aria-label="Fechar"
+                    aria-label="Close"
                   >×</button>
                 </header>
 
@@ -2385,7 +2385,7 @@
                     class="ep-btn danger"
                     onclick={deleteFromEditor}
                   >
-                    Excluir
+                    Delete
                   </button>
                 </footer>
               </div>
@@ -2474,7 +2474,7 @@
           onclick={() => (metadataOpen = false)}
           disabled={savingMetadata}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"
@@ -2482,7 +2482,7 @@
           onclick={saveMetadata}
           disabled={savingMetadata}
         >
-          {savingMetadata ? "Salvando…" : "Salvar"}
+          {savingMetadata ? "Saving…" : "Save"}
         </button>
       </footer>
     </div>

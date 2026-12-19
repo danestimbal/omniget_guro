@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { getSettings } from "$lib/stores/settings-store.svelte";
   import DialogContainer from "./DialogContainer.svelte";
 
-  let isOpen = $state(false);
+  let { isOpen = $bindable(false) }: { isOpen?: boolean } = $props();
 
   const settings = $derived(getSettings());
   const globalHotkey = $derived(settings?.download.hotkey_binding || "Ctrl+Shift+D");
@@ -38,39 +37,9 @@
     },
   ]);
 
-  function open() {
-    isOpen = true;
-  }
-
   function close() {
     isOpen = false;
   }
-
-  function onKey(e: KeyboardEvent) {
-    const target = e.target as HTMLElement | null;
-    const tag = target?.tagName?.toLowerCase();
-    const isEditable =
-      tag === "input" ||
-      tag === "textarea" ||
-      tag === "select" ||
-      target?.isContentEditable;
-    if (isEditable) return;
-
-    if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "?" || e.key === "/")) {
-      e.preventDefault();
-      isOpen ? close() : open();
-      return;
-    }
-    if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key === "?") {
-      e.preventDefault();
-      isOpen ? close() : open();
-    }
-  }
-
-  onMount(() => {
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
 
   function keyTokens(combo: string): string[] {
     return combo.split("+").map((k) => k.trim()).filter(Boolean);

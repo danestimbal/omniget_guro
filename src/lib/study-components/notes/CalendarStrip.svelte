@@ -66,7 +66,7 @@
   <button
     type="button"
     class="nav-btn"
-    aria-label="Semanas anteriores"
+    aria-label="Previous weeks"
     onclick={() => (weekOffset -= 1)}
   >‹</button>
 
@@ -93,7 +93,7 @@
   <button
     type="button"
     class="nav-btn"
-    aria-label="Semanas seguintes"
+    aria-label="Next weeks"
     onclick={() => (weekOffset += 1)}
   >›</button>
 

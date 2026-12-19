@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import {
@@ -30,7 +30,7 @@
   let playbackQueue = $state<ScTrack[] | null>(null);
   let downloadTrack = $state<ScTrack | null>(null);
 
-  const userId = $derived(parseInt($page.params.id ?? "0", 10));
+  const userId = $derived(parseInt(page.params.id ?? "0", 10));
 
   async function load() {
     if (!userId) {
@@ -119,7 +119,7 @@
         outputDir: dir,
         quality: "progressive",
       });
-      showToast("success", `Pronto — salvo na pasta ${folderName(dir)}`);
+      showToast("success", `Done. Saved to ${folderName(dir)}`);
     } catch (e) {
       downloadStore.markJobError(optId, e instanceof Error ? e.message : String(e));
     }

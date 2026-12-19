@@ -1,10 +1,7 @@
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::core::queue::{self, emit_queue_state_from_state};
-use crate::platforms::Platform;
 use crate::storage::config;
 use crate::AppState;
 
@@ -26,16 +23,32 @@ pub enum ExternalUrlAction {
     Queued,
     Prefill,
     AlreadyQueued,
+    Helper,
+    Wake,
+    Course,
 }
 
 impl ExternalUrlAction {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
             Self::Prefill => "prefill",
             Self::AlreadyQueued => "already-queued",
+            Self::Helper => "helper",
+            Self::Wake => "wake",
+            Self::Course => "course",
         }
     }
+}
+
+pub(crate) fn is_direct_media_or_stream_url(url: &str) -> bool {
+    omniget_core::platforms::generic_ytdlp::is_direct_media_url(url).is_some()
+        || omniget_core::platforms::is_direct_file_url(url)
+}
+
+pub fn is_wake_link(raw_url: &str) -> bool {
+    let t = raw_url.trim().trim_end_matches('/');
+    t.eq_ignore_ascii_case("omniget://wake") || t.eq_ignore_ascii_case("omniget:wake")
 }
 
 pub fn is_external_url(value: &str) -> bool {
@@ -45,9 +58,15 @@ pub fn is_external_url(value: &str) -> bool {
     }
 
     let normalized = normalize_external_url(trimmed);
-    let target: &str = normalized.as_deref().unwrap_or(trimmed);
+    let base = normalized.as_deref().unwrap_or(trimmed);
+    let unwrapped =
+        omniget_core::core::wrapped_links::unwrap_link(base).unwrap_or_else(|| base.to_string());
+    let target = unwrapped.trim();
 
-    if target.starts_with("magnet:") || target.starts_with("p2p:") {
+    if target.starts_with("magnet:")
+        || target.starts_with("p2p:")
+        || omniget_core::platforms::is_bare_info_hash(target)
+    {
         return true;
     }
 
@@ -56,15 +75,17 @@ pub fn is_external_url(value: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Returns true when the request originated from the `omniget://` protocol
-/// handler — either via the deep-link event or because the raw URL still
-/// carries the scheme prefix when handed to the second-instance callback.
-///
-/// This is used to decide whether to bring the app window to the front:
-/// the native-messaging path uses metadata written by the host process to
-/// honour the extension's "Open app" toggle, but the scheme path bypasses
-/// the native host entirely, so we treat scheme arrival as the user's
-/// explicit intent.
+pub fn helper_link_id(raw_url: &str) -> Option<&str> {
+    let rest = raw_url.trim().strip_prefix("omniget://helper/")?;
+    let id = rest.split(['?', '#', '/']).next()?;
+    let valid = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    valid.then_some(id)
+}
+
 pub fn arrived_via_scheme(raw_url: &str, source: &str) -> bool {
     raw_url.trim_start().starts_with("omniget:") || source == "deep-link"
 }
@@ -106,8 +127,6 @@ pub async fn queue_url_with_quality(
     queue_url_with_executor(app, url, from_hotkey, download_mode, quality, None).await
 }
 
-/// Internal injection point for the queue-owned confined worker. This uses
-/// the same queue state and events as UI/extension downloads.
 pub async fn queue_url_with_executor(
     app: &AppHandle,
     url: String,
@@ -120,7 +139,31 @@ pub async fn queue_url_with_executor(
         crate::mcp::download_intents::Intent,
     )>,
 ) -> Result<QueueUrlOutcome, String> {
+    admit_url(app, url, from_hotkey, download_mode, quality, external)
+        .await
+        .map(|(outcome, _)| outcome)
+}
+
+// Capture the ID under the queue lock. A later lookup can miss fast downloads.
+async fn admit_url(
+    app: &AppHandle,
+    url: String,
+    from_hotkey: bool,
+    download_mode: Option<String>,
+    quality: Option<String>,
+    external: Option<(
+        crate::mcp::policy::Principal,
+        std::sync::Arc<dyn crate::platforms::traits::PlatformDownloader>,
+        crate::mcp::download_intents::Intent,
+    )>,
+) -> Result<(QueueUrlOutcome, u64), String> {
     omniget_core::core::platform_optout::ensure_allowed(&url)?;
+    if external.is_none() && !is_direct_media_or_stream_url(&url) {
+        if let Some(course) = omniget_core::core::global_dl::course_domains::detect_course_url(&url)
+        {
+            return Err(format!("COURSE_USE_COURSES_PAGE|{}", course.id));
+        }
+    }
     let state = app.state::<AppState>();
     let settings = config::load_settings(app);
     let download_queue = state.download_queue.clone();
@@ -143,28 +186,39 @@ pub async fn queue_url_with_executor(
                 if item.url != url {
                     return Err("DOWNLOAD_ID_CONFLICT".into());
                 }
-                return Ok(QueueUrlOutcome::AlreadyQueued);
+                return Ok((QueueUrlOutcome::AlreadyQueued, item.id));
             }
             if q.has_url(&url) {
                 return Err("URL_ALREADY_MANAGED".into());
             }
-        } else if q.has_url(&url) {
-            return Ok(QueueUrlOutcome::AlreadyQueued);
+        } else if let Some(id) = q.active_id_for_url(&url) {
+            return Ok((QueueUrlOutcome::AlreadyQueued, id));
         }
     }
 
-    let platform = Platform::from_url(&url);
-
-    if matches!(platform, Some(Platform::Hotmart) | Some(Platform::Udemy)) {
-        return Err("Course platforms can't be downloaded from a URL. Open the Courses page (requires the Courses plugin and a logged-in account).".to_string());
-    }
+    let ext_meta = if external.is_some() {
+        None
+    } else {
+        crate::extension_storage::read_extension_metadata(&url)
+    };
 
     let (downloader, platform_name) = if let Some((_, worker, _)) = &external {
         (worker.clone(), "mcp_worker".to_string())
     } else {
-        let resolved = crate::core::url_resolver::resolve_downloader(&state.registry, &url)
-            .await
-            .ok_or("No downloader available for this URL")?;
+        let hint_mime = ext_meta
+            .as_ref()
+            .and_then(|m| m.expected_mime.as_deref().or(m.content_type.as_deref()));
+        let hint_size = ext_meta.as_ref().and_then(|m| m.expected_size.or(m.size));
+        let hint_filename = ext_meta.as_ref().and_then(|m| m.filename.as_deref());
+        let resolved = crate::core::url_resolver::resolve_downloader_with_hint(
+            &state.registry,
+            &url,
+            hint_mime,
+            hint_size,
+            hint_filename,
+        )
+        .await
+        .ok_or("No downloader available for this URL")?;
         (resolved.downloader, resolved.platform_name)
     };
 
@@ -177,12 +231,6 @@ pub async fn queue_url_with_executor(
         None
     } else {
         crate::core::ytdlp::find_ytdlp_cached().await
-    };
-
-    let ext_meta = if external.is_some() {
-        None
-    } else {
-        crate::extension_storage::read_extension_metadata(&url)
     };
 
     let has_ext_media = ext_meta
@@ -211,10 +259,84 @@ pub async fn queue_url_with_executor(
         .default_output_dir
         .to_string_lossy()
         .to_string();
+    let mut download_mode = download_mode;
+    let mut quality = quality;
+    let mut rule_header_preset: Option<String> = None;
+    let mut rule_max_connections: Option<u32> = None;
+    let mut rule_request_cap_bytes: Option<u64> = None;
+    let mut rule_user_agent: Option<String> = None;
+    if external.is_none() {
+        let rules = crate::commands::rules::load_rules();
+        if let Some(matched) = crate::core::rules::first_match(&rules, &url, Some(&platform_name)) {
+            if let Some(ref dir) = matched.then.output_dir {
+                if !dir.trim().is_empty() {
+                    output_dir = dir.clone();
+                }
+            }
+            if quality.is_none() {
+                if let Some(ref q) = matched.then.quality {
+                    if !q.trim().is_empty() {
+                        quality = Some(q.clone());
+                    }
+                }
+            }
+            if download_mode.is_none() && matched.then.audio_only == Some(true) {
+                download_mode = Some("audio".to_string());
+            }
+            rule_header_preset = matched.then.header_preset.clone();
+            rule_max_connections = matched.then.max_connections;
+            rule_request_cap_bytes = matched.then.request_cap_bytes;
+            rule_user_agent = matched
+                .then
+                .user_agent
+                .clone()
+                .filter(|s| !s.trim().is_empty());
+        }
+    }
     let ext_referer = ext_meta.as_ref().and_then(|m| m.referer.clone());
-    let ext_headers = ext_meta.as_ref().and_then(|m| m.headers.clone());
+    let ext_headers = if external.is_none() {
+        crate::core::rules::resolve_header_presets(
+            &settings.download.header_presets,
+            &url,
+            rule_header_preset.as_deref(),
+            ext_meta.as_ref().and_then(|m| m.headers.clone()),
+        )
+    } else {
+        ext_meta.as_ref().and_then(|m| m.headers.clone())
+    };
+    let ext_audio_url = ext_meta.as_ref().and_then(|m| m.audio_url.clone());
+    let ext_audio_headers = ext_meta.as_ref().and_then(|m| m.audio_headers.clone());
     let ext_page_url = ext_meta.as_ref().and_then(|m| m.page_url.clone());
-    let ext_user_agent = ext_meta.as_ref().and_then(|m| m.user_agent.clone());
+    let ext_user_agent = ext_meta
+        .as_ref()
+        .and_then(|m| m.user_agent.clone())
+        .or(rule_user_agent);
+    let ext_format_id = ext_meta.as_ref().and_then(|m| m.format_id.clone());
+    let ext_custom_args: Option<Vec<String>> = ext_meta.as_ref().and_then(|m| {
+        let langs = m.subtitles.as_ref()?;
+        let joined: String = langs
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| {
+                !s.is_empty()
+                    && !s.starts_with('-')
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        if joined.is_empty() || joined.len() > 64 {
+            return None;
+        }
+        Some(vec![
+            "--write-sub".to_string(),
+            "--write-auto-sub".to_string(),
+            "--sub-lang".to_string(),
+            joined,
+            "--convert-subs".to_string(),
+            "srt".to_string(),
+        ])
+    });
 
     let ext_media_info = ext_meta.as_ref().and_then(|m| {
         let mt = m.media_type.as_deref()?;
@@ -232,7 +354,7 @@ pub async fn queue_url_with_executor(
             .title
             .as_deref()
             .filter(|s| !s.is_empty())
-            .map(|s| sanitize_filename::sanitize(s))
+            .map(sanitize_filename::sanitize)
             .or_else(|| {
                 url::Url::parse(&url).ok().and_then(|u| {
                     let path = u.path();
@@ -241,9 +363,7 @@ pub async fn queue_url_with_executor(
                         return None;
                     }
                     Some(sanitize_filename::sanitize(
-                        &urlencoding::decode(last)
-                            .unwrap_or_else(|_| last.into())
-                            .to_string(),
+                        urlencoding::decode(last).unwrap_or_else(|_| last.into()),
                     ))
                 })
             })
@@ -283,8 +403,6 @@ pub async fn queue_url_with_executor(
             return None;
         }
         Some(crate::models::media::MediaInfo {
-            // A title derived from the URL is the redacted URL (N-3); the
-            // real title replaces it once metadata arrives.
             title: ext_title
                 .clone()
                 .unwrap_or_else(|| crate::core::flight_recorder::redact_url(&url)),
@@ -301,13 +419,17 @@ pub async fn queue_url_with_executor(
     let queue_title = ext_title
         .clone()
         .unwrap_or_else(|| crate::core::flight_recorder::redact_url(&url));
-    let format_id = quality
-        .as_ref()
-        .filter(|_| download_mode.as_deref() != Some("audio"))
-        .and_then(|h| h.trim_end_matches('p').parse::<u32>().ok())
-        .map(|h| {
-            format!("bv*[height<={h}]+ba/b[height<={h}]/bv*[height<=?{h}]+ba/b[height<=?{h}]/ba")
-        });
+    let format_id = ext_format_id.or_else(|| {
+        quality
+            .as_ref()
+            .filter(|_| download_mode.as_deref() != Some("audio"))
+            .and_then(|h| h.trim_end_matches('p').parse::<u32>().ok())
+            .map(|h| {
+                format!(
+                    "bv*[height<={h}]+ba/b[height<={h}]/bv*[height<=?{h}]+ba/b[height<=?{h}]/ba"
+                )
+            })
+    });
 
     {
         let mut q = download_queue.lock().await;
@@ -320,10 +442,16 @@ pub async fn queue_url_with_executor(
             if q.items.iter().any(|i| i.id == download_id) {
                 return Err("DOWNLOAD_ID_CONFLICT".into());
             }
+            if q.has_url(&url) {
+                return Err("URL_ALREADY_MANAGED".into());
+            }
             output_dir = intent.destination.clone();
             crate::mcp::policy::own(principal, download_id)?;
             crate::mcp::download_intents::admitting(download_id)?;
         } else {
+            if let Some(id) = q.active_id_for_url(&url) {
+                return Ok((QueueUrlOutcome::AlreadyQueued, id));
+            }
             download_id = q.next_available_id(download_id);
         }
         q.enqueue(
@@ -346,11 +474,57 @@ pub async fn queue_url_with_executor(
             ytdlp_path,
             from_hotkey,
             None,
-            None,
+            ext_custom_args,
             None,
             None,
             None,
         );
+        let has_direct_ctrl = rule_max_connections.is_some()
+            || rule_request_cap_bytes.is_some()
+            || ext_meta.as_ref().is_some_and(|m| {
+                m.final_url.is_some()
+                    || m.expected_mime.is_some()
+                    || m.expected_size.is_some()
+                    || m.post_body.is_some()
+            });
+        if has_direct_ctrl {
+            let ctrl = omniget_core::core::http_fetcher::control_for(download_id);
+            if let Some(mc) = rule_max_connections {
+                ctrl.max_connections
+                    .store(mc.clamp(1, 32), std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(rcap) = rule_request_cap_bytes {
+                ctrl.request_cap_bytes
+                    .store(rcap, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(ref m) = ext_meta {
+                if let Some(ref fu) = m.final_url {
+                    *ctrl.browser_final.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(fu.clone());
+                }
+                if let Some(ref em) = m.expected_mime {
+                    *ctrl.expected_type.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(em.clone());
+                }
+                if let Some(es) = m.expected_size.or(m.size) {
+                    ctrl.expected_size
+                        .store(es, std::sync::atomic::Ordering::Relaxed);
+                }
+                if let Some(ref pb) = m.post_body {
+                    *ctrl.post_body.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(pb.as_bytes().to_vec());
+                }
+                if let Some(ref pt) = m.post_type {
+                    *ctrl.post_type.lock().unwrap_or_else(|e| e.into_inner()) = Some(pt.clone());
+                }
+            }
+        }
+        if ext_audio_url.is_some() || ext_audio_headers.is_some() {
+            if let Some(item) = q.items.iter_mut().find(|i| i.id == download_id) {
+                item.audio_url = ext_audio_url;
+                item.audio_headers = ext_audio_headers;
+            }
+        }
         if external.is_some() {
             if let Some(item) = q.items.iter_mut().find(|i| i.id == download_id) {
                 item.max_retries = 0;
@@ -358,46 +532,18 @@ pub async fn queue_url_with_executor(
             crate::mcp::download_intents::enqueued(download_id)?;
         }
 
-        let next_ids = q.next_queued_ids();
-        for nid in &next_ids {
-            q.mark_active(*nid);
-        }
         let state = q.get_state();
         drop(q);
         emit_queue_state_from_state(app, state);
     }
 
-    let q_clone = download_queue.clone();
-    let app_clone = app.clone();
-    tokio::spawn(async move {
-        let ids_to_start = {
-            let q = q_clone.lock().await;
-            q.items
-                .iter()
-                .filter(|i| i.status == queue::QueueStatus::Active)
-                .filter(|i| i.id == download_id)
-                .map(|i| i.id)
-                .collect::<Vec<_>>()
-        };
+    tokio::spawn(queue::try_start_next(app.clone(), download_queue.clone()));
 
-        let stagger = {
-            let q = q_clone.lock().await;
-            q.stagger_delay_ms
-        };
+    Ok((QueueUrlOutcome::Queued, download_id))
+}
 
-        for (i, nid) in ids_to_start.into_iter().enumerate() {
-            if i > 0 && stagger > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(stagger)).await;
-            }
-            let app_handle = app_clone.clone();
-            let queue_handle = q_clone.clone();
-            tokio::spawn(async move {
-                queue::spawn_download(app_handle, queue_handle, nid).await;
-            });
-        }
-    });
-
-    Ok(QueueUrlOutcome::Queued)
+fn queues_without_confirmation(scheme_arrival: bool, can_queue_directly: bool) -> bool {
+    can_queue_directly && !scheme_arrival
 }
 
 pub async fn handle_external_url(
@@ -405,12 +551,59 @@ pub async fn handle_external_url(
     url: String,
     source: &str,
 ) -> Result<ExternalUrlAction, String> {
+    handle_external_url_with_receipt(app, url, source, None)
+        .await
+        .map(|(action, _)| action)
+}
+
+pub(crate) async fn handle_external_url_with_receipt(
+    app: &AppHandle,
+    url: String,
+    source: &str,
+    draft: Option<bool>,
+) -> Result<(ExternalUrlAction, Option<u64>), String> {
+    if is_wake_link(&url) {
+        return Ok((ExternalUrlAction::Wake, None));
+    }
+    if let Some(id) = helper_link_id(&url) {
+        crate::tray::show_window(app);
+        push_or_emit_event(
+            app,
+            ExternalUrlEvent {
+                url: id.to_string(),
+                source: source.to_string(),
+                action: ExternalUrlAction::Helper.as_str().to_string(),
+            },
+        )
+        .await;
+        return Ok((ExternalUrlAction::Helper, None));
+    }
     let scheme_arrival = arrived_via_scheme(&url, source);
     let url = normalize_external_url(&url).unwrap_or(url);
+    let url = crate::core::url_resolver::normalize_input_url(&url);
     if !is_external_url(&url) {
         return Err("Invalid external URL".to_string());
     }
     omniget_core::core::platform_optout::ensure_allowed(&url)?;
+
+    let explicit_course =
+        crate::extension_storage::peek_extension_action(&url).as_deref() == Some("course");
+    let detected_course = !is_direct_media_or_stream_url(&url)
+        && omniget_core::core::global_dl::course_domains::detect_course_url(&url).is_some();
+    if explicit_course || detected_course {
+        crate::extension_storage::remove_extension_metadata(&url);
+        crate::tray::show_window(app);
+        push_or_emit_event(
+            app,
+            ExternalUrlEvent {
+                url,
+                source: source.to_string(),
+                action: ExternalUrlAction::Course.as_str().to_string(),
+            },
+        )
+        .await;
+        return Ok((ExternalUrlAction::Course, None));
+    }
 
     let settings = config::load_settings(app);
     let can_queue_directly = (!settings.download.always_ask_path
@@ -418,20 +611,24 @@ pub async fn handle_external_url(
         && has_valid_output_dir(&settings.download.default_output_dir);
 
     let open_app_flag = crate::extension_storage::peek_extension_open_app(&url);
+    let draft_flag =
+        draft.or_else(|| crate::extension_storage::peek_extension_draft(&url)) == Some(true);
 
-    let action = if can_queue_directly {
-        let outcome = queue_url_with_defaults(app, url.clone(), false, None).await?;
-        if open_app_flag == Some(true) || scheme_arrival {
+    let (action, id) =
+        if !draft_flag && queues_without_confirmation(scheme_arrival, can_queue_directly) {
+            let (outcome, id) = admit_url(app, url.clone(), false, None, None, None).await?;
+            if open_app_flag == Some(true) {
+                crate::tray::show_window(app);
+            }
+            let action = match outcome {
+                QueueUrlOutcome::Queued => ExternalUrlAction::Queued,
+                QueueUrlOutcome::AlreadyQueued => ExternalUrlAction::AlreadyQueued,
+            };
+            (action, Some(id))
+        } else {
             crate::tray::show_window(app);
-        }
-        match outcome {
-            QueueUrlOutcome::Queued => ExternalUrlAction::Queued,
-            QueueUrlOutcome::AlreadyQueued => ExternalUrlAction::AlreadyQueued,
-        }
-    } else {
-        crate::tray::show_window(app);
-        ExternalUrlAction::Prefill
-    };
+            (ExternalUrlAction::Prefill, None)
+        };
 
     if action != ExternalUrlAction::AlreadyQueued {
         push_or_emit_event(
@@ -445,7 +642,7 @@ pub async fn handle_external_url(
         .await;
     }
 
-    Ok(action)
+    Ok((action, id))
 }
 
 pub async fn register_frontend(app: &AppHandle) -> Vec<ExternalUrlEvent> {
@@ -465,11 +662,6 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    // Return the raw argument (preserving any `omniget://` prefix). The caller
-    // forwards this string to `handle_external_url`, which normalises it after
-    // recording whether the request arrived through the scheme — preserving
-    // the prefix is what lets that detection work on Linux's single-instance
-    // path, where the OS hands us the omniget:// URL as a plain CLI argument.
     args.into_iter()
         .map(|arg| arg.as_ref().trim().to_string())
         .find(|arg| is_external_url(arg))
@@ -490,13 +682,39 @@ async fn push_or_emit_event(app: &AppHandle, event: ExternalUrlEvent) {
     }
 }
 
-fn has_valid_output_dir(path: &PathBuf) -> bool {
+fn has_valid_output_dir(path: &std::path::Path) -> bool {
     !path.as_os_str().is_empty() && path.is_dir()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_link_yields_the_connector_id() {
+        assert_eq!(helper_link_id("omniget://helper/hotmart"), Some("hotmart"));
+        assert_eq!(
+            helper_link_id(" omniget://helper/tle-eliminators?from=site"),
+            Some("tle-eliminators")
+        );
+        assert_eq!(helper_link_id("omniget://helper/udemy/"), Some("udemy"));
+    }
+
+    #[test]
+    fn helper_link_refuses_ids_that_are_not_plain_slugs() {
+        assert_eq!(helper_link_id("omniget://helper/"), None);
+        assert_eq!(helper_link_id("omniget://helper/..%2Fetc"), None);
+        assert_eq!(helper_link_id("omniget://helper/Hot mart"), None);
+        assert_eq!(helper_link_id("omniget://helper/a&install=1"), None);
+        assert_eq!(
+            helper_link_id("omniget://www.youtube.com/watch?v=abc"),
+            None
+        );
+        assert_eq!(
+            helper_link_id(&format!("omniget://helper/{}", "a".repeat(65))),
+            None
+        );
+    }
 
     #[test]
     fn normalize_strips_omniget_prefix_and_adds_https() {
@@ -558,10 +776,20 @@ mod tests {
     }
 
     #[test]
+    fn a_scheme_link_never_queues_without_confirmation() {
+        assert!(!queues_without_confirmation(true, true));
+        assert!(!queues_without_confirmation(true, false));
+    }
+
+    #[test]
+    fn a_trusted_source_queues_directly_only_when_settings_allow() {
+        assert!(queues_without_confirmation(false, true));
+        assert!(!queues_without_confirmation(false, false));
+    }
+
+    #[test]
     fn find_external_url_arg_preserves_omniget_prefix() {
-        // The single-instance / cold-start callbacks rely on this so the
-        // downstream `arrived_via_scheme` check can still detect the scheme.
-        let args = vec!["--flag", "omniget://www.youtube.com/watch?v=abc"];
+        let args = ["--flag", "omniget://www.youtube.com/watch?v=abc"];
         assert_eq!(
             find_external_url_arg(args.iter().copied()),
             Some("omniget://www.youtube.com/watch?v=abc".to_string())
@@ -570,7 +798,7 @@ mod tests {
 
     #[test]
     fn find_external_url_arg_returns_https_url_unchanged() {
-        let args = vec!["https://example.com/video"];
+        let args = ["https://example.com/video"];
         assert_eq!(
             find_external_url_arg(args.iter().copied()),
             Some("https://example.com/video".to_string())
@@ -579,7 +807,7 @@ mod tests {
 
     #[test]
     fn find_external_url_arg_skips_irrelevant_args() {
-        let args = vec!["--start-hidden", "--config=/etc/foo"];
+        let args = ["--start-hidden", "--config=/etc/foo"];
         assert_eq!(find_external_url_arg(args.iter().copied()), None);
     }
 }

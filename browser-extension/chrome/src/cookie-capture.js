@@ -1,13 +1,5 @@
-/**
- * Manual "Capture cookies from this site" flow.
- *
- * Reads cookies for the active tab's URL and ships them to the desktop app via
- * the localhost HTTP bridge (`POST /v1/cookies`). Includes metadata so the
- * desktop Cookie Manager UI can show the source URL, page title (as alias hint)
- * and label the capture as "manual".
- */
-
 import { sendCookiesViaBridge } from "./bridge-client.js";
+import { isStoreExcludedHost } from "./store-policy.js";
 
 const TRACKED_PLATFORMS = {
   "youtube.com": "youtube",
@@ -26,16 +18,20 @@ const TRACKED_PLATFORMS = {
   "pinterest.com": "pinterest",
   "bsky.app": "bluesky",
   "bsky.social": "bluesky",
-  "hotmart.com": "hotmart",
   "udemy.com": "udemy",
-  "rocketseat.com.br": "rocketseat",
+  "hotmart.com": "hotmart",
+  "hotmart.club": "hotmart",
+  "courseflix.net": "courseflix",
+  "kiwify.com.br": "kiwify",
+  "teachable.com": "teachable",
+  "thinkific.com": "thinkific",
+  "kajabi.com": "kajabi",
+  "coursera.org": "coursera",
+  "skool.com": "skool",
 };
 
-// Two-label public suffixes: the registrable name is the last three labels
-// (`app.rocketseat.com.br` -> `rocketseat.com.br`). Mirrors the desktop side
-// (`cookies/platform.rs`), so both file the capture under the same bucket.
 const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
-  "com.br", "net.br", "org.br", "edu.br", "gov.br", "art.br", "eng.br",
+  "com.br", "net.br", "org.br", "edu.br", "gov.br", "art.br", "eng.br", "app.br",
   "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
   "com.au", "net.au", "org.au", "edu.au",
   "co.jp", "ne.jp", "or.jp", "ac.jp",
@@ -96,17 +92,38 @@ export async function captureCookiesForTab(tab, {
   if (!cookiesApi?.getAll) {
     return { ok: false, reason: "no-cookies-api" };
   }
+  if (isStoreExcludedHost(parsed.hostname)) {
+    return { ok: false, reason: "store-excluded" };
+  }
 
   const root = rootDomainOf(parsed.hostname);
-  let raw;
-  try {
-    raw = await new Promise((resolve, reject) => {
-      cookiesApi.getAll({ domain: root }, (cookies) => {
+  const baseDetails = { domain: root };
+  if (tab.cookieStoreId) baseDetails.storeId = tab.cookieStoreId;
+
+  const queryCookies = (details) =>
+    new Promise((resolve, reject) => {
+      cookiesApi.getAll(details, (cookies) => {
         const err = globalThis.chrome?.runtime?.lastError;
         if (err) reject(new Error(err.message));
         else resolve(cookies || []);
       });
     });
+
+  let raw;
+  try {
+    raw = await queryCookies(baseDetails);
+    const topSite = `${proto}//${root}`;
+    const partitioned = await queryCookies({ ...baseDetails, partitionKey: { topLevelSite: topSite } }).catch(() => []);
+    if (partitioned.length > 0) {
+      const seen = new Set(raw.map((c) => `${c.domain}|${c.path}|${c.name}`));
+      for (const c of partitioned) {
+        const key = `${c.domain}|${c.path}|${c.name}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          raw.push(c);
+        }
+      }
+    }
   } catch (error) {
     return { ok: false, reason: "cookies-fetch-failed", message: error?.message ?? String(error) };
   }

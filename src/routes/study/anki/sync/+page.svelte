@@ -98,7 +98,7 @@
       showToast("info", "Provedor salvo");
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       busy = false;
     }
@@ -159,18 +159,18 @@
   {:else if error}
     <AnkiCard variant="ghost" padding="m">
       <p class="error">{error}</p>
-      <AnkiButton onclick={load} variant="primary">Tentar novamente</AnkiButton>
+      <AnkiButton onclick={load} variant="primary">Try again</AnkiButton>
     </AnkiCard>
   {:else}
     <section class="status-row">
       <AnkiCard padding="m" variant={info && info.kind !== "none" ? "highlight" : "default"}>
         <div class="status-grid">
           <div>
-            <span class="kpi-tag">Provedor ativo</span>
+            <span class="kpi-tag">Active provider</span>
             <strong class="kpi">{info?.display ?? "—"}</strong>
           </div>
           <div>
-            <span class="kpi-tag">Último sync</span>
+            <span class="kpi-tag">Last sync</span>
             <strong class="kpi">{info ? fmtDate(info.last_sync_secs) : "—"}</strong>
           </div>
           <div>
@@ -205,7 +205,7 @@
     {/if}
 
     <section class="provider-section">
-      <h2>Configurar provedor</h2>
+      <h2>Set up provider</h2>
       <div class="provider-tabs" role="tablist">
         <button class="ptab" class:active={chosen === "local_folder"} onclick={() => (chosen = "local_folder")}>
           📁 Pasta local
@@ -225,7 +225,7 @@
             <code>collection.anki2</code> + <code>media.zip</code> + <code>manifest.json</code>.
           </p>
           <label class="field">
-            <span>Caminho da pasta</span>
+            <span>Folder path</span>
             <input class="input" type="text" placeholder="C:\Users\you\Dropbox\anki" bind:value={folderPath} />
           </label>
         {:else if chosen === "webdav"}
@@ -246,11 +246,11 @@
           </label>
         {:else}
           <p class="hint">
-            Backup manual em <code>.colpkg</code>. Cada sync gera um arquivo novo timestamped.
+            Manual backup as <code>.colpkg</code>. Each sync creates a new timestamped file.
             {$t("study.anki.sync.export_hint")}
           </p>
           <label class="field">
-            <span>Pasta de destino</span>
+            <span>Destination folder</span>
             <input class="input" type="text" placeholder="C:\Users\you\Documents\anki-backups" bind:value={colpkgDir} />
           </label>
         {/if}
@@ -260,7 +260,7 @@
             {$t("study.anki.sync.test_connection")}
           </AnkiButton>
           <AnkiButton variant="primary" onclick={save} disabled={busy || !isFormValid()}>
-            Salvar provedor
+            Save provider
           </AnkiButton>
         </div>
       </AnkiCard>

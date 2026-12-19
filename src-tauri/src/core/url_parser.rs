@@ -15,15 +15,24 @@ pub enum ParsedContentType {
     Image,
     Post,
     Profile,
-    Course,
     Playlist,
     Clip,
     Reel,
+    Story,
     Short,
     Unknown,
 }
 
+impl ParsedContentType {
+    pub fn is_supported(&self) -> bool {
+        !matches!(self, Self::Story)
+    }
+}
+
 pub fn parse_url(url_str: &str) -> Option<ParsedUrl> {
+    let unwrapped = omniget_core::core::wrapped_links::unwrap_link(url_str)
+        .unwrap_or_else(|| url_str.to_string());
+    let url_str = unwrapped.as_str();
     if omniget_core::core::platform_optout::is_opted_out(url_str) {
         return None;
     }
@@ -40,17 +49,19 @@ pub fn parse_url(url_str: &str) -> Option<ParsedUrl> {
         Platform::Twitter => parse_twitter(&segments),
         Platform::Reddit => parse_reddit(&segments),
         Platform::Twitch => parse_twitch(&parsed, &segments),
-        Platform::Hotmart => parse_hotmart(&segments),
         Platform::Pinterest => parse_pinterest(&segments),
         Platform::Bluesky => parse_bluesky(&segments),
         Platform::Telegram => parse_telegram(&segments),
         Platform::Vimeo => parse_vimeo(&segments),
-        Platform::Udemy => parse_udemy(&segments),
         Platform::Bilibili => parse_bilibili(&segments),
         Platform::Other(ref name) => match name.as_str() {
             "douyin" => parse_douyin(&segments),
             "tencentvideo" => parse_tencent(&segments),
             "xiaohongshu" => parse_xiaohongshu(&segments),
+            "arxiv" => (
+                omniget_core::platforms::arxiv::parse_arxiv_url(url_str).map(|p| p.canonical()),
+                ParsedContentType::Unknown,
+            ),
             _ => (None, ParsedContentType::Unknown),
         },
     };
@@ -64,12 +75,16 @@ pub fn parse_url(url_str: &str) -> Option<ParsedUrl> {
 }
 
 fn parse_youtube(parsed: &url::Url, segments: &[&str]) -> (Option<String>, ParsedContentType) {
+    let list_id = parsed
+        .query_pairs()
+        .find(|(k, value)| k == "list" && !value.is_empty())
+        .map(|(_, v)| v.into_owned());
     if let Some(v) = parsed
         .query_pairs()
-        .find(|(k, _)| k == "v")
+        .find(|(k, value)| k == "v" && !value.is_empty())
         .map(|(_, v)| v.to_string())
     {
-        if parsed.query_pairs().any(|(k, _)| k == "list") {
+        if list_id.is_some() {
             return (Some(v), ParsedContentType::Playlist);
         }
         return (Some(v), ParsedContentType::Video);
@@ -78,6 +93,9 @@ fn parse_youtube(parsed: &url::Url, segments: &[&str]) -> (Option<String>, Parse
     if let Some(host) = parsed.host_str() {
         if host.contains("youtu.be") {
             let id = segments.first().map(|s| s.to_string());
+            if list_id.is_some() {
+                return (id, ParsedContentType::Playlist);
+            }
             return (id, ParsedContentType::Video);
         }
     }
@@ -87,11 +105,14 @@ fn parse_youtube(parsed: &url::Url, segments: &[&str]) -> (Option<String>, Parse
         return (id, ParsedContentType::Short);
     }
 
-    if segments.first() == Some(&"playlist") {
-        let list_id = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "list")
-            .map(|(_, v)| v.to_string());
+    if segments.first() == Some(&"live") {
+        let id = segments.get(1).map(|s| s.to_string());
+        return (id, ParsedContentType::Video);
+    }
+
+    if segments.first() == Some(&"playlist")
+        || (segments.first() == Some(&"watch") && list_id.is_some())
+    {
         return (list_id, ParsedContentType::Playlist);
     }
 
@@ -119,10 +140,7 @@ fn parse_instagram(segments: &[&str]) -> (Option<String>, ParsedContentType) {
             let id = segments.get(1).map(|s| s.to_string());
             (id, ParsedContentType::Reel)
         }
-        Some(&"stories") => {
-            let id = segments.get(2).map(|s| s.to_string());
-            (id, ParsedContentType::Image)
-        }
+        Some(path) if path.eq_ignore_ascii_case("stories") => (None, ParsedContentType::Story),
         Some(username) if !["explore", "accounts", "direct"].contains(username) => {
             (Some(username.to_string()), ParsedContentType::Profile)
         }
@@ -131,7 +149,6 @@ fn parse_instagram(segments: &[&str]) -> (Option<String>, ParsedContentType) {
 }
 
 fn parse_threads(segments: &[&str]) -> (Option<String>, ParsedContentType) {
-    // Format: /@user/post/POST_ID or /t/POST_ID
     if segments.len() >= 3 && segments[0].starts_with('@') && segments[1] == "post" {
         let id = segments[2].to_string();
         return (Some(id), ParsedContentType::Post);
@@ -142,7 +159,6 @@ fn parse_threads(segments: &[&str]) -> (Option<String>, ParsedContentType) {
         return (Some(id), ParsedContentType::Post);
     }
 
-    // Profile: /@user
     if let Some(user) = segments.first() {
         if user.starts_with('@') {
             return (Some(user.to_string()), ParsedContentType::Profile);
@@ -239,15 +255,6 @@ fn parse_twitch(parsed: &url::Url, segments: &[&str]) -> (Option<String>, Parsed
     (None, ParsedContentType::Unknown)
 }
 
-fn parse_hotmart(segments: &[&str]) -> (Option<String>, ParsedContentType) {
-    if segments.contains(&"club") || segments.contains(&"lesson") || segments.contains(&"course") {
-        let id = segments.last().map(|s| s.to_string());
-        return (id, ParsedContentType::Course);
-    }
-
-    (None, ParsedContentType::Unknown)
-}
-
 fn parse_pinterest(segments: &[&str]) -> (Option<String>, ParsedContentType) {
     if segments.first() == Some(&"pin") {
         let raw_id = segments.get(1).map(|s| {
@@ -291,16 +298,7 @@ fn parse_vimeo(segments: &[&str]) -> (Option<String>, ParsedContentType) {
     (None, ParsedContentType::Unknown)
 }
 
-fn parse_udemy(segments: &[&str]) -> (Option<String>, ParsedContentType) {
-    if segments.first() == Some(&"course") {
-        let slug = segments.get(1).map(|s| s.to_string());
-        return (slug, ParsedContentType::Course);
-    }
-    (None, ParsedContentType::Unknown)
-}
-
 fn parse_bilibili(segments: &[&str]) -> (Option<String>, ParsedContentType) {
-    // bilibili.com/video/BV1xxxxx/
     if segments.first() == Some(&"video") {
         let id = segments.get(1).map(|s| s.to_string());
         return (id, ParsedContentType::Video);
@@ -359,4 +357,67 @@ fn parse_xiaohongshu(segments: &[&str]) -> (Option<String>, ParsedContentType) {
         return (Some(segments[2].to_string()), ParsedContentType::Post);
     }
     (None, ParsedContentType::Post)
+}
+
+#[cfg(test)]
+mod link_shape_tests {
+    use super::*;
+
+    fn kind(url: &str) -> ParsedContentType {
+        parse_url(url).unwrap().content_type
+    }
+
+    #[test]
+    fn live_format_link_is_a_video() {
+        let parsed = parse_url("https://www.youtube.com/live/jNQXAC9IVRw").unwrap();
+        assert_eq!(parsed.content_id.as_deref(), Some("jNQXAC9IVRw"));
+        assert!(matches!(parsed.content_type, ParsedContentType::Video));
+    }
+
+    #[test]
+    fn instagram_stories_and_highlights_are_not_downloadable_images() {
+        for path in [
+            "stories/example/123",
+            "stories/highlights/456/",
+            "STORIES/HIGHLIGHTS/789",
+        ] {
+            let parsed = parse_url(&format!("https://www.instagram.com/{path}")).unwrap();
+            assert_eq!(parsed.content_type, ParsedContentType::Story);
+            assert!(!parsed.content_type.is_supported());
+            assert_eq!(parsed.content_id, None);
+        }
+        for (path, expected) in [
+            ("p/ABC123", ParsedContentType::Post),
+            ("p/ABC123/?img_index=2", ParsedContentType::Post),
+            ("reel/ABC123", ParsedContentType::Reel),
+        ] {
+            let parsed = parse_url(&format!("https://www.instagram.com/{path}")).unwrap();
+            assert_eq!(parsed.content_type, expected);
+            assert!(parsed.content_type.is_supported());
+            assert_eq!(parsed.content_id.as_deref(), Some("ABC123"));
+        }
+    }
+
+    #[test]
+    fn video_inside_a_list_is_offered_as_a_list_on_both_hosts() {
+        let list = parse_url("https://www.youtube.com/watch?list=PL1").unwrap();
+        assert_eq!(list.content_id.as_deref(), Some("PL1"));
+        assert_eq!(list.content_type, ParsedContentType::Playlist);
+        assert_eq!(
+            kind("https://www.youtube.com/watch?v=abc&list="),
+            ParsedContentType::Video
+        );
+        assert!(matches!(
+            kind("https://www.youtube.com/watch?v=abc&list=RDabc"),
+            ParsedContentType::Playlist
+        ));
+        assert!(matches!(
+            kind("https://youtu.be/abc?list=PL1"),
+            ParsedContentType::Playlist
+        ));
+        assert!(matches!(
+            kind("https://youtu.be/abc"),
+            ParsedContentType::Video
+        ));
+    }
 }

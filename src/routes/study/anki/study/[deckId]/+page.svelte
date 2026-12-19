@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import ReviewSession from "../../_ReviewSession.svelte";
 
@@ -10,7 +10,7 @@
     kind: { kind: string };
   };
 
-  const deckId = $derived(Number($page.params.deckId));
+  const deckId = $derived(Number(page.params.deckId));
 
   let deckName = $state<string | null>(null);
   let resolved = $state(false);

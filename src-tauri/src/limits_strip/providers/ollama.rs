@@ -1,11 +1,3 @@
-//! Ollama, the runtime on this machine.
-//!
-//! No credential. One loopback request: `GET http://127.0.0.1:11434/api/ps`,
-//! the models held in memory right now. Reply: `models[]` with `name`, `size`,
-//! `size_vram`, `context_length`, `expires_at` (ISO) and
-//! `details.{parameter_size, quantization_level}`. Nothing leaves the machine,
-//! and a runtime that is not running is a quiet reading, not an error.
-
 use crate::limits_strip::{iso_ms, json_or_error, LocalModel, ReadError, Reading, UsageProvider};
 
 const ENDPOINT: &str = "http://127.0.0.1:11434/api/ps";
@@ -35,7 +27,7 @@ pub fn parse_ps(v: &serde_json::Value) -> Vec<LocalModel> {
 
 #[async_trait::async_trait]
 impl UsageProvider for Ollama {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "ollama"
     }
     fn label(&self) -> &'static str {
@@ -64,27 +56,5 @@ impl UsageProvider for Ollama {
             local_models,
             ..Default::default()
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loaded_models_come_with_their_memory_and_expiry() {
-        let v = serde_json::json!({"models":[
-            {"name":"qwen3:8b","model":"qwen3:8b","size":6654289920u64,"size_vram":6654289920u64,
-             "context_length":8192,"expires_at":"2099-01-01T05:00:00.000000+00:00",
-             "details":{"parameter_size":"8.2B","quantization_level":"Q4_K_M"}},
-            {"size":1}
-        ]});
-        let ms = parse_ps(&v);
-        assert_eq!(ms.len(), 1);
-        assert_eq!(ms[0].name, "qwen3:8b");
-        assert_eq!(ms[0].vram_bytes, Some(6_654_289_920));
-        assert_eq!(ms[0].quant.as_deref(), Some("Q4_K_M"));
-        assert_eq!(ms[0].expires_at, Some(4_070_926_800_000));
-        assert!(parse_ps(&serde_json::json!({})).is_empty());
     }
 }

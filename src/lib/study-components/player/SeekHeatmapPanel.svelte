@@ -51,7 +51,7 @@
     <p class="hint">
       {$t("study.player.seek_dist_hint")}
     </p>
-    <div class="track" role="img" aria-label="Heatmap de seeks">
+    <div class="track" role="img" aria-label="Seek heatmap">
       <svg viewBox="0 0 {Math.max(heatmap.buckets.length, 1)} 40" preserveAspectRatio="none" width="100%" height="40">
         {#each heatmap.buckets as v, i (i)}
           {@const ratio = maxBucket > 0 ? v / maxBucket : 0}

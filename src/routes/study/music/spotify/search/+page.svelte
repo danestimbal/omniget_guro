@@ -256,7 +256,7 @@
       {/each}
     </div>
   {:else if query.trim() && !loading}
-    <p class="muted">Nada encontrado para "{query}"</p>
+    <p class="muted">Nothing found for "{query}"</p>
   {/if}
 </section>
 

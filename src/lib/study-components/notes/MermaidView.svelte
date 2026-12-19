@@ -144,7 +144,7 @@
       onblur={onSourceBlur}
       spellcheck="false"
       rows={Math.max(3, editingValue.split("\n").length)}
-      aria-label="Source do diagrama mermaid"
+      aria-label="Mermaid diagram source"
     ></textarea>
   {:else if renderState.kind === "idle"}
     <p class="mermaid-state">No source. Click ‹/› to edit.</p>

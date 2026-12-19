@@ -83,7 +83,7 @@
       class="dialog"
       role="dialog"
       aria-modal="true"
-      aria-label="Capa do notebook"
+      aria-label="Notebook cover"
       data-modal="true"
     >
       <header>

@@ -1,21 +1,8 @@
-//! On-disk layout for the cookie manager.
-//!
-//! ```text
-//! <app_data>/
-//!   cookies/
-//!     <root_domain>/
-//!       _default.txt        # primary account (Netscape, yt-dlp consumable)
-//!       <slug>.txt          # additional accounts (multi-account UX, CK-5)
-//!     _meta.json            # registry: alias, source, captured_at, platform_kind
-//!     _trash/               # 24h-retention bin for `cookies:clear`
-//! ```
-//!
-//! The format inside each file is Netscape — same as the legacy
-//! `chrome-extension-cookies.txt` so yt-dlp consumes it unchanged.
-
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
@@ -105,20 +92,29 @@ fn safe_slug_segment(slug: &str) -> String {
     }
 }
 
+static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Serializes every load -> modify -> save cycle on cookies.json.
+pub fn lock_registry() -> MutexGuard<'static, ()> {
+    REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn load_registry() -> CookieRegistry {
-    // Registro ilegível vai para quarentena antes de virar default: sem isso o
-    // `save_registry` seguinte apagaria todas as contas de cookie do usuário.
-    crate::core::state_file::load_or_quarantine(&meta_path(), "registro de cookies")
-        .unwrap_or_default()
+    crate::core::state_file::load_or_quarantine(&meta_path(), "cookie registry").unwrap_or_default()
 }
 
 pub fn save_registry(registry: &CookieRegistry) -> anyhow::Result<()> {
     let path = meta_path();
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        ensure_cookie_dir(parent)?;
     }
     let serialized = serde_json::to_string_pretty(registry)?;
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension(format!(
+        "json.{}.{}.tmp",
+        std::process::id(),
+        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     fs::write(&tmp, serialized)?;
     fs::rename(&tmp, &path)?;
     Ok(())
@@ -201,6 +197,24 @@ pub struct IngestSource {
     pub alias_hint: Option<String>,
 }
 
+fn ensure_cookie_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    for ancestor in [dir.parent(), Some(dir)].into_iter().flatten() {
+        if ancestor.is_file() {
+            // WHY: Unlike rename, hard_link cannot replace an existing backup.
+            match fs::hard_link(ancestor, ancestor.with_extension("legacy")) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let suffix = format!("legacy-{}", uuid::Uuid::new_v4());
+                    fs::hard_link(ancestor, ancestor.with_extension(suffix))?;
+                }
+                Err(err) => return Err(err),
+            }
+            fs::remove_file(ancestor)?;
+        }
+    }
+    fs::create_dir_all(dir)
+}
+
 pub fn write_account_file(
     domain: &str,
     slug: &str,
@@ -208,7 +222,7 @@ pub fn write_account_file(
 ) -> anyhow::Result<usize> {
     let path = account_file(domain, slug);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        ensure_cookie_dir(parent)?;
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -243,6 +257,7 @@ pub fn ingest_batch(
         by_root.entry(root).or_default().push(c.clone());
     }
 
+    let _guard = lock_registry();
     let mut registry = load_registry();
     let mut written: Vec<(String, usize)> = Vec::new();
     let now = current_unix_ms();
@@ -308,6 +323,9 @@ fn platform_display(p: PlatformKind) -> &'static str {
         PlatformKind::Reddit => "Reddit",
         PlatformKind::Pinterest => "Pinterest",
         PlatformKind::Bluesky => "Bluesky",
+        PlatformKind::Udemy => "Udemy",
+        PlatformKind::Hotmart => "Hotmart",
+        PlatformKind::Course => "Course",
         PlatformKind::Generic => "Site",
     }
 }
@@ -344,6 +362,7 @@ pub fn move_to_trash(domain: &str, slug: &str) -> anyhow::Result<()> {
     let dst = trash.join(dst_name);
     fs::rename(&src, &dst)?;
 
+    let _guard = lock_registry();
     let mut registry = load_registry();
     if let Some(bucket) = registry.buckets.get_mut(domain) {
         bucket.accounts.retain(|a| a.slug != slug);
@@ -368,15 +387,7 @@ pub fn slugify_alias(alias: &str) -> String {
     let lowered = alias.to_lowercase();
     let cleaned: String = lowered
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c
-            } else if c.is_whitespace() || c == '-' || c == '_' {
-                '-'
-            } else {
-                '-'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
     let collapsed: String = cleaned
         .split('-')
@@ -409,6 +420,7 @@ pub fn ingest_to_account(
         anyhow::bail!("no cookies in payload match domain {root}");
     }
 
+    let _guard = lock_registry();
     let mut registry = load_registry();
     let bucket = registry.buckets.entry(root.clone()).or_insert_with(|| {
         let platform = PlatformKind::from_domain(&root);
@@ -460,6 +472,7 @@ pub fn ingest_to_account(
 }
 
 pub fn rename_account(domain: &str, slug: &str, new_alias: &str) -> anyhow::Result<()> {
+    let _guard = lock_registry();
     let mut registry = load_registry();
     let bucket = registry
         .buckets
@@ -486,6 +499,7 @@ pub fn account_path_for_consumer(domain: &str, slug: Option<&str>) -> Option<Pat
 }
 
 pub fn touch_last_used(domain: &str, slug: &str) {
+    let _guard = lock_registry();
     let mut registry = load_registry();
     let now = current_unix_ms();
     if let Some(bucket) = registry.buckets.get_mut(domain) {
@@ -520,14 +534,6 @@ pub fn migrate_legacy_if_needed() -> anyhow::Result<usize> {
 pub fn has_been_migrated() -> bool {
     let registry = load_registry();
     !registry.buckets.is_empty()
-}
-
-pub fn migrate_path(path: &Path) -> PathBuf {
-    cookies_root().join(".migrated").join(
-        path.file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "legacy".to_string()),
-    )
 }
 
 #[cfg(test)]
@@ -599,5 +605,41 @@ mod tests {
             normalize_source_url(Some("not a url"), ".youtube.com"),
             Some("https://youtube.com/".to_string())
         );
+    }
+
+    #[test]
+    fn ensure_cookie_dir_recovers_from_file_collision() {
+        let root = tempfile::tempdir().unwrap();
+        let colliding = root.path().join("youtube.com");
+        fs::write(&colliding, b"legacy cookie file").unwrap();
+
+        ensure_cookie_dir(&colliding).unwrap();
+        assert!(colliding.is_dir());
+        assert_eq!(
+            fs::read(root.path().join("youtube.legacy")).unwrap(),
+            b"legacy cookie file"
+        );
+    }
+
+    #[test]
+    fn ensure_cookie_dir_preserves_earlier_backups() {
+        let root = tempfile::tempdir().unwrap();
+        let cookies = root.path().join("cookies");
+        let backup = root.path().join("cookies.legacy");
+        fs::write(&backup, b"earlier backup").unwrap();
+        fs::write(&cookies, b"legacy data").unwrap();
+
+        let bucket = cookies.join("youtube.com");
+        ensure_cookie_dir(&bucket).unwrap();
+        ensure_cookie_dir(&bucket).unwrap();
+
+        assert!(bucket.is_dir());
+        assert_eq!(fs::read(&backup).unwrap(), b"earlier backup");
+        let mut entries = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file() && path != &backup);
+        assert_eq!(fs::read(entries.next().unwrap()).unwrap(), b"legacy data");
+        assert!(entries.next().is_none());
     }
 }

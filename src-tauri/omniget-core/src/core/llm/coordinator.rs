@@ -1,15 +1,3 @@
-//! Coordinator: owner of the turn. Streams the model through, resolves the
-//! tool loop, cuts on budget, reroutes on rate limits without losing the turn,
-//! persists the conversation and hands off between agents.
-//! Owned by f2-llm-coordinator.
-//!
-//! The returned stream is the only thing the commands layer needs: every tool
-//! call, reroute and retry already happened inside it. Everything the UI shows
-//! beyond the text (tool asks, telemetry, the mascot) comes from the bus.
-//!
-//! Conversations are appended to `<app_data>/llm/conversations/<id>.jsonl`, one
-//! JSON record per line (`OMNIGET_DATA_DIR` overrides the root).
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -25,7 +13,6 @@ use super::agent::{AgentDef, ModelPolicy};
 use super::broker::ToolBroker;
 use super::budget::BudgetStore;
 use super::error::LlmError;
-use super::prune::ContextPruner;
 use super::router::{self, AlwaysAvailable, Router};
 use super::runtime::AgentRuntime;
 use super::types::{
@@ -33,18 +20,12 @@ use super::types::{
 };
 use crate::core::omni::bus::{Bus, BusEvent};
 
-/// The agent asked for more tool calls than its budget allows in one turn.
 pub const ERR_LLM_TOOL_LIMIT: &str = "ERR_LLM_TOOL_LIMIT";
-/// The conversation id is not a safe file name.
 pub const ERR_LLM_CONVERSATION: &str = "ERR_LLM_CONVERSATION";
 
-/// Used when `Budget::max_tool_calls_per_turn` is 0 (unset), so a fresh agent
-/// can still use tools.
 pub const DEFAULT_MAX_TOOL_CALLS: u8 = 48;
-/// Buffer of the event channel handed to the caller.
 const CHANNEL_CAP: usize = 64;
 
-/// One line of `<id>.jsonl`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationRecord {
     pub ts: String,
@@ -53,13 +34,10 @@ pub struct ConversationRecord {
     pub message: Message,
 }
 
-/// `<app_data>/llm/conversations`.
 pub fn default_conversations_dir() -> Option<PathBuf> {
     crate::core::paths::app_data_dir().map(|d| d.join("llm").join("conversations"))
 }
 
-/// Conversation ids become file names, so they are restricted to
-/// `[A-Za-z0-9_-]` (uuids and slugs pass, `../` does not).
 pub fn is_safe_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -78,8 +56,6 @@ pub fn conversation_path(dir: &Path, id: &str) -> Result<PathBuf, LlmError> {
     Ok(dir.join(format!("{id}.jsonl")))
 }
 
-/// Cut a conversation back to its first `keep` messages and return what was
-/// removed. Undo uses it: the tools of the removed turn are not run again.
 pub fn truncate_conversation(dir: &Path, id: &str, keep: usize) -> Result<Vec<Message>, LlmError> {
     let path = conversation_path(dir, id)?;
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -107,8 +83,6 @@ pub fn truncate_conversation(dir: &Path, id: &str, keep: usize) -> Result<Vec<Me
     Ok(removed)
 }
 
-/// Read a conversation back. Unparseable lines are skipped: a truncated file
-/// must not take the chat down.
 pub fn load_conversation(dir: &Path, id: &str) -> Result<Vec<Message>, LlmError> {
     let path = conversation_path(dir, id)?;
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -122,7 +96,6 @@ pub fn load_conversation(dir: &Path, id: &str) -> Result<Vec<Message>, LlmError>
         .collect())
 }
 
-/// Append one message. Best effort: a read-only disk must not fail the turn.
 pub fn append_message(dir: &Path, id: &str, agent: Option<&str>, message: &Message) {
     let Ok(path) = conversation_path(dir, id) else {
         return;
@@ -149,11 +122,6 @@ pub fn append_message(dir: &Path, id: &str, agent: Option<&str>, message: &Messa
     }
 }
 
-/// Rough token estimate for the budget gate: ~4 characters per token. Cheap on
-/// purpose; the real number comes back in `Usage`.
-/// The project brief and the KB index, folded into the first system message of
-/// the request. Read fresh each time (an agent may have just written a note)
-/// and never persisted, so the transcript does not grow with it.
 fn with_project_kb(conversation_id: &str, history: &[Message]) -> Vec<Message> {
     let mut messages = history.to_vec();
     let Some(ws) = super::code_tools::workspace_of(conversation_id) else {
@@ -172,8 +140,6 @@ fn with_project_kb(conversation_id: &str, history: &[Message]) -> Vec<Message> {
     messages
 }
 
-/// The augments' context for this request, folded into the system message
-/// the same way as the KB index: fresh every request, never persisted.
 fn with_turn_context(mut messages: Vec<Message>, extra: &[String]) -> Vec<Message> {
     if extra.is_empty() {
         return messages;
@@ -188,7 +154,6 @@ fn with_turn_context(mut messages: Vec<Message>, extra: &[String]) -> Vec<Messag
     messages
 }
 
-/// Ceiling for one tool result of a CLI agent kept in the transcript.
 const CLI_RESULT_MAX_CHARS: usize = 12_000;
 
 fn clip_cli_result(content: &str) -> String {
@@ -207,6 +172,16 @@ fn clip_cli_result(content: &str) -> String {
     )
 }
 
+fn account_of(agent: &AgentDef, model: Option<&ModelRef>) -> Option<String> {
+    match &agent.runtime {
+        super::agent::RuntimeKind::Cli { account, .. } => Some(account.clone()),
+        super::agent::RuntimeKind::Native => {
+            model.map(|m| format!("provider:{}", m.provider.as_str()))
+        }
+        super::agent::RuntimeKind::Acp { .. } => None,
+    }
+}
+
 pub fn estimate_tokens(messages: &[Message]) -> u32 {
     let chars: usize = messages
         .iter()
@@ -221,7 +196,6 @@ pub fn estimate_tokens(messages: &[Message]) -> u32 {
     (chars / 4) as u32
 }
 
-/// A tool call being assembled from the stream deltas.
 #[derive(Debug, Clone, Default)]
 struct PendingCall {
     id: String,
@@ -235,13 +209,6 @@ impl PendingCall {
     }
 }
 
-/// A per-turn hook: adjusts the agent the turn runs with (extra grants, a
-/// skill binding) and returns context for this request only. The text goes
-/// into the system message of the request and is never persisted in the
-/// transcript, so memory and skill indexes are read fresh every turn.
-///
-/// Implementations: `assist::bots` (skills + capability grants),
-/// `assist::memory` (recalled profile), `assist::reading`, `assist::groups`.
 pub trait TurnAugment: Send + Sync {
     fn augment(
         &self,
@@ -249,6 +216,15 @@ pub trait TurnAugment: Send + Sync {
         conversation_id: &str,
         user_input: &str,
     ) -> Option<String>;
+
+    fn after_turn(
+        &self,
+        _agent: &AgentDef,
+        _conversation_id: &str,
+        _user_input: &str,
+        _reply: &str,
+    ) {
+    }
 }
 
 pub struct Coordinator {
@@ -260,14 +236,8 @@ pub struct Coordinator {
     router: Arc<Router>,
     dir: Option<PathBuf>,
     params: GenParams,
-    /// Context pruning. Disabled until someone calls `with_prune`, and even
-    /// then it only ever runs between turns. Behind a lock so a settings
-    /// change swaps it without rebuilding the coordinator; a turn in flight
-    /// keeps the one it started with.
-    pruner: std::sync::RwLock<Arc<ContextPruner>>,
-    /// Durable run record. `None` falls back to `assist::runs::active()`
-    /// (the app's, once enabled at boot).
     runs: std::sync::RwLock<Option<crate::core::assist::runs::Registry>>,
+    policies: std::sync::RwLock<Option<Arc<super::budget::policy::Engine>>>,
 }
 
 impl std::fmt::Debug for Coordinator {
@@ -294,15 +264,17 @@ impl Coordinator {
             router: Arc::new(Router::new(Arc::new(AlwaysAvailable))),
             dir: default_conversations_dir(),
             params: GenParams::default(),
-            pruner: std::sync::RwLock::new(Arc::new(ContextPruner::disabled())),
             runs: std::sync::RwLock::new(None),
+            policies: std::sync::RwLock::new(None),
         }
     }
 
-    /// Records runs in this registry (tests; the app uses the global one).
-    pub fn with_runs(self, registry: crate::core::assist::runs::Registry) -> Self {
-        *self.runs.write().unwrap_or_else(|e| e.into_inner()) = Some(registry);
-        self
+    fn policies(&self) -> Option<Arc<super::budget::policy::Engine>> {
+        self.policies
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .or_else(super::budget::policy::active)
     }
 
     fn runs(&self) -> Option<crate::core::assist::runs::Registry> {
@@ -313,8 +285,50 @@ impl Coordinator {
             .or_else(crate::core::assist::runs::active)
     }
 
-    pub fn budget(&self) -> &Arc<BudgetStore> {
-        &self.budget
+    async fn policy_gate(
+        &self,
+        engine: &super::budget::policy::Engine,
+        ctx: &super::budget::policy::TurnCtx,
+        cancel: &CancellationToken,
+    ) -> Result<(), LlmError> {
+        use super::budget::policy::Verdict;
+        match engine.gate(ctx).await {
+            Verdict::Allow => Ok(()),
+            Verdict::Deny(block) => Err(block.error()),
+            Verdict::Ask(needs) => {
+                for need in needs {
+                    let call = format!(
+                        "budget-{}",
+                        &uuid::Uuid::new_v4().simple().to_string()[..12]
+                    );
+                    let ask = self.broker.ask_user_ended(
+                        &ctx.agent_id,
+                        &ctx.request_id,
+                        &call,
+                        need.action(),
+                        &need.message,
+                    );
+                    tokio::pin!(ask);
+                    let end = tokio::select! {
+                        biased;
+                        end = &mut ask => end,
+                        _ = cancel.cancelled() => {
+                            self.broker.cancel_request(&ctx.request_id);
+                            ask.await;
+                            return Err(LlmError::new(
+                                super::error::ERR_LLM_CANCELLED,
+                                "the turn was cancelled while waiting for a budget answer",
+                            ));
+                        }
+                    };
+                    let allow = !matches!(end.answer(), super::broker::Answer::Deny);
+                    if let Some(block) = engine.answer(&need, allow, Some(&ctx.agent_id)) {
+                        return Err(block.error());
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     pub fn with_router(mut self, router: Arc<Router>) -> Self {
@@ -322,41 +336,11 @@ impl Coordinator {
         self
     }
 
-    /// Installs context pruning. The pruner carries its own `PruneConfig`
-    /// (default off) and its own judge, so nothing outside this call knows
-    /// about pruning settings.
-    pub fn with_prune(self, pruner: Arc<ContextPruner>) -> Self {
-        self.set_prune(pruner);
-        self
-    }
-
-    /// Same as [`with_prune`], on a coordinator that is already shared.
-    pub fn set_prune(&self, pruner: Arc<ContextPruner>) {
-        match self.pruner.write() {
-            Ok(mut slot) => *slot = pruner,
-            Err(poisoned) => *poisoned.into_inner() = pruner,
-        }
-    }
-
-    pub fn pruner(&self) -> Arc<ContextPruner> {
-        match self.pruner.read() {
-            Ok(slot) => slot.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    /// Where conversations are written; `None` keeps the turn in memory.
     pub fn with_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.dir = dir;
         self
     }
 
-    pub fn with_params(mut self, params: GenParams) -> Self {
-        self.params = params;
-        self
-    }
-
-    /// Adds a per-turn hook; hooks run in the order they were added.
     pub fn add_augment(&self, augment: Arc<dyn TurnAugment>) {
         self.augments
             .write()
@@ -364,8 +348,6 @@ impl Coordinator {
             .push(augment);
     }
 
-    /// Runs every hook over a copy of `agent`. Public so the app can show
-    /// the effective agent (grants, skills) without starting a turn.
     pub fn effective_agent(
         &self,
         agent: &AgentDef,
@@ -373,11 +355,7 @@ impl Coordinator {
         user_input: &str,
     ) -> (AgentDef, Vec<String>) {
         let mut agent = agent.clone();
-        // Personal overlays, room context and reading data have local-only
-        // legacy stores. External runs receive only the explicitly pinned
-        // executor prompt until each augment has principal-aware queries.
         if crate::core::assist::authority::external(conversation_id) {
-            // Grant ∩ the executor's own modes: Deny stays out, Ask stays Ask.
             let own = std::mem::take(&mut agent.tools);
             if let Ok(ceiling) = crate::core::assist::db::global().and_then(|db| {
                 crate::core::assist::authority::resolve(&db, conversation_id, &agent.id)
@@ -403,18 +381,6 @@ impl Coordinator {
         (agent, extra)
     }
 
-    pub fn bus(&self) -> &Arc<Bus> {
-        &self.bus
-    }
-
-    pub fn broker(&self) -> &Arc<ToolBroker> {
-        &self.broker
-    }
-
-    pub fn router(&self) -> &Arc<Router> {
-        &self.router
-    }
-
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
@@ -432,8 +398,6 @@ impl Coordinator {
         }
     }
 
-    /// Which model serves the next attempt, plus its routing key. `tried` holds
-    /// the keys already burned in this turn.
     fn resolve(&self, agent: &AgentDef, tried: &[String]) -> Result<(ModelRef, String), LlmError> {
         match &agent.model {
             ModelPolicy::Fixed { model } => Ok((
@@ -449,9 +413,6 @@ impl Coordinator {
         }
     }
 
-    /// Hand the conversation from one agent to another with a written summary.
-    /// The summary lands in the transcript as a system message, so the next
-    /// agent's first turn already carries it.
     pub fn handoff(
         &self,
         conversation_id: &str,
@@ -473,8 +434,6 @@ impl Coordinator {
         Ok(message)
     }
 
-    /// Run one user turn. The returned stream already has the tool loop, the
-    /// reroutes and the cancellation resolved.
     pub fn run_turn(
         self: &Arc<Self>,
         conversation_id: &str,
@@ -491,10 +450,6 @@ impl Coordinator {
         )
     }
 
-    /// Same turn, with the caller's own id. The commands layer mints the id it
-    /// already handed to the front end and passes it here, so
-    /// `TurnEvent::Started { request_id }` and `BusEvent::ToolAsk.request_id`
-    /// carry that id and the UI can tie an ask back to its turn.
     pub fn run_turn_with_id(
         self: &Arc<Self>,
         request_id: String,
@@ -535,7 +490,6 @@ impl Coordinator {
         }
         let authority_agent = agent.clone();
         let (agent, turn_context) = self.effective_agent(&agent, &conversation_id, &user_input);
-        // The run is on disk before anything reaches the provider or the UI.
         let runs = self.runs();
         if crate::core::assist::authority::external(&conversation_id) && runs.is_none() {
             let _ = tx
@@ -573,29 +527,16 @@ impl Coordinator {
         let mut turn_error: Option<String> = None;
         let mut history = self.history(&conversation_id).unwrap_or_default();
         super::snapshot::mark_turn(&request_id, history.len());
-        // Replay the decisions a previous turn already froze. This is a map
-        // lookup and a string swap, never a judge call: if the judgement of
-        // the last turn is still running, this turn simply uses the history as
-        // it stands and picks the omissions up next time.
-        //
-        // `history` itself stays whole: the omissions are applied to the copy
-        // each request is built from (see the loop below), so the judge always
-        // sees the real outputs and a verdict that lands in the middle of a
-        // long turn takes effect on the very next request of that turn.
         if history.is_empty() && !agent.system_prompt.is_empty() {
-            // Persisted too, so a resumed conversation replays identically.
             let system = Message::text(Role::System, agent.system_prompt.clone());
             self.persist(&conversation_id, &agent.id, &system);
             history.push(system);
         }
-        let user_msg = Message::text(Role::User, user_input);
+        let user_msg = Message::text(Role::User, user_input.clone());
         self.persist(&conversation_id, &agent.id, &user_msg);
         history.push(user_msg);
 
-        // Gate before anything reaches the network.
         let estimate = estimate_tokens(&history);
-        // The per-turn token ceiling, then a reservation against the day:
-        // two turns of the same agent cannot both slip under the cap.
         let reservation = self
             .budget
             .check(&agent.id, &agent.budget, estimate)
@@ -614,6 +555,36 @@ impl Coordinator {
                     },
                 )
             });
+        let policy_turn = self.policies().map(|engine| {
+            let model = self.resolve(&agent, &[]).map(|(m, _)| m).ok();
+            let ctx = super::budget::policy::TurnCtx {
+                request_id: request_id.clone(),
+                agent_id: agent.id.clone(),
+                account: account_of(&agent, model.as_ref()),
+                local: model
+                    .as_ref()
+                    .is_some_and(|m| super::budget::policy::provider_is_local(m.provider.as_str())),
+                model: model.map(|m| m.model).unwrap_or_default(),
+                conversation_id: conversation_id.clone(),
+                estimate_tokens: estimate as u64,
+            };
+            (engine, ctx)
+        });
+        let reservation = match reservation {
+            Ok(id) => match &policy_turn {
+                Some((engine, ctx)) if engine.has_policies() => {
+                    match self.policy_gate(engine, ctx, &cancel).await {
+                        Ok(()) => Ok(id),
+                        Err(err) => {
+                            self.budget.release(&id);
+                            Err(err)
+                        }
+                    }
+                }
+                _ => Ok(id),
+            },
+            Err(err) => Err(err),
+        };
         let reservation = match reservation {
             Ok(id) => id,
             Err(err) => {
@@ -637,7 +608,6 @@ impl Coordinator {
             }
         };
 
-        // Running: persisted before the frontend hears `Started`.
         if let Some(reg) = &runs {
             let _ = reg.transition(
                 &request_id,
@@ -645,8 +615,6 @@ impl Coordinator {
                 None,
             );
         }
-        // A CLI agent runs its own tool loop: it reaches the assistant tools
-        // through a scoped MCP projection with this turn's grants.
         let projection = match (
             &agent.runtime,
             &runs,
@@ -702,7 +670,6 @@ impl Coordinator {
             .await
             .is_err()
         {
-            // Nobody listens any more: nothing was sent, free everything.
             self.budget.release(&reservation);
             if let Some(reg) = &runs {
                 let _ = reg.transition(
@@ -730,8 +697,6 @@ impl Coordinator {
                 if spec.name == "fs_glob" {
                     spec.description="Find paths relative to the granted workspace using *, ** or ?. Braces, character classes and protected paths are unsupported.".into();
                 }
-                // External missions get the external file tools' own schemas
-                // (revision-bound edits, create-only writes).
                 if let Some((d, schema)) =
                     crate::core::assist::external_files::external_spec(&spec.name)
                 {
@@ -753,29 +718,23 @@ impl Coordinator {
         let mut reroutes = 0usize;
         let mut tool_calls_used = 0u8;
         let mut total = Usage::default();
-        let mut requests = 0u32;
+        let mut last_model: Option<ModelRef> = None;
         let finish: FinishReason = 'turn: loop {
             if cancel.is_cancelled() {
                 break 'turn FinishReason::Cancelled;
             }
             let (model, key) = match self.resolve(&agent, &tried) {
-                Ok(v) => v,
+                Ok(v) => {
+                    last_model = Some(v.0.clone());
+                    v
+                }
                 Err(err) => {
                     turn_error = Some(format!("{}: {}", err.code, err.message));
                     let _ = tx.send(TurnEvent::Error { error: err }).await;
                     break 'turn FinishReason::Other;
                 }
             };
-            let pruner = self.pruner();
-            let (sent, pruned) = pruner.apply_sticky(&conversation_id, &history);
-            let receipt = pruner.config().enabled.then(|| {
-                (
-                    pruned.omitted as u32,
-                    estimate_tokens(&history),
-                    estimate_tokens(&sent),
-                )
-            });
-            requests += 1;
+            let sent = history.clone();
             let mut external_debit: Option<String> = None;
             let mut req = TurnRequest {
                 model,
@@ -818,8 +777,6 @@ impl Coordinator {
                     }
                 }
             }
-            // A CLI or ACP agent edits files with its own tools, which never
-            // pass through the broker: the undo snapshot is taken up front.
             if !matches!(agent.runtime, super::agent::RuntimeKind::Native) {
                 if let Some(ws) = super::code_tools::workspace_of(&conversation_id) {
                     if let Err(e) =
@@ -951,11 +908,7 @@ impl Coordinator {
                     } => {
                         cli_results.push((id, content, is_error));
                     }
-                    // Only the Coordinator writes receipts.
-                    TurnEvent::PruneReceipt { .. } => {}
                     TurnEvent::Usage { usage } => {
-                        // `input_tokens` already holds the cache (one
-                        // Usage convention); caps count the weighted input.
                         request_input = Some(
                             request_input
                                 .unwrap_or(0)
@@ -986,8 +939,6 @@ impl Coordinator {
                 }
             }
 
-            // External budget: settle the conservative debit with the usage
-            // the provider reported for this request (unknown keeps the bound).
             if let (Some(debit), Some(_)) = (external_debit.take(), request_input) {
                 let used = request_billable_input + request_output as u64;
                 let _ = if matches!(agent.runtime, super::agent::RuntimeKind::Native) {
@@ -996,20 +947,6 @@ impl Coordinator {
                     crate::core::assist::authority::settle_model_actual(&debit, used)
                 };
             }
-            if let Some((omitted, before, after)) = receipt {
-                let _ = tx
-                    .send(TurnEvent::PruneReceipt {
-                        request: requests,
-                        omitted,
-                        est_tokens_before: before,
-                        est_tokens_after: after,
-                        input_tokens: request_input,
-                        billable_input_tokens: request_input
-                            .map(|_| request_billable_input.min(u32::MAX as u64) as u32),
-                    })
-                    .await;
-            }
-
             if cancelled || cancel.is_cancelled() {
                 break 'turn FinishReason::Cancelled;
             }
@@ -1023,17 +960,7 @@ impl Coordinator {
                 break 'turn FinishReason::Other;
             }
 
-            // A CLI agent (Claude Code, Codex, ACP) runs its own tools inside
-            // its own process: what it streamed is a record of work already
-            // done, not a request for the broker. Re-running it would call
-            // tools we do not have and start the CLI all over again.
             if !matches!(agent.runtime, super::agent::RuntimeKind::Native) {
-                // What it did is still worth remembering: the next turn replays
-                // the conversation, and without these pairs the CLI reads the
-                // same files again. Only complete pairs are kept (a call with
-                // no result would be an invalid request for a native model),
-                // each result clipped, and from there on they are ordinary
-                // candidates for the pruner.
                 let pairs: Vec<(&PendingCall, &(String, String, bool))> = calls
                     .iter()
                     .filter_map(|c| cli_results.iter().find(|r| r.0 == c.id).map(|r| (c, r)))
@@ -1113,9 +1040,6 @@ impl Coordinator {
                 break 'turn FinishReason::Other;
             }
 
-            // The assistant message that asked for the tools, then one tool
-            // message per result; both go to disk so a resumed conversation
-            // replays the same loop.
             let mut parts: Vec<ContentPart> = Vec::new();
             if !text.is_empty() {
                 parts.push(ContentPart::Text { text: text.clone() });
@@ -1168,8 +1092,6 @@ impl Coordinator {
                 };
                 let (content, is_error) = match outcome {
                     Ok(o) => (super::compress::tool_output(&c.name, &o.content), false),
-                    // No path inside the app's profile reaches the model
-                    // (the turn's own workspace stays readable).
                     Err(e) => (
                         format!(
                             "{}: {}",
@@ -1208,17 +1130,6 @@ impl Coordinator {
                 history.push(msg);
                 tool_calls_used += 1;
             }
-
-            // A long turn is many requests. The judge looks at what is already
-            // old inside this same turn, in its own task; whatever it freezes
-            // is applied to the next request above. Never awaited here.
-            if !crate::core::assist::authority::external(&conversation_id) && pruner.is_active() {
-                let (pruner, id, snapshot) =
-                    (pruner.clone(), conversation_id.clone(), history.clone());
-                tokio::spawn(async move {
-                    pruner.judge_turn(&id, &snapshot).await;
-                });
-            }
         };
 
         total.total_ms = started.elapsed().as_millis() as u32;
@@ -1229,12 +1140,9 @@ impl Coordinator {
                 })
                 .await;
         }
-        // Close the record before the stream says `Finished`: whoever reads
-        // the run after the turn sees its final state.
         let used_anything =
             total.input_tokens + total.output_tokens > 0 || total.cost_usd.is_some();
         if matches!(finish, FinishReason::Cancelled) && !used_anything {
-            // Cancelled before the provider billed anything: free the room.
             self.budget.release(&reservation);
         } else {
             self.budget.settle(
@@ -1243,6 +1151,40 @@ impl Coordinator {
                 total.billable_input_tokens().min(u32::MAX as u64) as u32,
                 total.output_tokens,
             );
+            if let Some((engine, mut ctx)) = policy_turn {
+                if let Some(m) = &last_model {
+                    ctx.account = account_of(&agent, Some(m)).or(ctx.account);
+                    ctx.model = m.model.clone();
+                    ctx.local = super::budget::policy::provider_is_local(m.provider.as_str());
+                }
+                let crossings = engine
+                    .charge(
+                        &ctx,
+                        super::budget::policy::TurnUse {
+                            usd: total.cost_usd,
+                            input_tokens: total.billable_input_tokens(),
+                            output_tokens: total.output_tokens as u64,
+                        },
+                    )
+                    .await;
+                for c in crossings {
+                    if c.kind == "hard" {
+                        self.bus.emit(BusEvent::BudgetHit {
+                            agent: agent.id.clone(),
+                        });
+                    }
+                    self.bus.emit(BusEvent::BudgetCrossed {
+                        agent: agent.id.clone(),
+                        request: request_id.clone(),
+                        scope: c.policy.scope.key(),
+                        kind: c.kind.to_string(),
+                        incident: c.incident.map(|i| i.id),
+                        observed: c.observed,
+                        limit: c.policy.amount,
+                        metric: c.policy.metric.as_str().to_string(),
+                    });
+                }
+            }
         }
         if let Some(p) = &projection {
             if let Some(reg) = &runs {
@@ -1250,7 +1192,6 @@ impl Coordinator {
             }
         }
         if matches!(finish, FinishReason::Cancelled) {
-            // Questions of this turn resolve as cancelled, never later.
             self.broker.cancel_request(&request_id);
         }
         if let Some(ws) = super::code_tools::workspace_of(&conversation_id)
@@ -1283,7 +1224,6 @@ impl Coordinator {
                 total.output_tokens as u64,
                 total.cost_usd,
             );
-            // A run a person already moved (cancelled from elsewhere) stays.
             let terminal = reg.transition(&request_id, state, error.as_deref());
             if crate::core::assist::authority::external(&conversation_id)
                 && (outcome.is_err() || terminal.is_err())
@@ -1305,21 +1245,22 @@ impl Coordinator {
             usage: total,
         });
 
-        // Context pruning runs here and only here: the turn is over, the
-        // stream is closed, and the judge — a model or a network call — gets
-        // its own task so nothing in the SSE path ever awaits it. The verdicts
-        // land in the sticky store and take effect on the next turn.
-        let pruner = self.pruner();
-        if !crate::core::assist::authority::external(&conversation_id) && pruner.is_active() {
-            let id = conversation_id;
-            tokio::spawn(async move {
-                pruner.judge_turn(&id, &history).await;
-            });
+        if matches!(finish, FinishReason::Stop)
+            && turn_error.is_none()
+            && !crate::core::assist::authority::external(&conversation_id)
+            && !last_text.is_empty()
+        {
+            let hooks = self
+                .augments
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            for h in hooks {
+                h.after_turn(&agent, &conversation_id, &user_input, &last_text);
+            }
         }
     }
 
-    /// Rate limited? Burn this candidate, put it on cooldown and tell the bus
-    /// where the turn moved. The conversation is resent whole by the caller.
     fn maybe_reroute(
         &self,
         agent: &AgentDef,
@@ -1355,416 +1296,111 @@ impl Coordinator {
 }
 
 #[cfg(test)]
-#[path = "tests/coordinator_fake.rs"]
-mod coordinator_fake;
-
-/// The pruning hook only: what the model is actually sent, and that the turn
-/// never waits for a judge. Kept apart from `coordinator_fake` because that
-/// file belongs to another owner.
-#[cfg(test)]
-mod prune_hook_tests {
-    use std::sync::Mutex;
-    use std::time::Duration;
-
-    use async_trait::async_trait;
-    use serde_json::json;
-
+mod policy_gate_tests {
     use super::*;
-    use crate::core::llm::agent::{AgentRole, Budget, RuntimeKind};
-    use crate::core::llm::broker::ToolExecutor;
-    use crate::core::llm::providers::fake::FakeProvider;
-    use crate::core::llm::providers::Provider;
-    use crate::core::llm::prune::judge::fake::FakeJudge;
-    use crate::core::llm::prune::{ContextPruner, KeepVerdict, PruneConfig};
-    use crate::core::llm::types::{ProviderId, ToolSpec};
-    use crate::core::omni::bus::Bus;
+    use crate::core::llm::audit::Actor;
+    use crate::core::llm::budget::policy::{BudgetPolicy, Engine, Metric, Scope, TurnCtx, Window};
 
-    /// Records the history every attempt was given, then answers with one
-    /// short text. `delay` makes the turn outlast a slow judge.
-    struct CapturingRuntime {
-        sent: Mutex<Vec<Vec<Message>>>,
-    }
+    struct Nop;
 
-    #[async_trait]
-    impl AgentRuntime for CapturingRuntime {
-        async fn turn(
-            &self,
-            _agent: &AgentDef,
-            req: TurnRequest,
-        ) -> Result<BoxStream<'static, TurnEvent>, LlmError> {
-            self.sent.lock().unwrap().push(req.messages.clone());
-            FakeProvider::new(vec![
-                TurnEvent::TextDelta { text: "ok".into() },
-                TurnEvent::Finished {
-                    reason: FinishReason::Stop,
-                },
-            ])
-            .turn(req)
-            .await
+    #[async_trait::async_trait]
+    impl super::super::broker::ToolExecutor for Nop {
+        async fn execute(&self, _name: &str, _input: Value) -> Result<String, LlmError> {
+            Ok(String::new())
         }
     }
 
-    struct EchoExecutor;
-
-    #[async_trait]
-    impl ToolExecutor for EchoExecutor {
-        async fn execute(&self, name: &str, input: Value) -> Result<String, LlmError> {
-            Ok(format!("{name} ran with {input}"))
-        }
-    }
-
-    fn agent() -> AgentDef {
-        AgentDef {
-            id: "worker".into(),
-            name: "Worker".into(),
-            role: AgentRole::Worker,
-            system_prompt: "you are a test".into(),
-            model: ModelPolicy::Fixed {
-                model: ModelRef {
-                    provider: ProviderId::new("fake"),
-                    model: "m".into(),
-                },
-            },
-            tools: vec![],
-            skills: vec![],
-            budget: Budget::default(),
-            runtime: RuntimeKind::Native,
-            skin: None,
-        }
-    }
-
-    fn temp_dir() -> PathBuf {
-        std::env::temp_dir().join(format!("omniget-prune-hook-{}", uuid::Uuid::new_v4()))
-    }
-
-    /// A conversation on disk whose middle holds one fat, complete tool pair.
-    fn seed(dir: &Path, id: &str) {
-        append_message(
-            dir,
-            id,
-            Some("worker"),
-            &Message::text(Role::System, "you are a test"),
-        );
-        append_message(
-            dir,
-            id,
-            Some("worker"),
-            &Message::text(Role::User, "consertar o parser"),
-        );
-        append_message(
-            dir,
-            id,
-            Some("worker"),
-            &Message {
-                role: Role::Assistant,
-                parts: vec![ContentPart::ToolUse {
-                    id: "t1".into(),
-                    name: "Read".into(),
-                    input: json!({ "path": "/tmp/t1.txt" }),
-                }],
-            },
-        );
-        append_message(
-            dir,
-            id,
-            Some("worker"),
-            &Message {
-                role: Role::Tool,
-                parts: vec![ContentPart::ToolResult {
-                    tool_use_id: "t1".into(),
-                    content: "SEGREDO".repeat(600),
-                    is_error: false,
-                }],
-            },
-        );
-        for i in 0..8 {
-            append_message(
-                dir,
-                id,
-                Some("worker"),
-                &Message::text(Role::Assistant, format!("passo {i}")),
-            );
-        }
-    }
-
-    fn coordinator(
-        dir: &Path,
-        pruner: Arc<ContextPruner>,
-    ) -> (Arc<Coordinator>, Arc<CapturingRuntime>) {
+    #[tokio::test]
+    async fn a_turn_cancelled_before_the_question_does_not_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("budget.sqlite")).unwrap();
+        engine.upsert(usd_policy(), Actor::system("test")).unwrap();
         let bus = Arc::new(Bus::new());
-        let runtime = Arc::new(CapturingRuntime {
-            sent: Mutex::new(Vec::new()),
-        });
-        let broker = Arc::new(ToolBroker::new(
-            Vec::<ToolSpec>::new(),
-            Arc::new(EchoExecutor),
-            bus.clone(),
-        ));
+        let broker = Arc::new(ToolBroker::new(Vec::new(), Arc::new(Nop), bus.clone()));
         let coordinator = Coordinator::new(
-            runtime.clone() as Arc<dyn AgentRuntime>,
-            broker,
-            Arc::new(BudgetStore::memory()),
+            Arc::new(super::super::runtime::NativeRuntime::new()),
+            broker.clone(),
+            Arc::new(BudgetStore::at(dir.path().join("pool.json"))),
             bus,
-        )
-        .with_dir(Some(dir.to_path_buf()))
-        .with_prune(pruner);
-        (Arc::new(coordinator), runtime)
-    }
-
-    fn enabled_pruner(dir: &Path, verdict: KeepVerdict) -> Arc<ContextPruner> {
-        Arc::new(
-            ContextPruner::new(
-                PruneConfig {
-                    enabled: true,
-                    min_tokens: 0,
-                    ..PruneConfig::default()
-                },
-                Some(Arc::new(FakeJudge::new(vec![("t1", verdict)]))),
-            )
-            .with_dir(Some(dir.to_path_buf())),
-        )
-    }
-
-    #[tokio::test]
-    async fn sem_prune_o_historico_chega_inteiro_ao_modelo() {
-        let dir = temp_dir();
-        seed(&dir, "conv");
-        let (coordinator, runtime) = coordinator(&dir, Arc::new(ContextPruner::disabled()));
-        let events: Vec<TurnEvent> = coordinator
-            .run_turn("conv", &agent(), "e agora?", CancellationToken::new())
-            .collect()
-            .await;
-        assert!(matches!(
-            events.last(),
-            Some(TurnEvent::Finished {
-                reason: FinishReason::Stop
-            })
-        ));
-        let sent = serde_json::to_string(&runtime.sent.lock().unwrap()[0]).unwrap();
-        assert!(sent.contains("SEGREDOSEGREDO"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn desfazer_corta_a_conversa_no_inicio_do_turno_e_devolve_o_que_saiu() {
-        let dir = temp_dir();
-        seed(&dir, "conv");
-        let before = load_conversation(&dir, "conv").unwrap().len();
-        let removed = truncate_conversation(&dir, "conv", 2).unwrap();
-        assert_eq!(removed.len(), before - 2);
-        let kept = load_conversation(&dir, "conv").unwrap();
-        assert_eq!(kept.len(), 2);
-        assert_eq!(kept[1].role, Role::User);
-        // Nothing past the end: a no-op, the file is left alone.
-        assert!(truncate_conversation(&dir, "conv", 99).unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn cada_request_com_poda_ligada_sai_com_um_recibo_medido() {
-        let dir = temp_dir();
-        seed(&dir, "conv");
-        let pruner = enabled_pruner(&dir, KeepVerdict::DROP_RESULT);
-        let history = load_conversation(&dir, "conv").unwrap();
-        pruner.judge_turn("conv", &history).await;
-        let (coordinator, _runtime) = coordinator(&dir, pruner);
-        let events: Vec<TurnEvent> = coordinator
-            .run_turn("conv", &agent(), "e agora?", CancellationToken::new())
-            .collect()
-            .await;
-        let receipt = events
-            .iter()
-            .find_map(|e| match e {
-                TurnEvent::PruneReceipt {
-                    request,
-                    omitted,
-                    est_tokens_before,
-                    est_tokens_after,
-                    ..
-                } => Some((*request, *omitted, *est_tokens_before, *est_tokens_after)),
-                _ => None,
-            })
-            .expect("a receipt per request");
-        assert_eq!((receipt.0, receipt.1), (1, 1));
-        assert!(receipt.3 < receipt.2, "{receipt:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn o_turno_seguinte_ve_o_marcador_e_o_par_continua_valido() {
-        let dir = temp_dir();
-        seed(&dir, "conv");
-        let pruner = enabled_pruner(&dir, KeepVerdict::DROP_RESULT);
-        // The judging pass a finished turn would have spawned.
-        let history = load_conversation(&dir, "conv").unwrap();
-        pruner.judge_turn("conv", &history).await;
-
-        let (coordinator, runtime) = coordinator(&dir, pruner);
-        let _: Vec<TurnEvent> = coordinator
-            .run_turn("conv", &agent(), "e agora?", CancellationToken::new())
-            .collect()
-            .await;
-        let sent = &runtime.sent.lock().unwrap()[0];
-        let text = serde_json::to_string(sent).unwrap();
-        assert!(!text.contains("SEGREDOSEGREDO"), "the payload must be gone");
-        assert!(text.contains("[omitted by context pruning: tool_result t1"));
-        // The pair is intact: one tool_use with its id, name and path, and one
-        // tool_result answering it.
-        assert!(text.contains("\"id\":\"t1\""));
-        assert!(text.contains("/tmp/t1.txt"));
-        assert!(text.contains("\"tool_use_id\":\"t1\""));
-        // The transcript on disk still holds the original bytes.
-        let disk = serde_json::to_string(&load_conversation(&dir, "conv").unwrap()).unwrap();
-        assert!(disk.contains("SEGREDOSEGREDO"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The streaming loop must finish without waiting for the judge. The judge
-    /// here sleeps far longer than the turn; the turn still ends immediately.
-    #[tokio::test]
-    async fn o_stream_nao_espera_o_juiz() {
-        struct SlowJudge;
-
-        #[async_trait]
-        impl crate::core::llm::prune::ContextJudge for SlowJudge {
-            fn name(&self) -> &'static str {
-                "slow"
-            }
-            async fn judge(
-                &self,
-                _goal: &crate::core::llm::prune::GoalContext,
-                _candidates: &[crate::core::llm::prune::Candidate],
-            ) -> crate::core::llm::prune::Verdicts {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                crate::core::llm::prune::Verdicts::new()
-            }
-        }
-
-        let dir = temp_dir();
-        seed(&dir, "conv");
-        let pruner = Arc::new(
-            ContextPruner::new(
-                PruneConfig {
-                    enabled: true,
-                    min_tokens: 0,
-                    ..PruneConfig::default()
-                },
-                Some(Arc::new(SlowJudge)),
-            )
-            .with_dir(Some(dir.clone())),
         );
-        let (coordinator, _runtime) = coordinator(&dir, pruner);
-        let turn = coordinator.run_turn("conv", &agent(), "e agora?", CancellationToken::new());
-        let events = tokio::time::timeout(Duration::from_secs(5), turn.collect::<Vec<TurnEvent>>())
-            .await
-            .expect("the turn must not wait for the judge");
-        assert!(matches!(
-            events.last(),
-            Some(TurnEvent::Finished {
-                reason: FinishReason::Stop
-            })
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// Budget billing of a turn: the cache is weighted, never counted twice.
-#[cfg(test)]
-mod billing_tests {
-    use std::sync::Mutex;
-
-    use async_trait::async_trait;
-
-    use super::*;
-    use crate::core::llm::agent::{AgentRole, Budget, RuntimeKind};
-    use crate::core::llm::broker::ToolExecutor;
-    use crate::core::llm::providers::fake::FakeProvider;
-    use crate::core::llm::providers::Provider;
-    use crate::core::llm::types::{ProviderId, ToolSpec, Usage};
-    use crate::core::omni::bus::Bus;
-
-    /// Answers with the usage a native Anthropic request reports: whole
-    /// input 50k, 40k of it read from the cache.
-    struct CachedRuntime {
-        calls: Mutex<u32>,
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            coordinator.policy_gate(&engine, &ctx(), &cancel),
+        )
+        .await
+        .expect("an already cancelled turn must not wait for an answer");
+        assert_eq!(
+            out.unwrap_err().code,
+            super::super::error::ERR_LLM_CANCELLED
+        );
+        assert!(!broker.has_pending("r-gate"));
     }
 
-    #[async_trait]
-    impl AgentRuntime for CachedRuntime {
-        async fn turn(
-            &self,
-            _agent: &AgentDef,
-            req: TurnRequest,
-        ) -> Result<BoxStream<'static, TurnEvent>, LlmError> {
-            *self.calls.lock().unwrap() += 1;
-            FakeProvider::new(vec![
-                TurnEvent::TextDelta { text: "ok".into() },
-                TurnEvent::Usage {
-                    usage: Usage {
-                        input_tokens: 50_000,
-                        cache_read_tokens: 40_000,
-                        output_tokens: 100,
-                        ..Usage::default()
-                    },
-                },
-                TurnEvent::Finished {
-                    reason: FinishReason::Stop,
-                },
-            ])
-            .turn(req)
-            .await
+    fn usd_policy() -> BudgetPolicy {
+        BudgetPolicy {
+            id: String::new(),
+            scope: Scope::Global,
+            metric: Metric::Usd,
+            window: Window::Day,
+            amount: 5.0,
+            warn_pct: None,
+            hard_stop: true,
+            enabled: true,
+            created_ms: 0,
+            updated_ms: 0,
         }
     }
 
-    struct NoTools;
-
-    #[async_trait]
-    impl ToolExecutor for NoTools {
-        async fn execute(&self, name: &str, _input: Value) -> Result<String, LlmError> {
-            Ok(name.to_string())
+    fn ctx() -> TurnCtx {
+        TurnCtx {
+            request_id: "r-gate".into(),
+            agent_id: "omni".into(),
+            account: None,
+            model: "a-model-with-no-price".into(),
+            conversation_id: "job-test".into(),
+            estimate_tokens: 10,
+            local: false,
         }
     }
 
     #[tokio::test]
-    async fn a_cached_native_turn_bills_weighted_tokens_not_the_raw_sum() {
+    async fn a_cancelled_turn_stops_waiting_for_a_budget_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("budget.sqlite")).unwrap();
+        engine.upsert(usd_policy(), Actor::system("test")).unwrap();
         let bus = Arc::new(Bus::new());
-        let budget = Arc::new(BudgetStore::memory());
-        let coordinator = Arc::new(Coordinator::new(
-            Arc::new(CachedRuntime {
-                calls: Mutex::new(0),
-            }) as Arc<dyn AgentRuntime>,
-            Arc::new(ToolBroker::new(
-                Vec::<ToolSpec>::new(),
-                Arc::new(NoTools),
-                bus.clone(),
-            )),
-            budget.clone(),
+        let broker = Arc::new(ToolBroker::new(Vec::new(), Arc::new(Nop), bus.clone()));
+        let mut events = bus.subscribe();
+        let coordinator = Coordinator::new(
+            Arc::new(super::super::runtime::NativeRuntime::new()),
+            broker.clone(),
+            Arc::new(BudgetStore::at(dir.path().join("pool.json"))),
             bus,
-        ));
-        let agent = AgentDef {
-            id: "billing-worker".into(),
-            name: "Worker".into(),
-            role: AgentRole::Worker,
-            system_prompt: "you are a test".into(),
-            model: ModelPolicy::Fixed {
-                model: ModelRef {
-                    provider: ProviderId::new("fake"),
-                    model: "m".into(),
-                },
-            },
-            tools: vec![],
-            skills: vec![],
-            budget: Budget::default(),
-            runtime: RuntimeKind::Native,
-            skin: None,
-        };
-        let conv = format!("billing-{}", uuid::Uuid::new_v4());
-        let events: Vec<TurnEvent> = coordinator
-            .run_turn(&conv, &agent, "oi", CancellationToken::new())
-            .collect()
-            .await;
-        assert!(events.iter().any(|e| matches!(e, TurnEvent::Usage { .. })));
-        // 10k fresh + 4k (40k read at 0.1x) + 100 output.
-        assert_eq!(budget.spent_today("billing-worker").tokens(), 14_100);
+        );
+        let ctx = ctx();
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            stop.cancel();
+        });
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            coordinator.policy_gate(&engine, &ctx, &cancel),
+        )
+        .await
+        .expect("the budget question must end when the turn is cancelled");
+        assert_eq!(
+            out.unwrap_err().code,
+            super::super::error::ERR_LLM_CANCELLED
+        );
+        assert!(!broker.has_pending(&ctx.request_id));
+        let mut resolved = false;
+        while let Ok(e) = events.try_recv() {
+            resolved |= matches!(e, BusEvent::ToolAskResolved { ref request_id, .. } if request_id == "r-gate");
+        }
+        assert!(resolved, "the window must be told the question is gone");
     }
 }

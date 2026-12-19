@@ -33,7 +33,7 @@
         {/if}
       </div>
       <button class="focus-btn" type="button" onclick={focusThisWnd}>
-        Focar este split
+        Focus this split
       </button>
     </div>
   {:else}

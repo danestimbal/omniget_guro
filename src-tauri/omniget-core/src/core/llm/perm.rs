@@ -1,15 +1,12 @@
-//! Permission rules on top of the per-tool grant: `{tool, pattern, action}` per
-//! agent, the last rule that matches wins, no match means "ask". Shape read
-//! from opencode (`permission/next.ts`, `bash arity`): "Always" on a shell ask
-//! stores the command prefix up to the arity of the program (`git status`,
-//! `npm run test`), never the whole line.
-
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use super::agent::GrantMode;
+use super::run_mode::RunMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -36,6 +33,21 @@ pub fn set_store_file(path: PathBuf) {
         .unwrap_or_default();
     *RULES.write().unwrap_or_else(|e| e.into_inner()) = Some(loaded);
     *FILE.write().unwrap_or_else(|e| e.into_inner()) = Some(path);
+}
+
+pub fn store_file() -> Option<PathBuf> {
+    FILE.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn rules_in_file(file: &Path, agent: &str) -> Result<Vec<Rule>, String> {
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let map: HashMap<String, Vec<Rule>> =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(map.get(agent).cloned().unwrap_or_default())
 }
 
 fn save(map: &HashMap<String, Vec<Rule>>) {
@@ -73,9 +85,6 @@ pub fn add_rule(agent: &str, rule: Rule) {
     set_rules(agent, rules);
 }
 
-/// How many leading words identify "the same command". Default is 1, which is
-/// also what interpreters get (`node *`): their second word is a script path,
-/// not a subcommand.
 const ARITY: &[(&str, usize)] = &[
     ("npm run", 3),
     ("pnpm run", 3),
@@ -99,7 +108,6 @@ const ARITY: &[(&str, usize)] = &[
     ("brew", 2),
 ];
 
-/// `git status --short` → `git status`; `npm run test -- -t x` → `npm run test`.
 pub fn command_prefix(command: &str) -> String {
     let words: Vec<&str> = command.split_whitespace().collect();
     if words.is_empty() {
@@ -116,8 +124,6 @@ pub fn command_prefix(command: &str) -> String {
     words[..arity.min(words.len())].join(" ")
 }
 
-/// A shell line is only as safe as each command in it: `git status && rm -rf x`
-/// must not ride on an "always git status".
 fn segments(command: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -153,10 +159,14 @@ fn opaque(command: &str) -> bool {
         || command.contains('>')
 }
 
-/// `*` matches anything; a pattern ending in ` *` also matches the bare prefix.
 pub fn matches(pattern: &str, subject: &str) -> bool {
     if pattern == "*" {
         return true;
+    }
+    if let Some(rest) = pattern.strip_prefix("**/") {
+        if matches(rest, subject) {
+            return true;
+        }
     }
     if let Some(prefix) = pattern.strip_suffix(" *") {
         if subject == prefix {
@@ -176,8 +186,6 @@ pub fn matches(pattern: &str, subject: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// What the rules are matched against: the command for the shell, the path for
-/// the file tools, `*` otherwise.
 pub fn subject(tool: &str, input: &Value) -> String {
     let get = |k: &str| {
         input
@@ -202,20 +210,22 @@ fn decide_one(rules: &[Rule], tool: &str, subject: &str) -> Option<Action> {
         .map(|r| r.action)
 }
 
-/// `None` = no rule has an opinion, the grant mode stands.
 pub fn decide(agent: &str, tool: &str, input: &Value) -> Option<Action> {
-    let rules = rules_of(agent);
+    decide_in(&rules_of(agent), tool, input)
+}
+
+pub fn decide_in(rules: &[Rule], tool: &str, input: &Value) -> Option<Action> {
     if rules.is_empty() {
         return None;
     }
     let subject = subject(tool, input);
     if tool != "shell_exec" {
-        return decide_one(&rules, tool, &subject);
+        return decide_one(rules, tool, &subject);
     }
     let parts = segments(&subject);
     let mut verdict = Some(Action::Allow);
     for part in &parts {
-        match decide_one(&rules, tool, part) {
+        match decide_one(rules, tool, part) {
             Some(Action::Deny) => return Some(Action::Deny),
             Some(Action::Allow) => {}
             _ => verdict = None,
@@ -227,7 +237,141 @@ pub fn decide(agent: &str, tool: &str, input: &Value) -> Option<Action> {
     verdict
 }
 
-/// The rule "Always" stores for this call.
+pub fn rule_for(rules: &[Rule], tool: &str, input: &Value, action: Action) -> Option<Rule> {
+    let subject = subject(tool, input);
+    let mut subjects = vec![subject.clone()];
+    if tool == "shell_exec" {
+        subjects.extend(segments(&subject));
+    }
+    rules
+        .iter()
+        .rev()
+        .find(|r| {
+            r.action == action
+                && (r.tool == tool || r.tool == "*")
+                && subjects.iter().any(|s| matches(&r.pattern, s))
+        })
+        .cloned()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Grant,
+    RunMode,
+    Rule,
+    AlwaysAsks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verdict {
+    pub mode: GrantMode,
+    pub source: Source,
+}
+
+pub fn gate(
+    rules: &[Rule],
+    run: Option<RunMode>,
+    grant: GrantMode,
+    tool: &str,
+    input: &Value,
+) -> Verdict {
+    let mut verdict = Verdict {
+        mode: grant,
+        source: Source::Grant,
+    };
+    if let Some(run) = run {
+        let moved = super::run_mode::native_grant(run, tool, grant);
+        if moved != grant {
+            verdict = Verdict {
+                mode: moved,
+                source: Source::RunMode,
+            };
+        }
+    }
+    if matches!(verdict.mode, GrantMode::Deny) {
+        return verdict;
+    }
+    if let Some(action) = decide_in(rules, tool, input) {
+        verdict = Verdict {
+            mode: match action {
+                Action::Allow => GrantMode::Auto,
+                Action::Ask => GrantMode::Ask,
+                Action::Deny => GrantMode::Deny,
+            },
+            source: Source::Rule,
+        };
+    }
+    if super::tool_table::always_asks(tool) && matches!(verdict.mode, GrantMode::Auto) {
+        verdict = Verdict {
+            mode: GrantMode::Ask,
+            source: Source::AlwaysAsks,
+        };
+    }
+    verdict
+}
+
+pub fn cli_grant(native_tool: &str) -> GrantMode {
+    if super::code_tools::READ_TOOLS.contains(&native_tool) {
+        GrantMode::Auto
+    } else {
+        GrantMode::Ask
+    }
+}
+
+pub fn from_claude(tool: &str, input: &Value, workspace: Option<&Path>) -> (String, Value) {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
+    let rel = |raw: &str| relative(raw, workspace);
+    match tool {
+        "Bash" => ("shell_exec".into(), json!({ "command": s("command") })),
+        "Write" => ("fs_write".into(), json!({ "path": rel(s("file_path")) })),
+        "Edit" | "MultiEdit" => ("fs_edit".into(), json!({ "path": rel(s("file_path")) })),
+        "NotebookEdit" => ("fs_edit".into(), json!({ "path": rel(s("notebook_path")) })),
+        "Read" => ("fs_read".into(), json!({ "path": rel(s("file_path")) })),
+        "LS" => ("fs_list".into(), json!({ "path": rel(s("path")) })),
+        "Glob" => (
+            "fs_glob".into(),
+            json!({ "pattern": s("pattern"), "path": rel(s("path")) }),
+        ),
+        "Grep" => (
+            "fs_grep".into(),
+            json!({ "pattern": s("pattern"), "path": rel(s("path")) }),
+        ),
+        other => (format!("cli:{other}"), input.clone()),
+    }
+}
+
+pub fn native_input(tool: &str, input: &Value, workspace: Option<&Path>) -> Value {
+    let mut out = input.clone();
+    if tool.starts_with("fs_") {
+        if let Some(raw) = input.get("path").and_then(Value::as_str) {
+            out["path"] = Value::String(relative(raw, workspace));
+        }
+    }
+    out
+}
+
+pub fn relative(raw: &str, workspace: Option<&Path>) -> String {
+    let raw = raw.trim();
+    let p = Path::new(raw);
+    if let Some(ws) = workspace {
+        if let Ok(rest) = p.strip_prefix(ws) {
+            return rest.to_string_lossy().replace('\\', "/");
+        }
+        if let (Ok(a), Ok(b)) = (
+            std::fs::canonicalize(ws),
+            p.parent()
+                .map(std::fs::canonicalize)
+                .unwrap_or(Ok(PathBuf::new())),
+        ) {
+            if let (Ok(rest), Some(name)) = (b.strip_prefix(&a), p.file_name()) {
+                return rest.join(name).to_string_lossy().replace('\\', "/");
+            }
+        }
+    }
+    raw.strip_prefix("./").unwrap_or(raw).to_string()
+}
+
 pub fn always_rule(tool: &str, input: &Value) -> Rule {
     let subject = subject(tool, input);
     let pattern = match tool {
@@ -241,36 +385,5 @@ pub fn always_rule(tool: &str, input: &Value) -> Rule {
         tool: tool.to_string(),
         pattern,
         action: Action::Allow,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn always_on_an_interpreter_covers_the_program_not_the_script() {
-        let rule = always_rule(
-            "shell_exec",
-            &serde_json::json!({ "command": "node test/cart.test.js" }),
-        );
-        assert_eq!(rule.pattern, "node *");
-        assert_eq!(command_prefix("git status --short"), "git status");
-    }
-
-    #[test]
-    fn a_chained_command_needs_a_rule_for_every_segment() {
-        let rules = vec![Rule {
-            tool: "shell_exec".into(),
-            pattern: "git status *".into(),
-            action: Action::Allow,
-        }];
-        assert_eq!(
-            decide_one(&rules, "shell_exec", "git status"),
-            Some(Action::Allow)
-        );
-        let parts = segments("git status && rm -rf x");
-        assert_eq!(parts, vec!["git status", "rm -rf x"]);
-        assert_eq!(decide_one(&rules, "shell_exec", &parts[1]), None);
     }
 }

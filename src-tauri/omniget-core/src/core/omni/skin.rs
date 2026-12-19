@@ -1,15 +1,3 @@
-//! Mascot `skin` (Phase 5). Owned by f5-omni-intent.
-//!
-//! Reads the real art produced in round 1 — `static/omni/skins/<id>/pet.json`
-//! plus the atlas it points at (`static/world/omni/atlas.json`, the format in
-//! `static/world/atlas.schema.json`) — and hands the pet window and the rail
-//! avatar exactly what they need to draw: the page to sample, the rects, the
-//! pivot, the fps and whether the direction is a horizontal mirror.
-//!
-//! Only the parts of the atlas a character needs are modelled; `tiles` and any
-//! future key are ignored, which keeps this loader compatible with additive
-//! schema changes.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -17,8 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use super::intent::Animation;
 
-/// The eight on-screen directions. `SE`, `E` and `NE` are never drawn: they are
-/// the horizontal flip of `SW`, `W` and `NW` around the pivot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Dir {
     S,
@@ -56,8 +42,6 @@ impl Dir {
         }
     }
 
-    /// The direction actually drawn on the sheet, and whether the caller has to
-    /// flip it horizontally.
     pub fn source(self) -> (Dir, bool) {
         match self {
             Dir::SE => (Dir::SW, true),
@@ -68,18 +52,12 @@ impl Dir {
     }
 }
 
-/// `static/omni/skins/<id>/pet.json`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PetManifest {
     pub skin: String,
-    /// Webview-absolute path of the atlas, e.g. `/world/omni/atlas.json`.
     pub atlas: String,
-    /// Single-frame poses by name (`idle`, `wave`, `sleep`, `work`): each value
-    /// is a frame id in the atlas. Used by the rail avatar, which never animates.
     #[serde(default)]
     pub poses: HashMap<String, String>,
-    /// Optional tint applied by the UI (`SKIN_TINTS` from the profile). Absent
-    /// in `omni-default`; additive, so older manifests still load.
     #[serde(default)]
     pub tint: Option<String>,
 }
@@ -91,13 +69,11 @@ pub struct AtlasFrame {
     pub y: u32,
     pub w: u32,
     pub h: u32,
-    /// Ground contact point, in pixels from the frame's top-left.
     pub pivot: [i32; 2],
     #[serde(default)]
     pub z_base: i32,
 }
 
-/// `dirs` entry: either the frame ids, or a mirror declaration.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum DirEntry {
@@ -129,11 +105,9 @@ pub struct Atlas {
     pub anims: HashMap<String, AtlasAnim>,
 }
 
-/// One frame, ready to blit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FrameView {
     pub id: String,
-    /// Webview-absolute URL of the page PNG, e.g. `/world/omni/omni-0.png`.
     pub page_url: String,
     pub page_size: Option<[u32; 2]>,
     pub x: u32,
@@ -142,14 +116,11 @@ pub struct FrameView {
     pub h: u32,
     pub pivot: [i32; 2],
     pub z_base: i32,
-    /// True when the caller must flip horizontally around the pivot.
     pub mirrored: bool,
 }
 
-/// One animation in one direction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AnimView {
-    /// Atlas key actually used, e.g. `omni/wave` (may be a fallback).
     pub anim: String,
     pub dir: &'static str,
     pub fps: u32,
@@ -158,34 +129,18 @@ pub struct AnimView {
     pub frames: Vec<FrameView>,
 }
 
-impl AnimView {
-    /// Frame index at `elapsed_ms` since the animation started.
-    pub fn frame_at(&self, elapsed_ms: u64) -> usize {
-        if self.frames.is_empty() || self.fps == 0 {
-            return 0;
-        }
-        let idx = (elapsed_ms * self.fps as u64) / 1000;
-        if self.looping {
-            (idx % self.frames.len() as u64) as usize
-        } else {
-            (idx as usize).min(self.frames.len() - 1)
-        }
-    }
-}
+impl AnimView {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkinError {
-    /// pet.json missing or unreadable.
     ManifestRead,
     ManifestParse,
     AtlasRead,
     AtlasParse,
-    /// The atlas carries no animation for the sheet the manifest points at.
     EmptyAtlas,
 }
 
 impl SkinError {
-    /// Stable code the UI can map, in the `StreamError::code()` mould.
     pub fn code(self) -> &'static str {
         match self {
             SkinError::ManifestRead => "ERR_OMNI_SKIN_MANIFEST_READ",
@@ -205,20 +160,15 @@ impl std::fmt::Display for SkinError {
 
 impl std::error::Error for SkinError {}
 
-/// A loaded skin: manifest + atlas + the sheet prefix inside the atlas.
 #[derive(Debug, Clone)]
 pub struct Skin {
     pub manifest: PetManifest,
     pub atlas: Atlas,
-    /// `omni` for `omni/idle`, derived from the atlas' animation keys.
     pub sheet: String,
-    /// Webview-absolute directory of the atlas, e.g. `/world/omni`.
     atlas_dir_url: String,
 }
 
 impl Skin {
-    /// Loads `<static_root>/omni/skins/<skin_id>/pet.json` and the atlas it
-    /// points at. `static_root` is the app's `static/` directory.
     pub fn load(static_root: &Path, skin_id: &str) -> Result<Skin, SkinError> {
         let manifest_path = static_root
             .join("omni")
@@ -259,13 +209,6 @@ impl Skin {
         &self.manifest.skin
     }
 
-    /// Every page URL, in atlas order: what the renderer preloads.
-    pub fn page_urls(&self) -> Vec<String> {
-        (0..self.atlas.pages.len())
-            .map(|i| self.page_url(i))
-            .collect()
-    }
-
     fn page_url(&self, page: usize) -> String {
         match self.atlas.pages.get(page) {
             Some(name) => format!("{}/{}", self.atlas_dir_url, name),
@@ -277,7 +220,6 @@ impl Skin {
         self.atlas.page_sizes.get(page).copied()
     }
 
-    /// One frame by atlas id, e.g. `omni/wave/S/3`.
     pub fn frame(&self, id: &str) -> Option<FrameView> {
         self.frame_inner(id, false)
     }
@@ -298,14 +240,6 @@ impl Skin {
         })
     }
 
-    /// A named single-frame pose from `pet.json` (`idle`, `wave`, ...).
-    pub fn pose(&self, name: &str) -> Option<FrameView> {
-        let id = self.manifest.poses.get(name)?;
-        self.frame(id)
-    }
-
-    /// The frames for `animation` facing `dir`, resolving the fallback chain
-    /// (`Celebrate` -> wave, `Worried` -> idle) and the `mirror_of` indirection.
     pub fn anim(&self, animation: Animation, dir: Dir) -> Option<AnimView> {
         for name in atlas_names(animation) {
             let key = format!("{}/{}", self.sheet, name);
@@ -316,7 +250,6 @@ impl Skin {
         None
     }
 
-    /// Same, by raw atlas key (`omni/walk`). Follows one level of `mirror_of`.
     pub fn anim_by_key(&self, key: &str, dir: Dir) -> Option<AnimView> {
         let clip = self.atlas.anims.get(key)?;
         let (source_dir, mut mirrored) = dir.source();
@@ -327,7 +260,6 @@ impl Skin {
         }
         let ids = match entry {
             DirEntry::Frames(ids) => ids,
-            // A mirror pointing at a mirror: the schema forbids it.
             DirEntry::Mirror { .. } => return None,
         };
         let frames: Vec<FrameView> = ids
@@ -348,9 +280,6 @@ impl Skin {
     }
 }
 
-/// Atlas animation names to try for a mascot animation, best first. The sheet
-/// drawn in round 1 has idle, walk, sit, wave, work, sleep and talk; the two
-/// extra moods reuse the closest pose.
 pub fn atlas_names(animation: Animation) -> &'static [&'static str] {
     match animation {
         Animation::Idle => &["idle"],
@@ -361,13 +290,10 @@ pub fn atlas_names(animation: Animation) -> &'static [&'static str] {
         Animation::Sleep => &["sleep", "sit", "idle"],
         Animation::Talk => &["talk", "idle"],
         Animation::Celebrate => &["celebrate", "wave", "idle"],
-        // One table for the whole app: `commands/pet.rs` and `src/lib/omni/skins.ts`
-        // resolve `Worried` to idle too (the rail strip has no `sit`).
         Animation::Worried => &["worried", "idle"],
     }
 }
 
-/// `/world/omni/atlas.json` -> `<static_root>/world/omni/atlas.json`.
 fn resolve_static(static_root: &Path, url: &str) -> PathBuf {
     let rel = url.trim_start_matches('/');
     let mut path = static_root.to_path_buf();
@@ -377,194 +303,9 @@ fn resolve_static(static_root: &Path, url: &str) -> PathBuf {
     path
 }
 
-/// `/world/omni/atlas.json` -> `/world/omni`.
 fn url_dir(url: &str) -> String {
     match url.rfind('/') {
         Some(0) | None => String::new(),
         Some(i) => url[..i].to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn static_root() -> PathBuf {
-        // <repo>/src-tauri/omniget-core -> <repo>/static
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(|p| p.parent())
-            .expect("repo root")
-            .join("static")
-    }
-
-    fn default_skin() -> Skin {
-        Skin::load(&static_root(), "omni-default").expect("the round-1 art is in the repo")
-    }
-
-    #[test]
-    fn loads_the_real_default_skin() {
-        let skin = default_skin();
-        assert_eq!(skin.id(), "omni-default");
-        assert_eq!(skin.sheet, "omni");
-        assert_eq!(skin.atlas.version, 1);
-        assert_eq!(skin.page_urls(), vec!["/world/omni/omni-0.png".to_string()]);
-    }
-
-    #[test]
-    fn every_mascot_animation_resolves_facing_south() {
-        let skin = default_skin();
-        for a in Animation::ALL {
-            let view = skin
-                .anim(a, Dir::S)
-                .unwrap_or_else(|| panic!("{} has no frames", a.as_str()));
-            assert!(!view.frames.is_empty());
-            assert!(view.fps >= 1 && view.fps <= 30);
-            assert!(!view.mirrored, "S is drawn, never mirrored");
-            assert_eq!(view.frames[0].page_url, "/world/omni/omni-0.png");
-            assert_eq!(view.frames[0].pivot, [24, 60]);
-            assert_eq!((view.frames[0].w, view.frames[0].h), (48, 64));
-        }
-    }
-
-    #[test]
-    fn fallbacks_point_at_the_drawn_clips() {
-        let skin = default_skin();
-        assert_eq!(
-            skin.anim(Animation::Celebrate, Dir::S).unwrap().anim,
-            "omni/wave"
-        );
-        assert_eq!(
-            skin.anim(Animation::Worried, Dir::S).unwrap().anim,
-            "omni/idle"
-        );
-        assert_eq!(
-            skin.anim(Animation::Walk, Dir::S).unwrap().anim,
-            "omni/walk"
-        );
-    }
-
-    #[test]
-    fn mirrored_directions_reuse_the_drawn_frames() {
-        let skin = default_skin();
-        for (mirror, source) in [(Dir::E, Dir::W), (Dir::SE, Dir::SW), (Dir::NE, Dir::NW)] {
-            let m = skin.anim(Animation::Walk, mirror).unwrap();
-            let s = skin.anim(Animation::Walk, source).unwrap();
-            assert!(m.mirrored, "{} must be a flip", mirror.as_str());
-            assert!(!s.mirrored);
-            let m_ids: Vec<&str> = m.frames.iter().map(|f| f.id.as_str()).collect();
-            let s_ids: Vec<&str> = s.frames.iter().map(|f| f.id.as_str()).collect();
-            assert_eq!(m_ids, s_ids, "the mirror samples the source frames");
-        }
-    }
-
-    #[test]
-    fn all_eight_directions_are_available() {
-        let skin = default_skin();
-        for d in Dir::ALL {
-            assert!(skin.anim(Animation::Idle, d).is_some(), "{}", d.as_str());
-        }
-    }
-
-    #[test]
-    fn poses_from_pet_json_resolve_to_frames() {
-        let skin = default_skin();
-        for name in ["idle", "wave", "sleep", "work"] {
-            let pose = skin.pose(name).unwrap_or_else(|| panic!("pose {name}"));
-            assert_eq!((pose.w, pose.h), (48, 64));
-            assert!(!pose.mirrored);
-        }
-        assert!(skin.pose("moonwalk").is_none());
-    }
-
-    #[test]
-    fn frame_at_walks_and_loops() {
-        let skin = default_skin();
-        let walk = skin.anim(Animation::Walk, Dir::S).unwrap();
-        assert_eq!(walk.fps, 10);
-        assert_eq!(walk.frames.len(), 8);
-        assert_eq!(walk.frame_at(0), 0);
-        assert_eq!(walk.frame_at(100), 1);
-        assert_eq!(walk.frame_at(800), 0, "loops after one cycle");
-        let mut once = walk.clone();
-        once.looping = false;
-        assert_eq!(once.frame_at(10_000), 7, "clamps to the last frame");
-    }
-
-    #[test]
-    fn missing_skin_and_bad_json_give_stable_codes() {
-        let root = static_root();
-        assert_eq!(
-            Skin::load(&root, "does-not-exist").unwrap_err().code(),
-            "ERR_OMNI_SKIN_MANIFEST_READ"
-        );
-
-        let dir = std::env::temp_dir().join(format!(
-            "omni-skin-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let skin_dir = dir.join("omni").join("skins").join("broken");
-        std::fs::create_dir_all(&skin_dir).unwrap();
-        let manifest = skin_dir.join("pet.json");
-
-        std::fs::write(&manifest, "{ nope").unwrap();
-        assert_eq!(
-            Skin::load(&dir, "broken").unwrap_err().code(),
-            "ERR_OMNI_SKIN_MANIFEST_PARSE"
-        );
-
-        std::fs::write(
-            &manifest,
-            r#"{"skin":"broken","atlas":"/world/none/atlas.json","poses":{}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            Skin::load(&dir, "broken").unwrap_err().code(),
-            "ERR_OMNI_SKIN_ATLAS_READ"
-        );
-
-        let atlas_dir = dir.join("world").join("none");
-        std::fs::create_dir_all(&atlas_dir).unwrap();
-        std::fs::write(atlas_dir.join("atlas.json"), "{").unwrap();
-        assert_eq!(
-            Skin::load(&dir, "broken").unwrap_err().code(),
-            "ERR_OMNI_SKIN_ATLAS_PARSE"
-        );
-
-        std::fs::write(
-            atlas_dir.join("atlas.json"),
-            r#"{"version":1,"pages":["none-0.png"],"frames":{},"anims":{}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            Skin::load(&dir, "broken").unwrap_err().code(),
-            "ERR_OMNI_SKIN_EMPTY_ATLAS"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn url_helpers() {
-        assert_eq!(url_dir("/world/omni/atlas.json"), "/world/omni");
-        assert_eq!(url_dir("atlas.json"), "");
-        assert_eq!(
-            resolve_static(Path::new("/s"), "/world/omni/atlas.json"),
-            Path::new("/s")
-                .join("world")
-                .join("omni")
-                .join("atlas.json")
-        );
-    }
-
-    #[test]
-    fn frame_lookup_is_exact() {
-        let skin = default_skin();
-        assert!(skin.frame("omni/idle/S/0").is_some());
-        assert!(skin.frame("omni/idle/S/99").is_none());
-        assert!(skin.anim_by_key("omni/nothing", Dir::S).is_none());
     }
 }

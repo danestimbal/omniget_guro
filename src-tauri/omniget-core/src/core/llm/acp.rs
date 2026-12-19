@@ -1,18 +1,3 @@
-//! `AcpRuntime`: any CLI that speaks the Agent Client Protocol (Gemini CLI,
-//! `claude-code-acp`, `codex-acp`, goose…) as one more agent of the roster.
-//! Our own client, no SDK: newline-delimited JSON-RPC 2.0 over stdio, read from
-//! `agentclientprotocol/agent-client-protocol` (schema) and `compozy/acp-go-sdk`
-//! (flow): `initialize` → `session/new { cwd }` → `session/prompt`, with the
-//! agent streaming `session/update` notifications and calling back into us for
-//! `session/request_permission`, `fs/read_text_file` and `fs/write_text_file`.
-//!
-//! The MCP stdio transport only routes responses, so ACP has its own reader:
-//! it must also answer requests the agent makes. Line framing is shared.
-//!
-//! One child per conversation, kept alive between turns so the agent keeps its
-//! own context; permissions go through our broker (`ToolAsk` on the bus, the
-//! same prompt the native tools use, "Always" included).
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -37,7 +22,6 @@ const MAX_LINE: usize = 16 * 1024 * 1024;
 
 type Pending = Arc<StdMutex<HashMap<i64, oneshot::Sender<Result<Value, String>>>>>;
 
-/// A request or notification the agent sent us.
 struct Inbound {
     id: Option<Value>,
     method: String,
@@ -54,14 +38,10 @@ struct Session {
     session_id: String,
     cwd: PathBuf,
     command: String,
-    /// The agent can reopen a session by id (`loadSession` capability).
     load_session: bool,
-    /// Projection token of this session (refreshed every turn).
     grant_id: Option<String>,
 }
 
-/// What `start` should do about the session: create one, or reopen the one
-/// the agent gave us before (only when it announces `loadSession`).
 struct StartOptions {
     mcp_server: Option<Value>,
     grant_id: Option<String>,
@@ -159,8 +139,6 @@ async fn start(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    // claude-code-acp 0.16 hangs in `session/new` on the Claude Code bundled in
-    // its SDK; the user's own `claude` (the one that is logged in) answers.
     if command.contains("claude-code-acp") && std::env::var_os("CLAUDE_CODE_EXECUTABLE").is_none() {
         let found = std::env::var_os("PATH").and_then(|path| {
             std::env::split_paths(&path)
@@ -221,7 +199,6 @@ async fn start(
     let init = wait(rx).await.map_err(|e| format!("initialize: {e}"))?;
     let caps = &init["agentCapabilities"];
     session.load_session = caps["loadSession"].as_bool().unwrap_or(false);
-    // Our assistant tools go in only over a transport the agent announced.
     let http = caps["mcpCapabilities"]["http"].as_bool().unwrap_or(false);
     let servers: Vec<Value> = match (&opts.mcp_server, http) {
         (Some(server), true) => {
@@ -230,7 +207,6 @@ async fn start(
         }
         _ => Vec::new(),
     };
-    // Reopen the agent's own session when it can; otherwise a new one.
     if let (Some(id), true) = (&opts.load, session.load_session) {
         let (msg, rx) = call(
             &session,
@@ -240,8 +216,6 @@ async fn start(
         session.write(&msg).await?;
         if wait(rx).await.is_ok() {
             session.session_id = id.clone();
-            // The agent replays the history as `session/update`s; drop them
-            // so the next turn does not show the past again.
             if let Ok(mut inbound) = session.inbound.try_lock() {
                 while inbound.try_recv().is_ok() {}
             }
@@ -290,8 +264,6 @@ fn text_of(message: &Message) -> String {
         .join("\n")
 }
 
-/// A fresh child has no memory: it gets the transcript. A live one only needs
-/// the last user message.
 fn prompt_for(req: &TurnRequest, fresh: bool) -> String {
     let last_user = req.messages.iter().rposition(|m| m.role == Role::User);
     let last = last_user
@@ -325,15 +297,28 @@ fn prompt_for(req: &TurnRequest, fresh: bool) -> String {
 }
 
 fn inside(cwd: &std::path::Path, raw: &str) -> Result<PathBuf, String> {
-    let p = PathBuf::from(raw);
-    let p = if p.is_absolute() { p } else { cwd.join(p) };
-    if p.components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-        || !p.starts_with(cwd)
-    {
-        return Err(format!("{}: {raw}", super::code_tools::ERR_OUTSIDE));
+    super::drivers::acp::client::contained(cwd, raw)
+        .map_err(|_| format!("{}: {raw}", super::code_tools::ERR_OUTSIDE))
+}
+
+fn permission_tool(kind: &str) -> String {
+    if kind == "execute" {
+        "shell_exec".into()
+    } else {
+        format!("acp:{kind}")
     }
-    Ok(p)
+}
+
+fn always_rule(kind: &str, subject: &Value) -> super::perm::Rule {
+    if kind == "execute" {
+        super::perm::always_rule("shell_exec", subject)
+    } else {
+        super::perm::Rule {
+            tool: permission_tool(kind),
+            pattern: "*".into(),
+            action: super::perm::Action::Allow,
+        }
+    }
 }
 
 #[async_trait]
@@ -349,15 +334,12 @@ impl AgentRuntime for AcpRuntime {
                 format!("agent `{}` is not an ACP agent", agent.id),
             ));
         };
-        // The coordinator opens the turn scope around this call.
         let ctx = super::code_tools::current_turn();
         let conversation = ctx
             .as_ref()
             .map(|c| c.conversation.clone())
             .unwrap_or_else(|| format!("acp-{}", agent.id));
         let request_id = ctx.as_ref().map(|c| c.request.clone()).unwrap_or_default();
-        // The conversation's own folder; a personal conversation runs in an
-        // empty private folder of the bot, never in the last folder used.
         let workspace = ctx
             .as_ref()
             .and_then(|c| super::code_tools::workspace_of(&c.conversation));
@@ -386,7 +368,6 @@ impl AgentRuntime for AcpRuntime {
             match live {
                 Some(s) => (s, false, false),
                 None => {
-                    // A token for this session, when the bridge is up.
                     let (mcp_server, grant_id) =
                         match (&registry, crate::core::assist::projection::endpoint()) {
                             (Some(reg), Some(url)) => match crate::core::assist::projection::issue(
@@ -415,8 +396,6 @@ impl AgentRuntime for AcpRuntime {
                             },
                             _ => (None, None),
                         };
-                    // The agent's handle from an earlier app session, if the
-                    // folder and command are the same.
                     let load = registry.as_ref().and_then(|reg| {
                         reg.session(&conversation, &agent.id)
                             .filter(|s| {
@@ -447,7 +426,6 @@ impl AgentRuntime for AcpRuntime {
                 }
             }
         };
-        // Each turn: this turn's grants and run on the session's token.
         if let (Some(reg), Some(id)) = (&registry, &session.grant_id) {
             let _ = crate::core::assist::projection::refresh(
                 reg.db(),
@@ -567,6 +545,7 @@ impl AgentRuntime for AcpRuntime {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_inbound(
     msg: &Inbound,
     session: &Session,
@@ -589,11 +568,9 @@ async fn handle_inbound(
                 "agent_thought_chunk" if !chunk.is_empty() => {
                     let _ = tx.send(TurnEvent::ThinkingDelta { text: chunk }).await;
                 }
-                // The agent runs its own tools: shown, never re-executed by us.
                 "tool_call" | "tool_call_update"
                     if registry.is_some() && u["toolCallId"].is_string() =>
                 {
-                    // Recorded once per id and status (the agent's own tools).
                     if let Some(reg) = registry {
                         let id = u["toolCallId"].as_str().unwrap_or("");
                         let status = u["status"].as_str().unwrap_or("pending");
@@ -666,9 +643,13 @@ async fn handle_inbound(
             let preview = format!("{title}\n{raw}");
             let label = format!("acp:{kind}");
             let subject = json!({ "command": title });
-            let answer = match super::perm::decide(agent_id, &label, &subject) {
+            let preallowed = super::run_mode::of(conversation)
+                .and_then(|m| super::run_mode::acp_preallowed(m, kind))
+                .unwrap_or(false);
+            let answer = match super::perm::decide(agent_id, &permission_tool(kind), &subject) {
                 Some(super::perm::Action::Allow) => Answer::Once,
                 Some(super::perm::Action::Deny) => Answer::Deny,
+                _ if preallowed => Answer::Once,
                 _ => {
                     broker
                         .ask_user(agent_id, request_id, &call_id, &label, &preview)
@@ -676,14 +657,7 @@ async fn handle_inbound(
                 }
             };
             if matches!(answer, Answer::Always) {
-                super::perm::add_rule(
-                    agent_id,
-                    super::perm::Rule {
-                        tool: label.clone(),
-                        pattern: "*".into(),
-                        action: super::perm::Action::Allow,
-                    },
-                );
+                super::perm::add_rule(agent_id, always_rule(kind, &subject));
             }
             let want: &[&str] = match answer {
                 Answer::Always => &["allow_always", "allow_once"],
@@ -700,21 +674,7 @@ async fn handle_inbound(
             }))
         }
         "fs/read_text_file" => Some(
-            inside(&session.cwd, p["path"].as_str().unwrap_or("")).and_then(|path| {
-                let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                let from = p["line"].as_u64().unwrap_or(1).max(1) as usize - 1;
-                let content = match p["limit"].as_u64() {
-                    Some(n) => text
-                        .lines()
-                        .skip(from)
-                        .take(n as usize)
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    None if from > 0 => text.lines().skip(from).collect::<Vec<_>>().join("\n"),
-                    None => text,
-                };
-                Ok(json!({ "content": content }))
-            }),
+            super::drivers::acp::client::read_text_file(&session.cwd, p).map_err(|e| e.message),
         ),
         "fs/write_text_file" => {
             let path = match inside(&session.cwd, p["path"].as_str().unwrap_or("")) {
@@ -739,41 +699,61 @@ async fn handle_inbound(
     }
 }
 
-/// ACP-capable CLIs we know how to launch, for the detection in the Accounts tab.
-pub const KNOWN: &[(&str, &str, &str, &[&str])] = &[
-    ("gemini", "Gemini CLI", "gemini", &["--experimental-acp"]),
-    (
-        "claude-code-acp",
-        "Claude Code (ACP)",
-        "claude-code-acp",
-        &[],
-    ),
-    ("codex-acp", "Codex (ACP)", "codex-acp", &[]),
-    ("goose", "Goose", "goose", &["acp"]),
-    ("opencode", "opencode", "opencode", &["acp"]),
-];
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Which of [`KNOWN`] are on the PATH right now.
-pub async fn detect() -> Vec<Value> {
-    let mut out = Vec::new();
-    for (id, name, bin, args) in KNOWN {
-        let probe = if cfg!(windows) { "where" } else { "which" };
-        let found = crate::core::process::command(probe)
-            .arg(bin)
-            .output()
-            .await
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string()
-            })
-            .filter(|p| !p.is_empty());
-        out.push(json!({ "id": id, "name": name, "command": bin, "args": args, "path": found, "installed": found.is_some() }));
+    #[test]
+    fn always_on_an_execute_permission_only_covers_that_command() {
+        let rule = always_rule("execute", &json!({ "command": "git status" }));
+        assert_eq!(rule.tool, "shell_exec");
+        assert_eq!(rule.pattern, "git status *");
+        let rules = [rule];
+        let decide = |command: &str| {
+            super::super::perm::decide_in(
+                &rules,
+                &permission_tool("execute"),
+                &json!({ "command": command }),
+            )
+        };
+        assert_eq!(
+            decide("git status --short"),
+            Some(super::super::perm::Action::Allow)
+        );
+        assert_eq!(decide("rm -rf /"), None);
     }
-    out
+
+    #[test]
+    fn an_old_blanket_execute_rule_no_longer_applies() {
+        let rules = [super::super::perm::Rule {
+            tool: "acp:execute".into(),
+            pattern: "*".into(),
+            action: super::super::perm::Action::Allow,
+        }];
+        assert_eq!(
+            super::super::perm::decide_in(
+                &rules,
+                &permission_tool("execute"),
+                &json!({ "command": "rm -rf /" }),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn always_on_other_kinds_keeps_the_kind_wide_rule() {
+        let rule = always_rule("edit", &json!({ "command": "Edit a.rs" }));
+        assert_eq!(rule.tool, "acp:edit");
+        assert_eq!(rule.pattern, "*");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_the_workspace_is_outside() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(other.path(), root.path().join("link")).unwrap();
+        assert!(inside(root.path(), "link/escaped.txt").is_err());
+        assert!(inside(root.path(), "plain/new.txt").is_ok());
+    }
 }

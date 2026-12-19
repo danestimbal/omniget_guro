@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
-  import ContextHint from "$components/hints/ContextHint.svelte";
+  import ContextHint from "#components/hints/ContextHint.svelte";
   import { shortcut } from "$lib/platform";
 
   let { url = $bindable(""), onInput, prominent = false }: { url?: string; onInput?: () => void; prominent?: boolean } = $props();

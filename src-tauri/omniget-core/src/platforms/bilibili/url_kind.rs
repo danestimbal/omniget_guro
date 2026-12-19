@@ -80,6 +80,7 @@ static RE_CHEESE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"bilibili\.com/cheese/play/(ss\d+|ep\d+)").unwrap());
 static RE_LIST_LISTS: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"space\.bilibili\.com/(\d+)/lists(?:/(\d+))?").unwrap());
+// WHY: without this, collection URLs fell through to the channel and downloaded the whole channel (#292).
 // The link Bilibili puts on a 合集 outside the current space UI. Without it
 // these fell through to RE_SPACE and downloaded the uploader's entire channel
 // instead of the collection (#292).
@@ -101,10 +102,6 @@ static RE_LIST_OLD: Lazy<Regex> = Lazy::new(|| Regex::new(r"bilibili\.com/list/(
 
 pub fn detect(url: &str) -> Result<UrlKind> {
     detect_internal(url, None)
-}
-
-pub fn detect_with_query(url: &str, query: Option<&str>) -> Result<UrlKind> {
-    detect_internal(url, query)
 }
 
 fn detect_internal(url: &str, query_override: Option<&str>) -> Result<UrlKind> {
@@ -185,9 +182,6 @@ fn detect_internal(url: &str, query_override: Option<&str>) -> Result<UrlKind> {
         let sid: u64 = extract_query_value(url, query_override, "sid")
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        // Only claim the URL once the sid is actually readable. Without it
-        // there is nothing to fetch, and falling through to Space at least
-        // downloads something the uploader published.
         if sid != 0 {
             let is_series = cap.get(2).map(|m| m.as_str()) == Some("seriesdetail");
             return Ok(if is_series {
@@ -343,18 +337,6 @@ pub fn av_to_bv(avid: u64) -> String {
     String::from_utf8(chars.to_vec()).unwrap_or_default()
 }
 
-pub fn parse_video_id(input: &str) -> (Option<String>, Option<u64>) {
-    if let Some(rest) = input.strip_prefix("av") {
-        if let Ok(n) = rest.parse::<u64>() {
-            return (None, Some(n));
-        }
-    }
-    if input.starts_with("BV") {
-        return (Some(input.to_string()), None);
-    }
-    (None, None)
-}
-
 pub fn extract_festival_bvid(html: &str) -> Option<String> {
     static RE_STATE: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"window\.__INITIAL_STATE__\s*=\s*(\{.*?\});").unwrap());
@@ -490,8 +472,6 @@ mod tests {
 
     #[test]
     fn channel_detail_without_sid_stays_a_space_download() {
-        // Nothing to fetch without the sid, and the whole channel is a better
-        // answer than an error.
         let url = "https://space.bilibili.com/123/channel/collectiondetail";
         assert_eq!(detect(url).unwrap(), UrlKind::Space { mid: 123 });
     }

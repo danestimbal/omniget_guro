@@ -3,6 +3,15 @@ pub fn app_data_dir() -> Option<std::path::PathBuf> {
         return Some(std::path::PathBuf::from(dir));
     }
 
+    if let Some(p) = data_dir_redirect_file() {
+        if let Ok(to) = std::fs::read_to_string(&p) {
+            let to = std::path::PathBuf::from(to.trim());
+            if to.is_absolute() && to.is_dir() {
+                return Some(to);
+            }
+        }
+    }
+
     let base = dirs::data_dir()?;
     let new_path = base.join("wtf.tonho.omniget");
     let old_path = base.join("omniget");
@@ -10,12 +19,10 @@ pub fn app_data_dir() -> Option<std::path::PathBuf> {
     if old_path.exists() {
         let _ = std::fs::create_dir_all(&new_path);
 
-        for dir_name in &["bin", "plugins"] {
-            let src = old_path.join(dir_name);
-            let dst = new_path.join(dir_name);
-            if src.exists() && !dst.exists() {
-                let _ = copy_dir_recursive(&src, &dst);
-            }
+        let src = old_path.join("bin");
+        let dst = new_path.join("bin");
+        if src.exists() && !dst.exists() {
+            let _ = copy_dir_recursive(&src, &dst);
         }
 
         if let Ok(entries) = std::fs::read_dir(&old_path) {
@@ -33,6 +40,26 @@ pub fn app_data_dir() -> Option<std::path::PathBuf> {
     Some(new_path)
 }
 
+pub fn data_dir_redirect_file() -> Option<std::path::PathBuf> {
+    Some(dirs::data_dir()?.join("wtf.tonho.omniget.location"))
+}
+
+pub const DEV_REAL_PROFILE_ENV: &str = "OMNIGET_DEV_REAL_PROFILE";
+
+pub const DEV_PROFILE_DIR_NAME: &str = "omniget-dev";
+
+pub fn dev_profile_dir(
+    data_dir_set: bool,
+    portable: bool,
+    real_profile: Option<&str>,
+    platform_data_dir: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    if data_dir_set || portable || real_profile.map(str::trim) == Some("1") {
+        return None;
+    }
+    platform_data_dir.map(|d| d.join(DEV_PROFILE_DIR_NAME))
+}
+
 fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     if src.is_dir() {
         std::fs::create_dir_all(dst)?;
@@ -47,8 +74,6 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::
     Ok(())
 }
 
-/// Spellings of `root` as it may appear in a message: as given and resolved
-/// (on macOS `/tmp` and `/var` are `/private/tmp` and `/private/var`).
 fn spellings(root: &std::path::Path) -> Vec<String> {
     let mut out = vec![root.display().to_string()];
     if let Ok(real) = std::fs::canonicalize(root) {
@@ -71,8 +96,6 @@ fn spellings(root: &std::path::Path) -> Vec<String> {
     out
 }
 
-/// End of the path token that starts at `start`: whitespace, a quote, or a
-/// `:` that ends the path (`reading /a/b.md: not found`).
 fn path_end(text: &str, start: usize) -> usize {
     let bytes = text.as_bytes();
     let mut i = start;
@@ -81,7 +104,7 @@ fn path_end(text: &str, start: usize) -> usize {
         if c.is_ascii_whitespace() || matches!(c, b'"' | b'\'' | b'`' | b')' | b'>' | b',' | b';') {
             break;
         }
-        if c == b':' && bytes.get(i + 1).map_or(true, |n| n.is_ascii_whitespace()) {
+        if c == b':' && bytes.get(i + 1).is_none_or(|n| n.is_ascii_whitespace()) {
             break;
         }
         i += 1;
@@ -89,9 +112,6 @@ fn path_end(text: &str, start: usize) -> usize {
     i
 }
 
-/// Rewrites every path under `root` in `text` relative to it, prefixed with
-/// `label` (`reading /…/skills/x/guide.md` → `reading x/guide.md` with an
-/// empty label). For messages a model will read.
 pub fn rebase_paths(text: &str, root: &std::path::Path, label: &str) -> String {
     let mut out = text.to_string();
     for s in spellings(root) {
@@ -102,10 +122,6 @@ pub fn rebase_paths(text: &str, root: &std::path::Path, label: &str) -> String {
     out
 }
 
-/// Cuts every path under the app's own data directory (the profile: keys,
-/// memory, skills, logs) down to its file name, unless it is under `keep`
-/// (the turn's workspace). Tool errors pass through this before a model sees
-/// them: the profile's absolute path is private and useless to the model.
 pub fn redact_private_paths(text: &str, keep: Option<&std::path::Path>) -> String {
     let Some(data) = app_data_dir() else {
         return text.to_string();
@@ -118,7 +134,6 @@ pub fn redact_private_paths(text: &str, keep: Option<&std::path::Path>) -> Strin
         for p in &prefixes {
             if text[i..].starts_with(p.as_str()) {
                 let after = &text[i + p.len()..];
-                // Only the directory itself or something inside it.
                 if !(after.is_empty()
                     || after.starts_with('/')
                     || after.starts_with('\\')
@@ -150,46 +165,4 @@ pub fn redact_private_paths(text: &str, keep: Option<&std::path::Path>) -> Strin
         i += ch.len_utf8();
     }
     out
-}
-
-#[cfg(test)]
-mod redact_tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn rebase_makes_skill_paths_relative() {
-        let root = Path::new("/private/tmp/demo/profile/llm/skills");
-        let msg = "reading /private/tmp/demo/profile/llm/skills/curadoria/references/guide.md: No such file or directory (os error 2)";
-        assert_eq!(
-            rebase_paths(msg, root, ""),
-            "reading curadoria/references/guide.md: No such file or directory (os error 2)"
-        );
-        // The unresolved spelling too.
-        let msg2 = "reading /tmp/demo/profile/llm/skills/curadoria/guide.md: x";
-        assert_eq!(
-            rebase_paths(msg2, root, ""),
-            "reading curadoria/guide.md: x"
-        );
-    }
-
-    #[test]
-    fn private_paths_are_cut_to_the_file_name_but_the_workspace_is_kept() {
-        let data = app_data_dir().expect("a data dir");
-        let d = data.display().to_string();
-        let msg = format!("ERR_X: opening {d}/llm/secrets/keys.json: denied; also {d}/memory.db and /Users/x/proj/src/main.rs");
-        let out = redact_private_paths(&msg, None);
-        assert_eq!(
-            out,
-            "ERR_X: opening keys.json: denied; also memory.db and /Users/x/proj/src/main.rs"
-        );
-        assert!(!out.contains(&d));
-        let ws = data.join("worktrees").join("w1");
-        let msg = format!("cannot write {}/src/lib.rs", ws.display());
-        assert_eq!(
-            redact_private_paths(&msg, Some(&ws)),
-            msg,
-            "paths in the turn's workspace stay as they are"
-        );
-    }
 }

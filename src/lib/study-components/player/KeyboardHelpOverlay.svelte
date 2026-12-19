@@ -70,15 +70,15 @@
     class="overlay"
     role="dialog"
     aria-modal="true"
-    aria-label="Atalhos de teclado"
+    aria-label="Keyboard shortcuts"
     tabindex="-1"
     onkeydown={onBackdropKey}
   >
-    <button type="button" class="bg-btn" aria-label="Fechar" onclick={onClose}></button>
+    <button type="button" class="bg-btn" aria-label="Close" onclick={onClose}></button>
     <div class="modal" role="document">
       <header class="head">
-        <h2>Atalhos de teclado</h2>
-        <button type="button" class="close" aria-label="Fechar" onclick={onClose}>×</button>
+        <h2>Keyboard shortcuts</h2>
+        <button type="button" class="close" aria-label="Close" onclick={onClose}>×</button>
       </header>
       <div class="body">
         {#each groups as g (g.title)}
@@ -104,7 +104,7 @@
         {/each}
       </div>
       <footer class="foot">
-        Pressione <kbd>?</kbd> ou <kbd>Esc</kbd> para fechar
+        Press <kbd>?</kbd> or <kbd>Esc</kbd> to close
       </footer>
     </div>
   </div>

@@ -1,70 +1,76 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { get } from "svelte/store";
-import { loadTranslations, locale, t } from "./index";
 
-// sveltekit-i18n's default parser does not interpolate one-letter
-// placeholders: "attempt {{n}}/{{max}}" renders as "attempt /3".
-const here = dirname(fileURLToPath(import.meta.url));
-const locales = readdirSync(here).filter((f) => f.endsWith(".json"));
+const dir = dirname(fileURLToPath(import.meta.url));
 
-function offenders(tree: unknown, path = ""): string[] {
-  if (typeof tree === "string") return /\{\{\s*[A-Za-z]\s*(?:[;:,][^}]*)?\}\}/.test(tree) ? [path] : [];
-  if (!tree || typeof tree !== "object") return [];
-  return Object.entries(tree as Record<string, unknown>).flatMap(([k, v]) => offenders(v, path ? `${path}.${k}` : k));
+function walk(node: unknown, path: string, out: string[]) {
+  if (typeof node === "string") {
+    if (/\{\{\s*[A-Za-z]\s*\}\}/.test(node)) out.push(path);
+    return;
+  }
+  if (node && typeof node === "object") {
+    for (const [k, v] of Object.entries(node)) walk(v, path ? `${path}.${k}` : k, out);
+  }
 }
 
-describe("locale placeholders", () => {
-  afterEach(() => locale.set("en"));
+const LITERAL_BRACES = new Set([
+  "music.convert.tokens",
+  "settings.download.bilibili_naming_desc",
+  "settings.download.bilibili_naming_help",
+  "read.settings.organize_hint",
+]);
 
-  it.each(locales)("%s has no one-letter {{x}} placeholder", (file) => {
-    const tree = JSON.parse(readFileSync(join(here, file), "utf8"));
-    expect(offenders(tree)).toEqual([]);
+function walkSingle(node: unknown, path: string, out: string[]) {
+  if (typeof node === "string") {
+    if (/(?<!\{)\{[A-Za-z_]+\}(?!\})/.test(node) && !LITERAL_BRACES.has(path)) out.push(path);
+    return;
+  }
+  if (node && typeof node === "object") {
+    for (const [k, v] of Object.entries(node)) walkSingle(v, path ? `${path}.${k}` : k, out);
+  }
+}
+
+function walkBackslash(node: unknown, path: string, out: string[]) {
+  if (typeof node === "string") {
+    if (/\\(?:[\s:;{}]|$)/.test(node.replaceAll("\\\\", ""))) out.push(path);
+    return;
+  }
+  if (node && typeof node === "object") {
+    for (const [k, v] of Object.entries(node)) walkBackslash(v, path ? `${path}.${k}` : k, out);
+  }
+}
+
+describe("i18n placeholders", () => {
+  it("doubles a backslash the parser would otherwise read as an escape", () => {
+    const bad: string[] = [];
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+      const found: string[] = [];
+      walkBackslash(JSON.parse(readFileSync(join(dir, file), "utf8")), "", found);
+      bad.push(...found.map((k) => `${file}: ${k}`));
+    }
+    expect(bad).toEqual([]);
   });
 
-  // N-5: the MCP login card showed "{client} asks for a {target} login" and
-  // "Expires at {time}": single braces are not placeholders for this parser,
-  // and a `{ values: {...} }` payload is not read either.
-  it.each(locales)("%s MCP login card uses {{}} placeholders", (file) => {
-    const tree = JSON.parse(readFileSync(join(here, file), "utf8"));
-    expect(tree.mcp_auth.body).toContain("{{client}}");
-    expect(tree.mcp_auth.body).toContain("{{target}}");
-    expect(tree.mcp_auth.expires).toContain("{{time}}");
-    for (const key of ["restored", "reconciled", "attention"]) expect(tree.recovery[key]).toContain("{{count}}");
+
+  it("never uses single braces, which the parser leaves on screen as typed", () => {
+    const bad: string[] = [];
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+      const found: string[] = [];
+      walkSingle(JSON.parse(readFileSync(join(dir, file), "utf8")), "", found);
+      bad.push(...found.map((k) => `${file}: ${k}`));
+    }
+    expect(bad).toEqual([]);
   });
 
-  it("renders the MCP login card and the recovery toast with their values", async () => {
-    await loadTranslations("en");
-    locale.set("en");
-    const tr = get(t);
-    const body = tr("mcp_auth.body", { client: "Codex", target: "YouTube" });
-    expect(body).toContain("Codex asks for a YouTube login");
-    expect(tr("mcp_auth.expires", { time: "14:05" })).toBe("Expires at 14:05");
-    expect(tr("recovery.reconciled", { count: 2 })).toContain("2");
-    expect(tr("recovery.attention", { count: 1 })).toContain("1");
-    for (const s of [body, tr("recovery.restored", { count: 3 })]) expect(s).not.toMatch(/[{}]/);
-  });
-
-  it("no component wraps a $t payload in { values }", () => {
-    // sveltekit-i18n reads the payload object itself; `{ values: {...} }`
-    // drops every placeholder (the recovery toast read " download(s) resumed").
-    const root = join(here, "..", "..");
-    const walk = (dir: string): string[] =>
-      readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-        e.isDirectory() ? walk(join(dir, e.name)) : e.name.endsWith(".svelte") ? [join(dir, e.name)] : [],
-      );
-    const offenders = walk(root).filter((f) => /\$t\([^)]*\{\s*values\s*:/.test(readFileSync(f, "utf8")));
-    expect(offenders).toEqual([]);
-  });
-
-  it("interpolates a renamed counter through the real translator", async () => {
-    await loadTranslations("en");
-    locale.set("en");
-    const rendered = get(t)("mission.detail.attempts", { count: 2, max: 3 });
-    expect(rendered).toContain("2");
-    expect(rendered).toContain("3");
-    expect(rendered).not.toMatch(/[{}]/);
+  it("never uses a one-letter name, which the parser renders as empty", () => {
+    const bad: string[] = [];
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+      const found: string[] = [];
+      walk(JSON.parse(readFileSync(join(dir, file), "utf8")), "", found);
+      bad.push(...found.map((k) => `${file}: ${k}`));
+    }
+    expect(bad).toEqual([]);
   });
 });

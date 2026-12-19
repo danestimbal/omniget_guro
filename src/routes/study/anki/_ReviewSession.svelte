@@ -284,7 +284,7 @@
         <a class="btn-primary" href="/study/anki">{$t("study.anki.sidebar.dashboard")}</a>
         {#if initialTotal > 0}
           <button type="button" class="btn-secondary" onclick={loadQueue}>
-            Tentar mais cards
+            Try more cards
           </button>
         {/if}
       </div>

@@ -11,8 +11,6 @@
 
   let { src = null, kind = "generic", loading = false, durationSeconds = null, size = "md" }: Props = $props();
 
-  // Arte padrão por tipo: quando não há poster (áudio, arquivo direto, thumb
-  // que falhou) o card ainda diz o que está descendo, sem ficar um retângulo vazio.
   const ART: Record<string, string> = {
     video: "film_frames",
     audio: "headphone",
@@ -20,14 +18,11 @@
     pdf: "paperclip",
     book: "books",
     webpage: "link",
-    telegram_media: "satellite_antenna",
-    course_lesson: "clapper_board",
     generic: "package",
   };
 
   let failed = $state(false);
   $effect(() => {
-    // Trocou a URL (thumb chegou depois do info fetch): tenta de novo.
     void src;
     failed = false;
   });
@@ -98,8 +93,6 @@
   .poster[data-kind="image"] .poster-fallback { background: radial-gradient(120% 90% at 20% 0%, var(--queue-kind-image-bg) 0%, transparent 70%), linear-gradient(160deg, var(--fill-2), var(--fill-1)); }
   .poster[data-kind="pdf"] .poster-fallback { background: radial-gradient(120% 90% at 20% 0%, var(--queue-kind-pdf-bg) 0%, transparent 70%), linear-gradient(160deg, var(--fill-2), var(--fill-1)); }
   .poster[data-kind="book"] .poster-fallback { background: radial-gradient(120% 90% at 20% 0%, var(--queue-kind-book-bg) 0%, transparent 70%), linear-gradient(160deg, var(--fill-2), var(--fill-1)); }
-  .poster[data-kind="telegram_media"] .poster-fallback { background: radial-gradient(120% 90% at 20% 0%, var(--queue-kind-telegram_media-bg) 0%, transparent 70%), linear-gradient(160deg, var(--fill-2), var(--fill-1)); }
-  .poster[data-kind="course_lesson"] .poster-fallback { background: radial-gradient(120% 90% at 20% 0%, var(--queue-kind-course_lesson-bg) 0%, transparent 70%), linear-gradient(160deg, var(--fill-2), var(--fill-1)); }
 
   .poster-art {
     width: 34px;

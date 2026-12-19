@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { isLinux } from "$lib/platform";
+  import { isLinux } from "$lib/study-compat";
   import { t } from "$lib/i18n";
   import { convertFileSrc } from "@tauri-apps/api/core";
   import SkipGapsButton from "./SkipGapsButton.svelte";
@@ -471,7 +471,7 @@
   {/if}
 
   <header class="top-bar">
-    <a class="back" href={backHref} aria-label="Voltar">
+    <a class="back" href={backHref} aria-label="Back">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <line x1="19" y1="12" x2="5" y2="12" />
         <polyline points="12 19 5 12 12 5" />
@@ -481,7 +481,7 @@
       <span class="course-title">{courseTitle}</span>
       <span class="lesson-title">{title}</span>
     </div>
-    <button type="button" class="icon-btn" onclick={onClose} aria-label="Fechar">
+    <button type="button" class="icon-btn" onclick={onClose} aria-label="Close">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <line x1="18" y1="6" x2="6" y2="18" />
         <line x1="6" y1="6" x2="18" y2="18" />
@@ -551,7 +551,7 @@
             </svg>
           {/if}
         </button>
-        <button type="button" class="icon-btn" onclick={() => skipBy(-10)} aria-label="Voltar 10s">
+        <button type="button" class="icon-btn" onclick={() => skipBy(-10)} aria-label="Back 10s">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="11 17 6 12 11 7" />
             <path d="M6 12h12a3 3 0 0 1 0 6h-3" />
@@ -668,13 +668,13 @@
           class="icon-btn"
           class:active={theaterMode}
           onclick={onTheaterToggle}
-          aria-label="Modo cinema"
+          aria-label="Theater mode"
         >
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <rect x="3" y="6" width="18" height="12" rx="1" />
           </svg>
         </button>
-        <button type="button" class="icon-btn" onclick={toggleFullscreen} aria-label="Tela cheia">
+        <button type="button" class="icon-btn" onclick={toggleFullscreen} aria-label="Full screen">
           {#if isFullscreen}
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />

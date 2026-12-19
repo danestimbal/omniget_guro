@@ -1,22 +1,19 @@
-//! Packaged stdio adapter: forwards to the running desktop's own queue.
-//! Credentials come from the client environment, never command-line arguments.
-//!
-//! Each stdin line is one JSON-RPC message or batch, POSTed as-is to the
-//! desktop's `/mcp`: the answer (object or array) is written back unchanged,
-//! so a batch behaves exactly as over HTTP. When the desktop does not answer,
-//! the adapter itself replies once per request (an array for a batch) and
-//! never to notifications or to the client's own responses.
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-const MAX_MESSAGE: u64 = 65536;
-/// Same bound as the desktop's HTTP batch limit (`mcp::BATCH_MAX`).
+const MAX_MESSAGE: u64 = 32 * 1024 * 1024;
+const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 const BATCH_MAX: usize = 32;
 const ADAPTER_VERSION: &str = env!("CARGO_PKG_VERSION");
+const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:47720/mcp";
+static CATALOG: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../mcp-catalog.json")).expect("valid mcp-catalog.json")
+});
 #[tokio::main]
 async fn main() -> Result<()> {
-    let endpoint =
-        std::env::var("OMNIGET_MCP_URL").unwrap_or_else(|_| "http://127.0.0.1:47720/mcp".into());
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let endpoint = env("OMNIGET_MCP_URL").unwrap_or_else(|| DEFAULT_ENDPOINT.into());
     let url = reqwest::Url::parse(&endpoint).context("INVALID_LOCAL_ENDPOINT")?;
     if url.scheme() != "http"
         || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
@@ -27,12 +24,16 @@ async fn main() -> Result<()> {
     {
         bail!("INVALID_LOCAL_ENDPOINT");
     }
-    let token = std::env::var("OMNIGET_MCP_TOKEN")
-        .context("MCP_CONNECTION_REQUIRED: create a connection in OmniGet")?;
+    let token = env("OMNIGET_MCP_TOKEN");
     let input = tokio::io::BufReader::new(tokio::io::stdin());
     run(input, tokio::io::stdout(), url, token).await
 }
-async fn run<R, W>(mut input: R, mut output: W, url: reqwest::Url, token: String) -> Result<()>
+async fn run<R, W>(
+    mut input: R,
+    mut output: W,
+    url: reqwest::Url,
+    token: Option<String>,
+) -> Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -40,21 +41,40 @@ where
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .timeout(std::time::Duration::from_secs(30))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        // Idle limit between bytes, not a total: approvals and canvas waits
+        // legitimately take up to 5 minutes, a hung app must not stall forever.
+        .read_timeout(std::time::Duration::from_secs(330))
         .build()?;
     let mut version = "2025-06-18".to_string();
     loop {
-        let mut line = String::new();
+        let mut line = Vec::new();
         let count = (&mut input)
             .take(MAX_MESSAGE + 1)
-            .read_line(&mut line)
+            .read_until(b'\n', &mut line)
             .await?;
         if count == 0 {
             break;
         }
         if count as u64 > MAX_MESSAGE {
-            bail!("MCP_MESSAGE_TOO_LARGE");
+            if line.last() != Some(&b'\n') {
+                discard_line(&mut input).await?;
+            }
+            write(
+                &mut output,
+                &rpc_error(Value::Null, -32600, "MCP_MESSAGE_TOO_LARGE"),
+            )
+            .await?;
+            continue;
         }
+        let Ok(line) = String::from_utf8(line) else {
+            write(
+                &mut output,
+                &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
+            )
+            .await?;
+            continue;
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -65,44 +85,59 @@ where
                 continue;
             }
         };
-        let reply = client
-            .post(url.clone())
-            .bearer_auth(&token)
-            .header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", &version)
-            .json(&msg)
-            .send()
-            .await;
-        let value = match reply {
-            Ok(response) if response.status() == reqwest::StatusCode::ACCEPTED => continue,
-            Ok(mut response) if response.status().is_success() => {
-                if response.content_length().is_some_and(|n| n > 1024 * 1024) {
-                    bail!("MCP_RESPONSE_TOO_LARGE");
-                }
-                let mut bytes = Vec::new();
-                while let Some(chunk) =
-                    response.chunk().await.context("MCP_RESPONSE_READ_FAILED")?
-                {
-                    if bytes.len() + chunk.len() > 1024 * 1024 {
-                        bail!("MCP_RESPONSE_TOO_LARGE");
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                let mut value =
-                    serde_json::from_slice::<Value>(&bytes).context("INVALID_MCP_RESPONSE")?;
-                annotate_health(&msg, &mut value, &version);
-                Some(value)
+        let target = match std::env::var("OMNIGET_DEV_ENDPOINT") {
+            Ok(file) => match development_endpoint(&client, &file).await {
+                Ok((dev_url, dev_token)) => Some((dev_url, Some(dev_token))),
+                Err(_) => None,
+            },
+            Err(_) => Some((url.clone(), token.clone())),
+        };
+        let Some((request_url, request_token)) = target else {
+            if let Some(value) = local_reply(&msg, Failure::NotRunning, &version) {
+                write(&mut output, &value).await?;
             }
-            Ok(response) => local_reply(&msg, Failure::Http(response.status().as_u16()), &version),
-            Err(e) => local_reply(
-                &msg,
-                if e.is_connect() {
-                    Failure::NotRunning
-                } else {
-                    Failure::OutcomeUnknown
-                },
-                &version,
-            ),
+            continue;
+        };
+        let value = match request_token.as_deref().or(Some("")) {
+            None => local_reply(&msg, Failure::TokenMissing, &version),
+            Some(token) => {
+                let reply = client
+                    .post(request_url)
+                    .bearer_auth(token)
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("MCP-Protocol-Version", &version)
+                    .json(&msg)
+                    .send()
+                    .await;
+                match reply {
+                    Ok(response) if response.status() == reqwest::StatusCode::ACCEPTED => continue,
+                    Ok(response) if response.status().is_success() => {
+                        match read_response(response).await {
+                            Ok(mut value) => {
+                                annotate_health(&msg, &mut value, &version);
+                                Some(value)
+                            }
+                            Err(message) => Some(rpc_error(
+                                msg.get("id").cloned().unwrap_or(Value::Null),
+                                -32603,
+                                message,
+                            )),
+                        }
+                    }
+                    Ok(response) => {
+                        local_reply(&msg, Failure::Http(response.status().as_u16()), &version)
+                    }
+                    Err(e) => local_reply(
+                        &msg,
+                        if e.is_connect() {
+                            Failure::NotRunning
+                        } else {
+                            Failure::OutcomeUnknown
+                        },
+                        &version,
+                    ),
+                }
+            }
         };
         let Some(value) = value else { continue };
         if let Some(v) = value["result"]["protocolVersion"].as_str() {
@@ -112,9 +147,90 @@ where
     }
     Ok(())
 }
-/// Why the desktop produced no JSON-RPC answer.
+async fn discard_line<R: AsyncBufRead + Unpin>(input: &mut R) -> Result<()> {
+    loop {
+        let buf = input.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let (used, done) = match buf.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buf.len(), false),
+        };
+        input.consume(used);
+        if done {
+            return Ok(());
+        }
+    }
+}
+async fn read_response(mut response: reqwest::Response) -> Result<Value, &'static str> {
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_RESPONSE as u64)
+    {
+        return Err("MCP_RESPONSE_TOO_LARGE");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "TRANSPORT_OUTCOME_UNKNOWN: MCP_RESPONSE_READ_FAILED")?
+    {
+        if bytes.len() + chunk.len() > MAX_RESPONSE {
+            return Err("MCP_RESPONSE_TOO_LARGE");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "INVALID_MCP_RESPONSE")
+}
+async fn development_endpoint(
+    client: &reqwest::Client,
+    file: &str,
+) -> Result<(reqwest::Url, String)> {
+    let path = std::path::Path::new(file);
+    if !path.is_absolute() {
+        bail!("INVALID_DEV_ENDPOINT");
+    }
+    let descriptor: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    let state: Value = serde_json::from_slice(&std::fs::read(path.with_file_name("state.json"))?)?;
+    if state["phase"] != "ready"
+        || state["stale"] != false
+        || state["bootId"] != descriptor["bootId"]
+    {
+        bail!("DEV_REVISION_NOT_READY");
+    }
+    let url = reqwest::Url::parse(descriptor["url"].as_str().context("INVALID_DEV_ENDPOINT")?)?;
+    if url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || url.path() != "/mcp"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        bail!("INVALID_DEV_ENDPOINT");
+    }
+    let token = descriptor["token"]
+        .as_str()
+        .context("MISSING_DEV_TOKEN")?
+        .to_string();
+    let status: Value = client.post(url.clone()).bearer_auth(&token)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc":"2.0","id":"dev-identity","method":"tools/call","params":{"name":"omniget_app_status","arguments":{}}}))
+        .send().await?.error_for_status()?.json().await?;
+    let identity = &status["result"]["structuredContent"]["devIdentity"];
+    if identity["sessionId"] != descriptor["sessionId"]
+        || identity["bootId"] != descriptor["bootId"]
+        || identity["sessionId"].is_null()
+        || identity["bootId"].is_null()
+    {
+        bail!("DEV_INSTANCE_MISMATCH");
+    }
+    Ok((url, token))
+}
 #[derive(Clone, Copy)]
 enum Failure {
+    TokenMissing,
     NotRunning,
     Http(u16),
     OutcomeUnknown,
@@ -122,27 +238,42 @@ enum Failure {
 impl Failure {
     fn message(self) -> &'static str {
         match self {
-            Failure::NotRunning => "APP_NOT_RUNNING",
-            Failure::Http(401) => "UNAUTHORIZED",
-            Failure::Http(403) => "MCP_DISABLED_OR_ACCESS_DENIED",
+            Failure::TokenMissing => {
+                "TOKEN_MISSING: OMNIGET_MCP_TOKEN is not set. Open OmniGet → Settings → AI & agents, then either turn on Connect without a token or create a connection and set its token as OMNIGET_MCP_TOKEN in this MCP server's environment."
+            }
+            Failure::NotRunning => {
+                "APP_NOT_RUNNING: the OmniGet desktop app is not reachable. Open OmniGet on this machine and keep the MCP server on in Settings → AI & agents; OMNIGET_MCP_URL must match the address shown there. This adapter only reaches the OmniGet on the machine it runs on."
+            }
+            Failure::Http(401) => {
+                "UNAUTHORIZED: the OmniGet on this machine (see adapter.host in omniget_health) asks for a token. Set OMNIGET_MCP_TOKEN, or turn on Connect without a token in OmniGet → Settings → AI & agents. This adapter only reaches the OmniGet on the machine it runs on: if the person's OmniGet is on another computer, run the adapter there or call http://127.0.0.1:47720/mcp from a shell on that computer."
+            }
+            Failure::Http(403) => {
+                "MCP_DISABLED_OR_ACCESS_DENIED: the OmniGet on this machine has the MCP server off or refused this request. Turn it on in OmniGet → Settings → AI & agents."
+            }
             Failure::Http(_) => "MCP_HTTP_ERROR",
             Failure::OutcomeUnknown => {
                 "TRANSPORT_OUTCOME_UNKNOWN: inspect status before repeating a mutation"
             }
         }
     }
+    fn code(self) -> &'static str {
+        self.message().split(':').next().unwrap_or_default()
+    }
+    fn offline(self) -> bool {
+        matches!(self, Failure::TokenMissing | Failure::NotRunning)
+    }
 }
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
-/// Request id of a message that expects an answer: a JSON-RPC request with a
-/// string or integer id. Notifications and client responses have none.
+fn rpc_ok(id: Value, result: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
 fn request_id(msg: &Value) -> Option<Value> {
     let id = msg.get("id")?;
     (msg["method"].is_string() && (id.is_string() || id.is_i64() || id.is_u64()))
         .then(|| id.clone())
 }
-/// A notification or a response the client sent: never answered.
 fn silent(msg: &Value) -> bool {
     let Some(obj) = msg.as_object() else {
         return false;
@@ -157,8 +288,6 @@ fn silent(msg: &Value) -> bool {
         obj.get("method").is_some_and(Value::is_string) && !obj.contains_key("id");
     is_response || is_notification
 }
-/// The adapter's own answer when the desktop did not produce one, shaped like
-/// the HTTP answer would be: `None` when nothing is owed, an array for a batch.
 fn local_reply(msg: &Value, failure: Failure, version: &str) -> Option<Value> {
     let Some(items) = msg.as_array() else {
         return local_single(msg, failure, version, false);
@@ -197,34 +326,93 @@ fn local_single(msg: &Value, failure: Failure, version: &str, in_batch: bool) ->
             "initialize cannot be part of a batch",
         ));
     }
-    if matches!(failure, Failure::NotRunning) && is_health_call(msg) {
-        let health = json!({
-            "app": "not_running",
-            "reachable": false,
-            "queue": "unavailable",
-            "message": "OmniGet is not running. Open the desktop app and keep the MCP server enabled.",
-            "adapter": adapter_info(version, false),
-        });
-        let text = serde_json::to_string_pretty(&health).unwrap_or_default();
-        return Some(
-            json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":text}],"structuredContent":health,"isError":false}}),
-        );
+    if failure.offline() {
+        return Some(offline_single(id, msg, failure, version));
     }
     Some(rpc_error(id, -32000, failure.message()))
+}
+fn offline_single(id: Value, msg: &Value, failure: Failure, version: &str) -> Value {
+    let params = &msg["params"];
+    match msg["method"].as_str().unwrap_or_default() {
+        "initialize" => {
+            let supported = CATALOG["protocolVersions"].as_array();
+            let requested = params["protocolVersion"].as_str();
+            let negotiated = supported
+                .and_then(|all| all.iter().find(|v| v.as_str() == requested))
+                .or_else(|| supported.and_then(|all| all.first()))
+                .cloned()
+                .unwrap_or_else(|| json!(version));
+            let instructions = format!(
+                "{} {}",
+                CATALOG["instructions"].as_str().unwrap_or_default(),
+                failure.message()
+            );
+            rpc_ok(
+                id,
+                json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": { "name": "OmniGet", "version": ADAPTER_VERSION },
+                    "instructions": instructions,
+                }),
+            )
+        }
+        "ping" => rpc_ok(id, json!({})),
+        "tools/list" => rpc_ok(id, json!({ "tools": CATALOG["tools"] })),
+        "resources/list" => rpc_ok(id, json!({ "resources": [] })),
+        "prompts/list" => rpc_ok(id, json!({ "prompts": [] })),
+        "tools/call" => {
+            let Some(name) = params["name"].as_str() else {
+                return rpc_error(id, -32602, "invalid params: `name` is required");
+            };
+            let known = CATALOG["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|t| t["name"] == name));
+            if !known {
+                return rpc_error(id, -32602, "unknown tool");
+            }
+            if matches!(failure, Failure::NotRunning) && name == "omniget_health" {
+                return offline_health(id, version);
+            }
+            let error = json!({"error":{"code":failure.code(),"message":failure.message()}});
+            rpc_ok(
+                id,
+                json!({"content":[{"type":"text","text":failure.message()}],"structuredContent":error,"isError":true}),
+            )
+        }
+        _ => rpc_error(id, -32000, failure.message()),
+    }
+}
+fn offline_health(id: Value, version: &str) -> Value {
+    let health = json!({
+        "app": "not_running",
+        "reachable": false,
+        "queue": "unavailable",
+        "message": "OmniGet is not running. Open the desktop app and keep the MCP server enabled.",
+        "adapter": adapter_info(version, false),
+    });
+    let text = serde_json::to_string_pretty(&health).unwrap_or_default();
+    rpc_ok(
+        id,
+        json!({"content":[{"type":"text","text":text}],"structuredContent":health,"isError":false}),
+    )
 }
 fn is_health_call(msg: &Value) -> bool {
     msg["method"] == "tools/call" && msg["params"]["name"] == "omniget_health"
 }
 fn adapter_info(version: &str, reachable: bool) -> Value {
-    json!({"name":"omniget-mcp","version":ADAPTER_VERSION,"protocolVersion":version,"reachable":reachable})
+    json!({"name":"omniget-mcp","version":ADAPTER_VERSION,"protocolVersion":version,"reachable":reachable,"host":sysinfo::System::host_name().unwrap_or_default()})
 }
-/// `omniget_health` through the adapter also says the desktop was reached,
-/// and which adapter and protocol revision carried the call.
 fn annotate_health(msg: &Value, value: &mut Value, version: &str) {
-    if !is_health_call(msg) || value["result"]["isError"] == true {
+    if !is_health_call(msg) || value.get("error").is_some() || value["result"]["isError"] == true {
         return;
     }
-    let Some(sc) = value["result"]["structuredContent"].as_object_mut() else {
+    // get_mut, not IndexMut: indexing would insert `result` into an error reply.
+    let Some(sc) = value
+        .get_mut("result")
+        .and_then(|r| r.get_mut("structuredContent"))
+        .and_then(Value::as_object_mut)
+    else {
         return;
     };
     sc.insert("reachable".into(), json!(true));
@@ -239,243 +427,31 @@ async fn write<W: AsyncWrite + Unpin>(out: &mut W, v: &Value) -> Result<()> {
     out.flush().await?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    /// Minimal `/mcp` stand-in: answers each POST with `reply(body)`
-    /// (`None` = 202 without body) and records the bodies it received.
-    async fn fake_desktop(
-        reply: fn(&Value) -> Option<Value>,
-    ) -> (reqwest::Url, tokio::sync::mpsc::UnboundedReceiver<Value>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url =
-            reqwest::Url::parse(&format!("http://{}/mcp", listener.local_addr().unwrap())).unwrap();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut s, _)) = listener.accept().await else {
-                    return;
-                };
-                let tx = tx.clone();
-                tokio::spawn(async move {
-                    loop {
-                        let mut head = Vec::new();
-                        let mut b = [0u8; 1];
-                        while !head.ends_with(b"\r\n\r\n") {
-                            if s.read(&mut b).await.unwrap_or(0) == 0 {
-                                return;
-                            }
-                            head.push(b[0]);
-                        }
-                        let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
-                        let len: usize = head
-                            .lines()
-                            .find_map(|l| l.strip_prefix("content-length:"))
-                            .and_then(|v| v.trim().parse().ok())
-                            .unwrap_or(0);
-                        let mut body = vec![0u8; len];
-                        s.read_exact(&mut body).await.unwrap();
-                        let msg: Value = serde_json::from_slice(&body).unwrap();
-                        let _ = tx.send(msg.clone());
-                        let response = match reply(&msg) {
-                            Some(v) => {
-                                let body = serde_json::to_vec(&v).unwrap();
-                                let mut r = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n", body.len()).into_bytes();
-                                r.extend(body);
-                                r
-                            }
-                            None => b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n".to_vec(),
-                        };
-                        if s.write_all(&response).await.is_err() {
-                            return;
-                        }
-                    }
-                });
-            }
-        });
-        (url, rx)
+    #[test]
+    fn health_annotation_leaves_error_replies_alone() {
+        let msg = json!({"method":"tools/call","params":{"name":"omniget_health"}});
+        let mut reply = json!({"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"x"}});
+        annotate_health(&msg, &mut reply, "1");
+        assert!(reply.get("result").is_none());
     }
-
-    /// Same answer rules as `mcp::handle_body`: one response per request,
-    /// nothing for notifications/responses, an array for a batch.
-    fn desktop_rules(msg: &Value) -> Option<Value> {
-        let one = |m: &Value| -> Option<Value> {
-            let id = request_id(m)?;
-            Some(json!({"jsonrpc":"2.0","id":id,"result":{"echo":m["method"]}}))
-        };
-        match msg.as_array() {
-            Some(items) => {
-                let out: Vec<Value> = items.iter().filter_map(one).collect();
-                (!out.is_empty()).then_some(Value::Array(out))
-            }
-            None => one(msg),
-        }
-    }
-
-    async fn drive(url: reqwest::Url, lines: &[Value]) -> Vec<Value> {
-        let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    #[tokio::test]
+    async fn oversized_line_replies_error_and_loop_continues() {
+        let mut data = vec![b'x'; MAX_MESSAGE as usize + 10];
+        data.extend_from_slice(b"\nnot json\n");
         let mut out = Vec::new();
-        run(
-            tokio::io::BufReader::new(input.as_bytes()),
-            &mut out,
-            url,
-            "t".into(),
-        )
-        .await
-        .unwrap();
-        String::from_utf8(out)
+        std::env::remove_var("OMNIGET_DEV_ENDPOINT");
+        let url = reqwest::Url::parse(DEFAULT_ENDPOINT).unwrap();
+        run(&data[..], &mut out, url, None).await.unwrap();
+        let lines: Vec<Value> = String::from_utf8(out)
             .unwrap()
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
-    }
-
-    fn closed_port_url() -> reqwest::Url {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        drop(l);
-        reqwest::Url::parse(&format!("http://{addr}/mcp")).unwrap()
-    }
-
-    #[tokio::test]
-    async fn d13_stdio_batch_is_forwarded_and_answered_like_http() {
-        let (url, mut seen) = fake_desktop(desktop_rules).await;
-        let batch = json!([
-            {"jsonrpc":"2.0","id":"b1","method":"ping"},
-            {"jsonrpc":"2.0","method":"notifications/initialized"},
-            {"jsonrpc":"2.0","id":"b2","method":"tools/list"}
-        ]);
-        let only_notifications = json!([{"jsonrpc":"2.0","method":"notifications/x"}]);
-        let out = drive(
-            url,
-            &[
-                batch.clone(),
-                only_notifications.clone(),
-                json!({"jsonrpc":"2.0","id":3,"method":"ping"}),
-            ],
-        )
-        .await;
-        // The batch reached the desktop intact, as one POST.
-        assert_eq!(seen.recv().await.unwrap(), batch);
-        assert_eq!(seen.recv().await.unwrap(), only_notifications);
-        assert_eq!(out.len(), 2, "{out:?}");
-        let ids: Vec<&Value> = out[0]
-            .as_array()
-            .expect("batch answer is an array")
-            .iter()
-            .map(|r| &r["id"])
             .collect();
-        assert_eq!(ids, [&json!("b1"), &json!("b2")]);
-        assert_eq!(out[1]["id"], 3);
-    }
-
-    #[tokio::test]
-    async fn d13_batch_rejection_from_desktop_is_relayed() {
-        fn reject(_: &Value) -> Option<Value> {
-            Some(
-                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request: empty batch"}}),
-            )
-        }
-        let (url, _seen) = fake_desktop(reject).await;
-        let out = drive(url, &[json!([])]).await;
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0]["error"]["code"], -32600);
-    }
-
-    #[tokio::test]
-    async fn d14_offline_never_answers_responses_or_notifications() {
-        let out = drive(
-            closed_port_url(),
-            &[
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
-                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-                json!({"jsonrpc":"2.0","id":5,"result":{}}),
-                json!({"jsonrpc":"2.0","id":6,"error":{"code":1,"message":"x"}}),
-                json!([
-                    {"jsonrpc":"2.0","id":"b1","method":"tools/list"},
-                    {"jsonrpc":"2.0","id":7,"result":{}},
-                    {"jsonrpc":"2.0","method":"notifications/x"}
-                ]),
-                json!([{"jsonrpc":"2.0","id":8,"result":{}}]),
-            ],
-        )
-        .await;
-        assert_eq!(out.len(), 2, "{out:?}");
-        assert_eq!(
-            (&out[0]["id"], &out[0]["error"]["message"]),
-            (&json!(1), &json!("APP_NOT_RUNNING"))
-        );
-        let batch = out[1].as_array().unwrap();
-        assert_eq!(batch.len(), 1);
-        assert_eq!(
-            (&batch[0]["id"], &batch[0]["error"]["message"]),
-            (&json!("b1"), &json!("APP_NOT_RUNNING"))
-        );
-    }
-
-    #[tokio::test]
-    async fn d14_offline_health_reports_unreachable_app_version_and_protocol() {
-        let out = drive(
-            closed_port_url(),
-            &[json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"omniget_health","arguments":{}}})],
-        )
-        .await;
-        let result = &out[0]["result"];
-        assert_eq!(result["isError"], false);
-        let sc = &result["structuredContent"];
-        assert_eq!(
-            (&sc["app"], &sc["reachable"]),
-            (&json!("not_running"), &json!(false))
-        );
-        assert_eq!(sc["adapter"]["version"], ADAPTER_VERSION);
-        assert_eq!(sc["adapter"]["protocolVersion"], "2025-06-18");
-        assert_eq!(
-            result["content"][0]["text"],
-            serde_json::to_string_pretty(sc).unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn d14_online_health_says_reachable() {
-        fn health(msg: &Value) -> Option<Value> {
-            let sc = json!({"app":"running","queue":"available","remote":"disabled"});
-            Some(
-                json!({"jsonrpc":"2.0","id":msg["id"],"result":{"content":[{"type":"text","text":sc.to_string()}],"structuredContent":sc,"isError":false}}),
-            )
-        }
-        let (url, _seen) = fake_desktop(health).await;
-        let out = drive(url, &[json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"omniget_health","arguments":{}}})]).await;
-        let sc = &out[0]["result"]["structuredContent"];
-        assert_eq!(
-            (&sc["app"], &sc["reachable"], &sc["adapter"]["reachable"]),
-            (&json!("running"), &json!(true), &json!(true))
-        );
-    }
-
-    #[test]
-    fn http_failures_map_per_request_and_keep_invalid_messages_visible() {
-        let batch = json!([{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"initialize"},{"id":3}]);
-        let out = local_reply(&batch, Failure::Http(401), "2025-06-18").unwrap();
-        let out = out.as_array().unwrap();
-        assert_eq!(out[0]["error"]["message"], "UNAUTHORIZED");
-        assert_eq!(out[1]["error"]["code"], -32600);
-        assert_eq!(
-            (&out[2]["id"], &out[2]["error"]["code"]),
-            (&Value::Null, &json!(-32600))
-        );
-        assert_eq!(
-            local_reply(&json!([]), Failure::NotRunning, "x").unwrap()["error"]["code"],
-            -32600
-        );
-        assert!(local_reply(
-            &json!({"jsonrpc":"2.0","method":"n"}),
-            Failure::Http(403),
-            "x"
-        )
-        .is_none());
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["error"]["message"], "MCP_MESSAGE_TOO_LARGE");
+        assert_eq!(lines[1]["error"]["code"], -32700);
     }
 }

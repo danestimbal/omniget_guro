@@ -22,6 +22,17 @@ impl DirectFileDownloader {
     }
 }
 
+#[cfg(test)]
+fn free_output_path(wanted: std::path::PathBuf) -> std::path::PathBuf {
+    let mut candidate = wanted.clone();
+    let mut n = 2;
+    while candidate.exists() {
+        candidate = crate::core::global_dl::jobs::numbered(&wanted, n);
+        n += 1;
+    }
+    candidate
+}
+
 fn filename_from_url(url: &str) -> String {
     url::Url::parse(url)
         .ok()
@@ -41,35 +52,107 @@ fn filename_from_url(url: &str) -> String {
         .unwrap_or_else(|| "download".to_string())
 }
 
-async fn probe_client() -> Option<reqwest::Client> {
-    http_client::apply_global_proxy(reqwest::Client::builder())
+fn can_probe(url: &url::Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Domain(host)) => {
+            let host = host.trim_end_matches('.');
+            host.contains('.') && !host.ends_with(".localhost") && !host.ends_with(".local")
+        }
+        Some(url::Host::Ipv4(ip)) => crate::core::egress::is_public(ip.into()),
+        Some(url::Host::Ipv6(ip)) => crate::core::egress::is_public(ip.into()),
+        None => false,
+    }
+}
+
+fn shared_probe_client() -> Option<reqwest::Client> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(u64, reqwest::Client)>>> =
+        std::sync::OnceLock::new();
+    let epoch = http_client::client_epoch();
+    let mut slot = CACHE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_epoch, ref client)) = *slot {
+        if cached_epoch == epoch {
+            return Some(client.clone());
+        }
+    }
+    let client = http_client::apply_global_proxy(reqwest::Client::builder())
+        .dns_resolver(std::sync::Arc::new(http_client::PublicResolver))
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(std::time::Duration::from_secs(60))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 || !can_probe(attempt.url()) {
+                attempt.error("disallowed probe redirect")
+            } else {
+                attempt.follow()
+            }
+        }))
         .timeout(std::time::Duration::from_secs(10))
         .build()
-        .ok()
+        .ok()?;
+    *slot = Some((epoch, client.clone()));
+    Some(client)
 }
 
-async fn probe_file(url: &str) -> Option<crate::core::http_fetcher::RemoteProbe> {
-    let client = probe_client().await?;
-    crate::core::http_fetcher::probe_remote(&client, url, None, std::time::Duration::from_secs(8))
-        .await
-        .ok()
+type DirectClientEntry = (u64, Option<String>, reqwest::Client);
+
+fn shared_direct_client(user_agent: Option<&str>) -> anyhow::Result<reqwest::Client> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<DirectClientEntry>>> =
+        std::sync::OnceLock::new();
+    let epoch = http_client::client_epoch();
+    let ua_key = user_agent.map(str::to_string);
+    let mut slot = CACHE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_epoch, ref cached_ua, ref client)) = *slot {
+        if cached_epoch == epoch && cached_ua == &ua_key {
+            return Ok(client.clone());
+        }
+    }
+    let mut builder = http_client::apply_global_proxy(reqwest::Client::builder())
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .pool_max_idle_per_host(32)
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .tcp_keepalive(std::time::Duration::from_secs(30));
+    if let Some(ua) = user_agent {
+        builder = builder.user_agent(ua);
+    }
+    let client = builder
+        .build()
+        .map_err(|e| anyhow!("Failed to build HTTP client: {}", e))?;
+    *slot = Some((epoch, ua_key, client.clone()));
+    Ok(client)
 }
 
-/// Extensões de página: nunca vale sondar, é HTML.
+pub async fn probe_file(url: &str) -> Option<crate::core::http_fetcher::RemoteProbe> {
+    let target = url::Url::parse(url).ok().filter(can_probe)?;
+    let client = shared_probe_client()?;
+    crate::core::http_fetcher::probe_remote(
+        &client,
+        target.as_str(),
+        None,
+        std::time::Duration::from_secs(8),
+    )
+    .await
+    .ok()
+}
+
 const PAGE_EXTENSIONS: &[&str] = &[
     "html", "htm", "php", "asp", "aspx", "jsp", "jspx", "xhtml", "shtml", "cgi", "do", "action",
     "xml", "json", "js", "css", "rss", "atom",
 ];
 
-/// Tamanho a partir do qual um `Content-Type` que não é página vira arquivo
-/// direto mesmo com extensão desconhecida.
 const DIRECT_FILE_MIN_BYTES: u64 = 1024 * 1024;
 
-/// A URL tem uma extensão que não decide nada sozinha (`.bin`, `.dat`, `.xyz`)?
-///
-/// Só essas valem uma sondagem: extensão de página é HTML, extensão de mídia
-/// já vai para o downloader direto do generic, e sem extensão a chance de ser
-/// página é grande demais para pagar um `HEAD` em toda URL colada.
 pub fn has_unknown_extension(url_str: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url_str) else {
         return false;
@@ -108,9 +191,6 @@ fn is_page_content_type(ct: &str) -> bool {
         || ct.starts_with("application/xml")
 }
 
-/// Decide, a partir do que o servidor respondeu, se a URL é um arquivo para
-/// baixar como está: qualquer coisa que não seja página e tenha tamanho de
-/// arquivo (ou `Content-Disposition: attachment`).
 pub fn probe_says_direct_file(
     content_type: Option<&str>,
     content_length: Option<u64>,
@@ -133,11 +213,6 @@ fn direct_probe_cache(
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// Sonda uma URL de extensão desconhecida (B4): `HEAD` (ou `GET` de 1 byte)
-/// com timeout curto; `Content-Type` fora de página e tamanho ≥ 1 MiB ⇒ é
-/// arquivo direto e vai para o `HttpFetcher` segmentado em vez de esperar o
-/// generic extractor do yt-dlp. O resultado fica em cache por 10 minutos
-/// porque o preview e o enfileiramento perguntam a mesma coisa em sequência.
 pub async fn looks_like_direct_file(url: &str) -> bool {
     if !has_unknown_extension(url) {
         return false;
@@ -157,7 +232,7 @@ pub async fn looks_like_direct_file(url: &str) -> bool {
         ),
         _ => false,
     };
-    tracing::debug!("[direct_file] probe {} → direct_file={}", url, hit);
+    tracing::debug!("[direct_file] probe direct_file={}", hit);
     if let Ok(mut cache) = direct_probe_cache().lock() {
         cache.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(600));
         cache.insert(url.to_string(), (std::time::Instant::now(), hit));
@@ -176,14 +251,20 @@ impl PlatformDownloader for DirectFileDownloader {
     }
 
     async fn get_media_info(&self, url: &str) -> anyhow::Result<MediaInfo> {
-        let probe = probe_file(url).await;
-        let title = probe
-            .as_ref()
-            .and_then(|p| p.filename.clone())
-            .map(|n| sanitize_filename::sanitize(&n))
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| filename_from_url(url));
-        let file_size_bytes = probe.as_ref().and_then(|p| p.content_length);
+        let inferred = filename_from_url(url);
+        let (title, file_size_bytes) = if inferred != "download" {
+            // Skip redundant HEAD RTT when the URL already yields a concrete filename; Connection 0 probes live.
+            (inferred, None)
+        } else {
+            let probe = probe_file(url).await;
+            let title = probe
+                .as_ref()
+                .and_then(|p| p.filename.clone())
+                .map(|n| sanitize_filename::sanitize(&n))
+                .filter(|n| !n.is_empty())
+                .unwrap_or(inferred);
+            (title, probe.as_ref().and_then(|p| p.content_length))
+        };
 
         Ok(MediaInfo {
             title,
@@ -218,20 +299,32 @@ impl PlatformDownloader for DirectFileDownloader {
             .filter(|u| !u.is_empty())
             .ok_or_else(|| anyhow!("No URL available"))?;
 
-        let filename = sanitize_filename::sanitize(&info.title);
+        let filename = crate::core::conflict::sanitize_windows_reserved(&info.title);
         let filename = if filename.is_empty() {
             filename_from_url(file_url)
         } else {
             filename
         };
-        let output_path = opts.output_dir.join(&filename);
-
-        let mut builder = http_client::apply_global_proxy(reqwest::Client::builder())
-            .connect_timeout(std::time::Duration::from_secs(30));
-
-        if let Some(ua) = opts.user_agent.as_deref() {
-            builder = builder.user_agent(ua);
-        }
+        let policy = opts.conflict_policy.unwrap_or_default();
+        let output_path = match crate::core::conflict::resolve_output_path(
+            opts.output_dir.join(&filename),
+            policy,
+        ) {
+            crate::core::conflict::ConflictResolution::SkipExisting(existing) => {
+                let bytes = tokio::fs::metadata(&existing)
+                    .await
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let _ = progress.send(ProgressUpdate::percent(100.0)).await;
+                return Ok(DownloadResult {
+                    file_path: existing,
+                    file_size_bytes: bytes,
+                    duration_seconds: 0.0,
+                    torrent_id: None,
+                });
+            }
+            crate::core::conflict::ConflictResolution::UsePath(p) => p,
+        };
 
         let jar =
             crate::core::cookie_parser::load_extension_cookies_for_url(file_url).or_else(|| {
@@ -239,13 +332,23 @@ impl PlatformDownloader for DirectFileDownloader {
                     .as_deref()
                     .and_then(crate::core::cookie_parser::load_extension_cookies_for_url)
             });
-        if let Some(jar) = jar {
-            builder = builder.cookie_provider(jar);
-        }
 
-        let client = builder
-            .build()
-            .map_err(|e| anyhow!("Failed to build HTTP client: {}", e))?;
+        let client = if let Some(jar) = jar {
+            let mut builder = http_client::apply_global_proxy(reqwest::Client::builder())
+                .connect_timeout(std::time::Duration::from_secs(30))
+                .pool_max_idle_per_host(32)
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .tcp_keepalive(std::time::Duration::from_secs(30))
+                .cookie_provider(jar);
+            if let Some(ua) = opts.user_agent.as_deref() {
+                builder = builder.user_agent(ua);
+            }
+            builder
+                .build()
+                .map_err(|e| anyhow!("Failed to build HTTP client: {}", e))?
+        } else {
+            shared_direct_client(opts.user_agent.as_deref())?
+        };
 
         let mut headers = reqwest::header::HeaderMap::new();
         if let Some(ref r) = opts.referer {
@@ -265,15 +368,19 @@ impl PlatformDownloader for DirectFileDownloader {
         }
         http_client::inject_ua_header(&mut headers, opts.user_agent.as_deref());
 
-        let bytes = direct_downloader::download_direct_with_headers(
+        let bytes = direct_downloader::download_direct_with_options(
             &client,
             file_url,
             &output_path,
-            progress,
+            progress.clone(),
             Some(headers),
             Some(&opts.cancel_token),
+            opts.pause_flag.clone(),
+            opts.preserve_last_modified,
         )
         .await?;
+        let (output_path, bytes) =
+            crate::core::ytdlp::finish_direct_video(output_path, bytes, Some(&progress)).await;
 
         Ok(DownloadResult {
             file_path: output_path,
@@ -289,6 +396,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn automatic_probes_and_redirects_require_public_http_targets() {
+        assert!(can_probe(
+            &"https://example.org/file?part=3".parse().unwrap()
+        ));
+        for url in [
+            "file:///report.pdf",
+            "http://localhost/",
+            "http://server.local/",
+            "http://127.0.0.1/",
+            "http://[::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "https://user@example.org/",
+        ] {
+            assert!(!can_probe(&url.parse().unwrap()), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_finished_file_with_the_same_name_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let wanted = dir.path().join("report.pdf");
+        assert_eq!(free_output_path(wanted.clone()), wanted);
+
+        std::fs::write(&wanted, b"first").unwrap();
+        let second = dir.path().join("report (2).pdf");
+        assert_eq!(free_output_path(wanted.clone()), second);
+
+        std::fs::write(&second, b"second").unwrap();
+        assert_eq!(free_output_path(wanted), dir.path().join("report (3).pdf"));
+    }
+
+    #[test]
     fn unknown_extension_is_the_only_case_worth_probing() {
         assert!(has_unknown_extension(
             "https://nbg1-speed.hetzner.com/100MB.xyz"
@@ -296,7 +435,6 @@ mod tests {
         assert!(has_unknown_extension(
             "https://example.com/files/blob.abc123"
         ));
-        // página, mídia e arquivo conhecido já se decidem sozinhos
         assert!(!has_unknown_extension("https://example.com/index.html"));
         assert!(!has_unknown_extension("https://example.com/video.mp4"));
         assert!(!has_unknown_extension("https://example.com/archive.zip"));

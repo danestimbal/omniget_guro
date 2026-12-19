@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "GuroHub Video Downloader",
-  "version": "0.10.1",
+  "version": "1.0.4",
   "identifier": "com.gurohub.videodownloader",
   "build": {
-    "beforeDevCommand": "node scripts/mcp/build-worker.mjs --debug && pnpm dev",
+    "beforeDevCommand": "node browser-extension/sync.mjs && node scripts/mcp/build-worker.mjs --debug && pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "node scripts/mcp/build-worker.mjs && pnpm build",
+    "beforeBuildCommand": "node browser-extension/sync.mjs && node scripts/mcp/build-worker.mjs && pnpm build",
     "frontendDist": "../build"
   },
   "app": {
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "GuroHub Video Downloader",
+        "title": "GuroHub",
         "width": 1100,
         "height": 720,
         "minWidth": 800,
@@ -28,20 +28,16 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": {
-          "allow": [
-            "**"
-          ],
-          "deny": [],
-          "requireLiteralLeadingDot": false
-        }
+        "scope": [
+          "$APPDATA/canvas/**"
+        ]
       }
     },
     "macOSPrivateApi": true
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYyOTlEMzE0MUJDMkREMTkKUldRWjNjSWJGTk9aWWtnazV5aTdTNTZ4dk93TVh3cUpxSWlpclRXNjlwYXA1ZXdrdlZsYUxQYzkK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVBMUREMkJDOERBOEJCOEEKUldTS3U2aU52TklkV2s5UW9LcXNyVEt3MnhLSVpwaWRjVnF0aU1yd29WeVdFSVlOMm5jRGxGMVkK",
       "endpoints": [
         "https://github.com/danestimbal/omniget_guro/releases/latest/download/latest.json"
       ]
@@ -57,6 +53,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "GuroHub",
+    "copyright": "Copyright (C) OmniGet contributors. GPL-3.0",
+    "category": "Utility",
+    "shortDescription": "Download videos and courses and run coding agents on a canvas",
+    "homepage": "https://github.com/danestimbal/omniget_guro",
     "createUpdaterArtifacts": false,
     "resources": {
       "../browser-extension/chrome/": "browser-extension/chrome/",
@@ -75,17 +76,34 @@
     },
     "linux": {
       "deb": {
-        "depends": [
-          "libasound2"
-        ],
-        "desktopTemplate": "./desktop.template"
+        "desktopTemplate": "./desktop.template",
+        "depends": ["xdg-utils"],
+        "files": {
+          "/usr/share/polkit-1/actions/wtf.tonho.omniget.washmybelly.policy": "linux/wtf.tonho.omniget.washmybelly.policy"
+        }
       },
       "rpm": {
-        "desktopTemplate": "./desktop.template"
+        "desktopTemplate": "./desktop.template",
+        "depends": ["xdg-utils"],
+        "files": {
+          "/usr/share/polkit-1/actions/wtf.tonho.omniget.washmybelly.policy": "linux/wtf.tonho.omniget.washmybelly.policy"
+        }
       }
     },
     "externalBin": [
-      "binaries/omniget-worker"
+      "binaries/omniget-worker",
+      "binaries/omniget-elevate",
+      "binaries/omniget-hook"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "torrent"
+        ],
+        "name": "BitTorrent File",
+        "mimeType": "application/x-bittorrent",
+        "role": "Viewer"
+      }
     ]
   }
 }

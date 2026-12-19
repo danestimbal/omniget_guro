@@ -8,10 +8,10 @@ use omniget_core::core::ytdlp;
 use omniget_core::models::media::{DownloadOptions, MediaInfo};
 use omniget_core::models::settings::ProxySettings;
 use omniget_core::platforms::{
-    BilibiliDownloader, BlueskyDownloader, DirectFileDownloader, DouyinDownloader,
-    GenericYtdlpDownloader, InstagramDownloader, P2pDownloader, PinterestDownloader,
-    PlatformDownloader, RedditDownloader, ThreadsDownloader, TikTokDownloader,
-    TwitchClipsDownloader, TwitterDownloader, VimeoDownloader, YouTubeDownloader,
+    ArxivDownloader, BilibiliDownloader, BlueskyDownloader, DirectFileDownloader, DouyinDownloader,
+    GenericYtdlpDownloader, GitHubReleaseDownloader, HuggingFaceDownloader, InstagramDownloader,
+    P2pDownloader, PinterestDownloader, PlatformDownloader, RedditDownloader, ThreadsDownloader,
+    TikTokDownloader, TwitchClipsDownloader, TwitterDownloader, VimeoDownloader, YouTubeDownloader,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -19,9 +19,10 @@ use crate::reporter;
 
 pub fn init_cli_runtime(proxy: Option<&str>) -> Result<()> {
     init_cookie_provider();
+    init_video_compatibility();
 
     if let Some(proxy_url) = proxy {
-        http_client::init_proxy(parse_proxy(proxy_url)?);
+        http_client::pin_proxy(parse_proxy(proxy_url)?);
     } else {
         http_client::init_proxy(ProxySettings::default());
     }
@@ -33,6 +34,20 @@ fn init_cookie_provider() {
     ytdlp::set_global_cookie_file_fn(|| {
         reporter::default_cookie_path().map(|path| path.to_string_lossy().to_string())
     });
+}
+
+fn init_video_compatibility() {
+    ytdlp::set_compatible_video_fn(|| {
+        omniget_core::core::paths::app_data_dir()
+            .and_then(|dir| std::fs::read_to_string(dir.join("settings.json")).ok())
+            .is_some_and(|raw| compatible_video_setting(&raw))
+    });
+}
+
+fn compatible_video_setting(settings_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(settings_json)
+        .ok()
+        .is_some_and(|v| v["app_settings"]["download"]["video_compatibility"] == "compatible")
 }
 
 fn parse_proxy(raw: &str) -> Result<ProxySettings> {
@@ -75,6 +90,7 @@ fn parse_proxy(raw: &str) -> Result<ProxySettings> {
         port,
         username,
         password,
+        bypass_system_proxy: false,
     })
 }
 
@@ -92,7 +108,11 @@ pub fn core_platform_registry() -> PlatformRegistry {
     registry.register(Arc::new(VimeoDownloader::new()));
     registry.register(Arc::new(BilibiliDownloader::new()));
     registry.register(Arc::new(DouyinDownloader::new()));
+    registry.register(Arc::new(ArxivDownloader::new()));
+    registry.register(Arc::new(HuggingFaceDownloader::new()));
+    registry.register(Arc::new(GitHubReleaseDownloader::new()));
     registry.register(Arc::new(P2pDownloader::new()));
+    registry.register(Arc::new(omniget_core::platforms::FtpDownloader::new()));
     registry.register(Arc::new(DirectFileDownloader::new()));
     registry.register(Arc::new(GenericYtdlpDownloader::new()));
     registry
@@ -165,5 +185,37 @@ pub fn download_options(
         torrent_files: None,
         torrent_auto_trackers: true,
         torrent_upnp: false,
+        torrent_stop_seeding: false,
+        playlist_number_files: false,
+        pause_flag: None,
+        conflict_policy: None,
+        preserve_last_modified: true,
+        torrent_seed_ratio_limit: 0.0,
+        torrent_seed_time_limit_minutes: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compatible_video_setting;
+
+    #[test]
+    fn the_cli_follows_the_video_format_chosen_in_the_app() {
+        assert!(compatible_video_setting(
+            r#"{"app_settings":{"download":{"video_compatibility":"compatible"}}}"#
+        ));
+        assert!(!compatible_video_setting(
+            r#"{"app_settings":{"download":{"video_compatibility":"best"}}}"#
+        ));
+    }
+
+    #[test]
+    fn missing_or_broken_settings_mean_best_quality() {
+        assert!(!compatible_video_setting(
+            r#"{"app_settings":{"download":{}}}"#
+        ));
+        assert!(!compatible_video_setting("{}"));
+        assert!(!compatible_video_setting("not json"));
+        assert!(!compatible_video_setting(""));
     }
 }

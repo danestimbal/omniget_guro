@@ -20,37 +20,22 @@ const SHORTCODE_ALPHABET: &[u8] =
 pub struct InstagramDownloader {
     client: reqwest::Client,
     redirect_client: reqwest::Client,
-    /// Extension cookies for instagram.com were loaded into `client`. The
-    /// mobile API answers `login_required` (HTTP 403) to anonymous calls even
-    /// for public posts (measured 26/09), so it is only tried with a session.
     has_session: bool,
 }
 
-/// What the /embed/captioned/ page said about a post.
 enum EmbedOutcome {
-    /// contextJSON or additionalData with the post.
     Data(serde_json::Value),
-    /// The embed rendered its "broken media" card (`contextJSON: null`):
-    /// Instagram refuses to embed the post without a login.
     Broken,
-    /// Neither marker: an unknown shell; says nothing about the post.
     Missing,
 }
 
-/// What the logged-out /p/{id}/ page says about the post.
 #[derive(Debug, PartialEq)]
 enum PostPage {
-    /// Login form or the SSR error page with no og:* tags: Instagram hides
-    /// the post from anonymous visitors (private, age-gated or removed).
     Hidden,
-    /// A single-video post whose og:video is on the page.
     Video(String),
-    /// A post page with nothing we can take directly.
     Visible,
 }
 
-/// Metadata requests only; a stalled page must not hold the cascade for the
-/// client's 120 s download timeout.
 const META_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 enum InstagramMedia {
@@ -118,9 +103,6 @@ impl InstagramDownloader {
         }
     }
 
-    /// Numeric media id (pk) of a shortcode: base-64 digits in Instagram's
-    /// alphabet (gallery-dl instagram.py:1323 id_from_shortcode, yt-dlp
-    /// instagram.py:37 _id_to_pk). Private shortcodes carry a 28-char suffix.
     fn media_id_from_shortcode(shortcode: &str) -> Option<u64> {
         let code = if shortcode.len() > 28 {
             &shortcode[..shortcode.len() - 28]
@@ -227,9 +209,6 @@ impl InstagramDownloader {
             || (lower.contains("\"require_login\"") && lower.contains("true"))
     }
 
-    /// The post page is the login form. A logged-out public post page also
-    /// links to /accounts/login and mentions "loginPage" (26/09, 939 KB), so
-    /// the text markers only count when the GQL tokens are absent.
     fn is_login_wall(final_path: &str, html: &str) -> bool {
         if final_path.starts_with("/accounts/login") {
             return true;
@@ -238,9 +217,6 @@ impl InstagramDownloader {
         !has_tokens && Self::is_login_redirect(html)
     }
 
-    /// The logged-out /p/{id}/ page: (final path, html). It carries the GQL
-    /// tokens and, for a visible video, og:video; for a post hidden from
-    /// anonymous visitors it is Instagram's error page.
     async fn fetch_post_page(&self, post_id: &str) -> anyhow::Result<(String, String)> {
         let url = format!("https://www.instagram.com/p/{}/", post_id);
 
@@ -265,14 +241,10 @@ impl InstagramDownloader {
         Ok((final_path, html))
     }
 
-    /// What the logged-out post page says about the post.
     fn post_page_verdict(final_path: &str, html: &str, reel_hint: bool) -> PostPage {
         if Self::is_login_wall(final_path, html) {
             return PostPage::Hidden;
         }
-        // Route config of the SSR page (26/09): a visible post renders
-        // "postPage"; /p/BkfuX9UB-eK (login-locked) renders "httpErrorPage"
-        // with page_type MEDIA and no og:* tags at all.
         if html.contains("\"pageID\":\"httpErrorPage\"") && !html.contains("property=\"og:") {
             return PostPage::Hidden;
         }
@@ -286,9 +258,6 @@ impl InstagramDownloader {
             )
             .map(|v| v.replace("&amp;", "&"))
         };
-        // og:video only names the first video: trust it for single-video
-        // posts (reel/tv URL, or the page's canonical is a reel), never for a
-        // /p/ post that may be a carousel.
         let canonical_reel = Self::regex_extract(r#"<link rel="canonical" href="([^"]+)""#, html)
             .map(|c| c.contains("/reel/") || c.contains("/tv/"))
             .unwrap_or(false);
@@ -306,7 +275,7 @@ impl InstagramDownloader {
         let html = html.to_string();
         if Self::is_login_wall(final_path, &html) {
             return Err(anyhow!(
-                "Instagram redirecionou para login — post pode ser privado"
+                "Instagram redirected to login; the post may not be public"
             ));
         }
 
@@ -455,15 +424,6 @@ impl InstagramDownloader {
         })
     }
 
-    /// `Ok(None)`: GQL answered and the post has no media for this session
-    /// (`xdt_shortcode_media: null`), which is how a login-locked post looks.
-    #[cfg(test)]
-    async fn request_gql(&self, post_id: &str) -> anyhow::Result<Option<serde_json::Value>> {
-        let (path, html) = self.fetch_post_page(post_id).await?;
-        let params = Self::gql_params_from_page(&path, &html)?;
-        self.request_gql_with(post_id, &params).await
-    }
-
     async fn request_gql_with(
         &self,
         post_id: &str,
@@ -547,7 +507,7 @@ impl InstagramDownloader {
             .await?;
 
         if !response.status().is_success() {
-            return Err(anyhow!("Instagram GQL retornou HTTP {}", response.status()));
+            return Err(anyhow!("Instagram GQL returned HTTP {}", response.status()));
         }
 
         let json: serde_json::Value = response.json().await?;
@@ -567,8 +527,6 @@ impl InstagramDownloader {
         }
     }
 
-    /// cobalt instagram.js:125-136: i.instagram.com/api/v1/media/{id}/info/
-    /// with the Android app headers (instagram.js:14-24).
     async fn request_mobile_api(&self, media_id: u64) -> anyhow::Result<serde_json::Value> {
         let response = self
             .client
@@ -607,16 +565,31 @@ impl InstagramDownloader {
     }
 
     fn first_image(item: &serde_json::Value) -> Option<String> {
-        item.pointer("/image_versions2/candidates/0/url")
-            .and_then(|u| u.as_str())
+        item.pointer("/image_versions2/candidates")
+            .and_then(|c| c.as_array())
+            .and_then(|c| {
+                c.iter()
+                    .find_map(|v| v["url"].as_str().filter(|url| !url.is_empty()))
+            })
+            .or_else(|| item["display_url"].as_str().filter(|url| !url.is_empty()))
+            .or_else(|| {
+                item["display_resources"]
+                    .as_array()?
+                    .iter()
+                    .rev()
+                    .find_map(|v| v["src"].as_str().filter(|url| !url.is_empty()))
+            })
             .map(str::to_string)
     }
 
-    /// cobalt instagram.js extractNewPost: items[0] of the mobile API.
     fn extract_media_from_mobile(json: &serde_json::Value) -> anyhow::Result<InstagramMedia> {
         let item = json
             .pointer("/items/0")
             .ok_or_else(|| anyhow!("Instagram mobile API answer has no items"))?;
+        Self::extract_mobile_item(item)
+    }
+
+    fn extract_mobile_item(item: &serde_json::Value) -> anyhow::Result<InstagramMedia> {
         if let Some(carousel) = item.get("carousel_media").and_then(|c| c.as_array()) {
             let items: Vec<CarouselItem> = carousel
                 .iter()
@@ -633,6 +606,13 @@ impl InstagramDownloader {
                     })
                 })
                 .collect();
+            if items.len() != carousel.len()
+                || item["carousel_media_count"]
+                    .as_u64()
+                    .is_some_and(|n| n > items.len() as u64)
+            {
+                return Err(anyhow!("Incomplete Instagram carousel"));
+            }
             if !items.is_empty() {
                 return Ok(InstagramMedia::Carousel { items });
             }
@@ -659,9 +639,6 @@ impl InstagramDownloader {
         )
     }
 
-    /// Strong evidence only: the embed rendered its broken-media card AND the
-    /// post page itself is the login form or the error page. A broken embed
-    /// alone is not enough (owners can disable embedding).
     fn hidden_without_login(embed_broken: bool, page: &PostPage, has_session: bool) -> bool {
         embed_broken && !has_session && *page == PostPage::Hidden
     }
@@ -752,18 +729,24 @@ impl InstagramDownloader {
                             .unwrap_or(false);
 
                         let url = if is_video {
-                            node.get("video_url").and_then(|v| v.as_str())
+                            node["video_url"]
+                                .as_str()
+                                .filter(|url| !url.is_empty())
+                                .map(str::to_string)
                         } else {
-                            node.get("display_url").and_then(|v| v.as_str())
+                            Self::first_image(node)
                         }?;
-
-                        Some(CarouselItem {
-                            url: url.to_string(),
-                            is_video,
-                        })
+                        Some(CarouselItem { url, is_video })
                     })
                     .collect();
 
+                if items.len() != edges.len()
+                    || sidecar["count"]
+                        .as_u64()
+                        .is_some_and(|n| n > items.len() as u64)
+                {
+                    return Err(anyhow!("Incomplete Instagram carousel"));
+                }
                 if !items.is_empty() {
                     return Ok(InstagramMedia::Carousel { items });
                 }
@@ -813,6 +796,14 @@ impl InstagramDownloader {
             return Some(url);
         }
         if let Some(page_url) = opts.page_url.as_deref() {
+            let page = url::Url::parse(page_url).ok()?;
+            if !matches!(page.scheme(), "http" | "https")
+                || !page
+                    .host_str()
+                    .is_some_and(|host| host == "instagram.com" || host.ends_with(".instagram.com"))
+            {
+                return None;
+            }
             if Self::extract_post_id(page_url).is_some() {
                 return Some(page_url.to_string());
             }
@@ -821,6 +812,25 @@ impl InstagramDownloader {
             }
         }
         None
+    }
+
+    fn ytdlp_target(info: &MediaInfo, opts: &DownloadOptions) -> Option<String> {
+        let quality = info.available_qualities.first()?;
+        if quality.format == "ytdlp" {
+            return Some(quality.url.clone());
+        }
+        let audio_only = opts.download_mode.as_deref() == Some("audio");
+        let manual = opts.format_id.as_deref().is_some_and(|id| !id.is_empty());
+        if !(audio_only || manual)
+            || info.media_type != MediaType::Video
+            || quality.format != "mp4"
+            || info.available_qualities.len() != 1
+        {
+            return None;
+        }
+        // The native MP4 path saves the entire file and cannot select tracks.
+        Self::resolve_fallback_post_url(info, opts)
+            .or_else(|| audio_only.then(|| quality.url.clone()))
     }
 
     fn is_html_block_error(err: &anyhow::Error) -> bool {
@@ -857,6 +867,17 @@ impl InstagramDownloader {
     }
 
     fn extract_media_from_embed(data: &serde_json::Value) -> anyhow::Result<InstagramMedia> {
+        for media in [data, &data["media"]] {
+            if media["carousel_media"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            {
+                return Self::extract_mobile_item(media);
+            }
+            if media.pointer("/edge_sidecar_to_children/edges").is_some() {
+                return Self::extract_media_from_gql(media);
+            }
+        }
         if let Some(video_url) = data.get("gql_data").and_then(|g| {
             g.get("shortcode_media")
                 .or_else(|| g.get("xdt_shortcode_media"))
@@ -884,6 +905,60 @@ impl InstagramDownloader {
         }
 
         Err(anyhow!("No media found in embed"))
+    }
+
+    async fn download_carousel<'a, F>(
+        info: &'a MediaInfo,
+        opts: &DownloadOptions,
+        progress: &mpsc::Sender<ProgressUpdate>,
+        mut save: impl FnMut(&'a VideoQuality, std::path::PathBuf) -> F,
+    ) -> anyhow::Result<DownloadResult>
+    where
+        F: std::future::Future<Output = anyhow::Result<u64>>,
+    {
+        let base = sanitize_filename::sanitize(&info.title);
+        let count = info.available_qualities.len();
+        if base.is_empty() || count < 2 {
+            return Err(anyhow!("Invalid Instagram carousel"));
+        }
+        tokio::fs::create_dir_all(&opts.output_dir).await?;
+        let mut folder = opts.output_dir.join(&base);
+        let mut suffix = 1;
+        loop {
+            match tokio::fs::create_dir(&folder).await {
+                Ok(()) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && suffix <= 1000 => {
+                    folder = opts.output_dir.join(format!("{base} ({suffix})"));
+                    suffix += 1;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let mut total_bytes = 0u64;
+        for (i, quality) in info.available_qualities.iter().enumerate() {
+            let index = i + 1;
+            let extension = if quality.format == "mp4" {
+                "mp4"
+            } else {
+                "jpg"
+            };
+            let output = folder.join(format!("{index:02}.{extension}"));
+            match save(quality, output).await {
+                Ok(bytes) => total_bytes = total_bytes.saturating_add(bytes),
+                Err(error) => {
+                    let _ = tokio::fs::remove_dir(&folder).await;
+                    return Err(anyhow!("Instagram carousel item {index}/{count}: {error}"));
+                }
+            }
+            let percent = index as f64 * 100.0 / count as f64;
+            let _ = progress.send(ProgressUpdate::percent(percent)).await;
+        }
+        Ok(DownloadResult {
+            file_path: folder,
+            file_size_bytes: total_bytes,
+            duration_seconds: 0.0,
+            torrent_id: None,
+        })
     }
 }
 
@@ -927,12 +1002,7 @@ impl PlatformDownloader for InstagramDownloader {
 
         let filename_base = format!("instagram_{}", post_id);
 
-        // cobalt getPost order (instagram.js:416-451): mobile API, embed, GQL,
-        // each only while the previous one found nothing; yt-dlp last. Every
-        // native failure is kept for the operator log.
         let is_reel = Self::is_reel_url(url);
-        // A Reel whose metadata only has display_url got the cover image,
-        // not the video: keep looking.
         let usable = |m: &InstagramMedia| {
             !(is_reel
                 && matches!(
@@ -986,10 +1056,6 @@ impl PlatformDownloader for InstagramDownloader {
             match self.fetch_post_page(&post_id).await {
                 Ok((path, html)) => {
                     let verdict = Self::post_page_verdict(&path, &html, reel_hint);
-                    // Embed card "broken" + the post page is Instagram's error
-                    // page: hidden from anonymous visitors. yt-dlp reaches the
-                    // same "empty media response ... login" verdict ~12 s
-                    // later (bench 26/09, /tv/BkfuX9UB-eK).
                     if Self::hidden_without_login(embed_broken, &verdict, self.has_session) {
                         tracing::warn!(
                             "[instagram] {} hidden from anonymous visitors: {}; post page is the error page",
@@ -1021,8 +1087,6 @@ impl PlatformDownloader for InstagramDownloader {
             }
         }
 
-        // Anonymous GQL answers 401 even for public posts (26/09); the
-        // logged-out page of a single-video post still names its mp4.
         if media.is_none() {
             if let Some(v) = page_video {
                 attempts.push("post page: og:video".into());
@@ -1041,9 +1105,6 @@ impl PlatformDownloader for InstagramDownloader {
                     post_id,
                     attempts.join("; ")
                 );
-                // Both web paths answered and both said "nothing without a
-                // login": the same verdict yt-dlp reaches ("empty media
-                // response") after ~12 s more (bench 26/09, /tv/BkfuX9UB-eK).
                 if embed_broken && gql_empty && !self.has_session {
                     return Err(Self::login_locked_error(&post_id));
                 }
@@ -1112,15 +1173,15 @@ impl PlatformDownloader for InstagramDownloader {
         opts: &DownloadOptions,
         progress: mpsc::Sender<ProgressUpdate>,
     ) -> anyhow::Result<DownloadResult> {
-        let count = info.available_qualities.len();
+        let quality = info
+            .available_qualities
+            .first()
+            .ok_or_else(|| anyhow!("No media found in Instagram post"))?;
+        if let Some(target) = Self::ytdlp_target(info, opts) {
+            return Self::ytdlp_download_post(&target, opts, progress).await;
+        }
 
-        if count == 1 {
-            let quality = info.available_qualities.first().unwrap();
-
-            if quality.format == "ytdlp" {
-                return Self::ytdlp_download_post(&quality.url, opts, progress).await;
-            }
-
+        if info.available_qualities.len() == 1 {
             let filename = format!(
                 "{}.{}",
                 sanitize_filename::sanitize(&info.title),
@@ -1143,9 +1204,17 @@ impl PlatformDownloader for InstagramDownloader {
             .await
             {
                 Ok(bytes) => {
+                    let file_path = crate::core::ytdlp::make_direct_download_compatible(
+                        output,
+                        Some(&progress),
+                    )
+                    .await;
+                    let file_size_bytes = std::fs::metadata(&file_path)
+                        .map(|m| m.len())
+                        .unwrap_or(bytes);
                     return Ok(DownloadResult {
-                        file_path: output,
-                        file_size_bytes: bytes,
+                        file_path,
+                        file_size_bytes,
                         duration_seconds: 0.0,
                         torrent_id: None,
                     });
@@ -1165,63 +1234,29 @@ impl PlatformDownloader for InstagramDownloader {
             }
         }
 
-        let mut total_bytes = 0u64;
-        let mut last_path = opts.output_dir.clone();
-
-        for (i, quality) in info.available_qualities.iter().enumerate() {
-            let filename = format!(
-                "{}_{}.{}",
-                sanitize_filename::sanitize(&info.title),
-                i + 1,
-                quality.format,
-            );
-            let output = opts.output_dir.join(&filename);
-            let (tx, _rx) = mpsc::channel(8);
-
+        Self::download_carousel(info, opts, &progress, |quality, output| async move {
+            let (tx, _) = mpsc::channel(1);
             let mut hdr_map = Self::instagram_headers();
             crate::core::http_client::inject_ua_header(&mut hdr_map, opts.user_agent.as_deref());
-            let headers = Some(hdr_map);
-
-            match download_direct_with_headers(
+            let bytes = download_direct_with_headers(
                 &self.client,
                 &quality.url,
                 &output,
                 tx,
-                headers,
+                Some(hdr_map),
                 Some(&opts.cancel_token),
             )
-            .await
-            {
-                Ok(bytes) => {
-                    total_bytes += bytes;
-                    last_path = output;
-
-                    let percent = ((i + 1) as f64 / count as f64) * 100.0;
-                    let _ = progress.send(ProgressUpdate::percent(percent)).await;
-                }
-                Err(e) => {
-                    if Self::is_html_block_error(&e) {
-                        if let Some(post_url) = Self::resolve_fallback_post_url(info, opts) {
-                            tracing::warn!(
-                                "[instagram] carousel item {}/{} returned HTML for {}; falling back to yt-dlp for full post",
-                                i + 1,
-                                count,
-                                post_url
-                            );
-                            return Self::ytdlp_download_post(&post_url, opts, progress).await;
-                        }
-                    }
-                    return Err(e);
-                }
+            .await?;
+            if quality.format != "mp4" {
+                return Ok(bytes);
             }
-        }
-
-        Ok(DownloadResult {
-            file_path: last_path,
-            file_size_bytes: total_bytes,
-            duration_seconds: 0.0,
-            torrent_id: None,
+            let file_path = crate::core::ytdlp::make_direct_download_compatible(output, None).await;
+            Ok(tokio::fs::metadata(file_path)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(bytes))
         })
+        .await
     }
 }
 
@@ -1254,6 +1289,13 @@ mod tests {
             torrent_files: None,
             torrent_auto_trackers: false,
             torrent_upnp: false,
+            torrent_stop_seeding: false,
+            playlist_number_files: false,
+            pause_flag: None,
+            conflict_policy: None,
+            preserve_last_modified: false,
+            torrent_seed_ratio_limit: 0.0,
+            torrent_seed_time_limit_minutes: 0,
         }
     }
 
@@ -1348,7 +1390,7 @@ mod tests {
     #[test]
     fn resolve_fallback_returns_none_when_page_url_not_instagram() {
         let info = make_info("Video by savadgee");
-        let opts = make_opts(Some("https://example.com/foo"));
+        let opts = make_opts(Some("https://example.com/reel/XYZ999/"));
         assert_eq!(
             InstagramDownloader::resolve_fallback_post_url(&info, &opts),
             None
@@ -1366,6 +1408,45 @@ mod tests {
     }
 
     #[test]
+    fn native_video_uses_post_for_audio_or_a_manual_format_only() {
+        let mut info = make_info("instagram_ABC123");
+        info.available_qualities.push(VideoQuality {
+            label: "original".into(),
+            width: 0,
+            height: 0,
+            url: "https://cdn.example/clip.mp4".into(),
+            format: "mp4".into(),
+        });
+        let target = InstagramDownloader::ytdlp_target;
+        let mut opts = make_opts(None);
+        let post = "https://www.instagram.com/p/ABC123/";
+        assert_eq!(target(&info, &opts), None);
+        opts.download_mode = Some("audio".into());
+        assert_eq!(target(&info, &opts).as_deref(), Some(post));
+        opts.download_mode = None;
+        opts.format_id = Some("137+ba/b".into());
+        assert_eq!(target(&info, &opts).as_deref(), Some(post));
+
+        info.title = "old cached title".into();
+        assert_eq!(target(&info, &opts), None);
+        opts.download_mode = Some("audio".into());
+        opts.format_id = None;
+        assert_eq!(
+            target(&info, &opts).as_deref(),
+            Some("https://cdn.example/clip.mp4")
+        );
+        info.title = "instagram_ABC123".into();
+        info.media_type = MediaType::Carousel;
+        assert_eq!(target(&info, &opts), None);
+        info.media_type = MediaType::Photo;
+        info.available_qualities[0].format = "jpg".into();
+        assert_eq!(target(&info, &opts), None);
+        info.available_qualities[0].format = "ytdlp".into();
+        info.available_qualities[0].url = post.into();
+        assert_eq!(target(&info, &opts).as_deref(), Some(post));
+    }
+
+    #[test]
     fn is_html_block_error_matches_direct_downloader_message() {
         let err = anyhow!("Server returned HTML instead of media — URL may have expired");
         assert!(InstagramDownloader::is_html_block_error(&err));
@@ -1377,10 +1458,6 @@ mod tests {
         assert!(!InstagramDownloader::is_html_block_error(&err));
     }
 
-    // Bench 26/09: a logged-out public post page (/p/aye83DjauH/, 939 KB)
-    // links to /accounts/login and has "loginPage" in its bootstrap, but also
-    // carries the GQL tokens. The old check called it a login wall, so the
-    // GQL path was never tried.
     #[test]
     fn public_post_page_with_login_links_is_not_a_login_wall() {
         let html = r#"<a href="/accounts/login/?next=%2Fp%2Faye83DjauH%2F">Log in</a>
@@ -1395,7 +1472,6 @@ mod tests {
             "/accounts/login/",
             "<html></html>"
         ));
-        // No GQL tokens and a login page marker: the page is the login form.
         assert!(InstagramDownloader::is_login_wall(
             "/p/X/",
             r#"<div>"loginPage"</div><a href="/accounts/login/">"#
@@ -1404,7 +1480,6 @@ mod tests {
 
     #[test]
     fn media_id_from_shortcode_matches_gallery_dl_and_yt_dlp() {
-        // util.bdecode with the Instagram alphabet (gallery-dl instagram.py:1323).
         assert_eq!(
             InstagramDownloader::media_id_from_shortcode("aye83DjauH"),
             Some(482584233761418119)
@@ -1413,7 +1488,6 @@ mod tests {
             InstagramDownloader::media_id_from_shortcode("BkfuX9UB-eK"),
             Some(1810369531748018058)
         );
-        // Private-post shortcodes carry a 28-char suffix that is not part of the id.
         let long = format!("aye83DjauH{}", "A".repeat(28));
         assert_eq!(
             InstagramDownloader::media_id_from_shortcode(&long),
@@ -1422,9 +1496,7 @@ mod tests {
         assert_eq!(InstagramDownloader::media_id_from_shortcode("bad!"), None);
     }
 
-    // Captured 26/09 from /p/aye83DjauH/embed/captioned/ (trimmed).
     const EMBED_OK: &str = r#"<script>requireLazy([],function(){s.handle({"define":[],"require":[["PolarisEmbedSimple","init",[],[{"isRichEmbed":true,"isSidecar":false,"isGuideEmbed":false,"isProfileEmbed":false,"contextJSON":"{\"context\":{\"type\":\"GraphVideo\",\"shortcode\":\"aye83DjauH\"},\"gql_data\":{\"shortcode_media\":{\"__typename\":\"GraphVideo\",\"is_video\":true,\"display_url\":\"https://cdn/x.jpg\",\"video_url\":\"https://cdn/x.mp4\"}}}"}]],["Other","init",[],[{}]]]})})</script>"#;
-    // Captured 26/09 from /p/BkfuX9UB-eK/embed/captioned/ (login-locked post).
     const EMBED_BROKEN: &str = r#"<div class="_aa4c"><div class="EmbedBrokenMedia"><div class="ebmLogo"></div></div></div><script>s.handle({"require":[["PolarisEmbedSimple","init",[],[{"isRichEmbed":false,"isSidecar":false,"isGuideEmbed":false,"isProfileEmbed":false,"contextJSON":null}]],["X","init",[],[{}]]]})</script>"#;
 
     #[test]
@@ -1469,8 +1541,142 @@ mod tests {
         assert!(InstagramDownloader::parse_gql_response(&err).is_err());
     }
 
-    // Shape of i.instagram.com/api/v1/media/{id}/info/ items[0]
-    // (cobalt instagram.js:400-413, extractNewPost).
+    #[test]
+    fn embed_prefers_ordered_carousel_children_over_the_cover() -> anyhow::Result<()> {
+        let payload = serde_json::json!({"media":{
+            "display_url":"cover.jpg",
+            "edge_sidecar_to_children":{"edges":[
+                {"node":{"display_url":"first.jpg"}},
+                {"node":{"is_video":true,"video_url":"second.mp4","display_url":"poster.jpg"}},
+                {"node":{"display_url":"last.jpg"}}
+            ]}
+        }});
+        for data in [&payload, &payload["media"]] {
+            let InstagramMedia::Carousel { items } =
+                InstagramDownloader::extract_media_from_embed(data)?
+            else {
+                anyhow::bail!("expected all carousel items");
+            };
+            let media: Vec<_> = items.iter().map(|i| (i.url.as_str(), i.is_video)).collect();
+            assert_eq!(
+                media,
+                [
+                    ("first.jpg", false),
+                    ("second.mp4", true),
+                    ("last.jpg", false)
+                ]
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn carousel_failure_does_not_report_the_last_file_as_a_complete_post(
+    ) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut opts = make_opts(None);
+        opts.output_dir = dir.path().into();
+        let mut info = make_info("instagram_partial");
+        info.media_type = MediaType::Carousel;
+        info.available_qualities = ["first", "second"]
+            .into_iter()
+            .map(|url| VideoQuality {
+                label: String::new(),
+                width: 0,
+                height: 0,
+                url: url.to_string(),
+                format: "jpg".into(),
+            })
+            .collect();
+        let (tx, _) = mpsc::channel(1);
+        let result =
+            InstagramDownloader::download_carousel(&info, &opts, &tx, |quality, path| async move {
+                if quality.url == "second" {
+                    anyhow::bail!("test failure");
+                }
+                tokio::fs::write(path, b"first").await?;
+                Ok(5)
+            })
+            .await;
+        assert!(result.is_err_and(|e| e.to_string().contains("2/2")));
+        assert_eq!(
+            tokio::fs::read(dir.path().join("instagram_partial/01.jpg")).await?,
+            b"first"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn carousel_does_not_silently_drop_images_before_the_last_one() -> anyhow::Result<()> {
+        let mut post = serde_json::json!({
+            "edge_sidecar_to_children":{"edges":[
+                {"node":{"display_resources":[{"src":"first-small.jpg"},{"src":"first.jpg"}]}},
+                {"node":{"display_url":"last.jpg"}}
+            ]}
+        });
+        let InstagramMedia::Carousel { items } =
+            InstagramDownloader::extract_media_from_gql(&post)?
+        else {
+            anyhow::bail!("expected carousel");
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].url, "first.jpg");
+        post["edge_sidecar_to_children"]["edges"][0] = serde_json::json!({"node":{}});
+        assert!(InstagramDownloader::extract_media_from_gql(&post).is_err());
+        let mobile = serde_json::json!({"items":[{"carousel_media":[{},
+            {"image_versions2":{"candidates":[{"url":"last.jpg"}]}}
+        ]}]});
+        assert!(InstagramDownloader::extract_media_from_mobile(&mobile).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn carousel_returns_a_separate_folder_with_every_file_and_total_bytes(
+    ) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut opts = make_opts(None);
+        opts.output_dir = dir.path().into();
+        let mut info = make_info("instagram_post");
+        info.media_type = MediaType::Carousel;
+        for (url, format) in [("one", "jpg"), ("two", "mp4"), ("three", "jpg")] {
+            info.available_qualities.push(VideoQuality {
+                label: String::new(),
+                width: 0,
+                height: 0,
+                url: url.into(),
+                format: format.into(),
+            });
+        }
+        let (tx, mut rx) = mpsc::channel(8);
+        let download = async || {
+            InstagramDownloader::download_carousel(
+                &info,
+                &opts,
+                &tx,
+                |quality, output| async move {
+                    tokio::fs::write(output, quality.url.as_bytes()).await?;
+                    Ok(quality.url.len() as u64)
+                },
+            )
+            .await
+        };
+        let first = download().await?;
+        assert!(first.file_path.is_dir());
+        assert_eq!(first.file_path, dir.path().join("instagram_post"));
+        assert_eq!(first.file_size_bytes, 11);
+        let second = download().await?;
+        assert_ne!(first.file_path, second.file_path);
+        for folder in [first.file_path, second.file_path] {
+            for (file, data) in [("01.jpg", "one"), ("02.mp4", "two"), ("03.jpg", "three")] {
+                assert_eq!(tokio::fs::read_to_string(folder.join(file)).await?, data);
+            }
+        }
+        assert_eq!(rx.try_recv()?.percent_value().map(f64::round), Some(33.0));
+        assert_eq!(rx.try_recv()?.percent_value().map(f64::round), Some(67.0));
+        assert_eq!(rx.try_recv()?.percent_value(), Some(100.0));
+        Ok(())
+    }
+
     #[test]
     fn mobile_api_item_picks_largest_video_and_carousel() {
         let video = serde_json::json!({"items":[{"video_versions":[
@@ -1500,7 +1706,6 @@ mod tests {
         assert!(InstagramDownloader::extract_media_from_mobile(&login).is_err());
     }
 
-    // Excerpts of the logged-out /p/ pages fetched 26/09 (642 KB / 940 KB).
     const PAGE_LOCKED: &str = r#"["LSD",[],{"token":"X"},323]"PolarisSiteData"{"props":{"page_logging":{"name":"httpErrorPage","params":{}},"failure_reason":null,"restricted_age":null,"page_type":"MEDIA","show_lox_redesigned_404_page":true},"entryPoint":{"__dr":"PolarisErrorRoot.entrypoint"}},"polarisRouteConfig":{"pageID":"httpErrorPage"},"url":"\/p\/BkfuX9UB-eK\/"<title>Instagram</title>"#;
     const PAGE_PUBLIC_REEL: &str = r#"<title>Instagram</title><link rel="canonical" href="https://www.instagram.com/reel/aye83DjauH/" /><meta property="og:type" content="video" /><meta property="og:video:secure_url" content="https://instagram.frec52-1.fna.fbcdn.net/o1/v/t16/f2/m84/AQO9.mp4?_nc_cat=111&amp;_nc_sid=5e9851&amp;_nc_ht=instagram.frec52-1.fna.fbcdn.net" />["LSD",[],{"token":"X"},323]"polarisRouteConfig":{"pageID":"postPage"}"#;
 
@@ -1535,15 +1740,12 @@ mod tests {
         );
     }
 
-    /// The old cascade only stopped early on "GQL null", which never happens
-    /// anonymously (401), so /tv/BkfuX9UB-eK still paid ~12 s of yt-dlp.
     #[test]
     fn broken_embed_plus_error_page_stops_before_ytdlp() {
         let hidden = InstagramDownloader::post_page_verdict("/p/BkfuX9UB-eK/", PAGE_LOCKED, true);
         assert!(InstagramDownloader::hidden_without_login(
             true, &hidden, false
         ));
-        // Weak evidence alone keeps the yt-dlp fallback.
         assert!(!InstagramDownloader::hidden_without_login(
             false, &hidden, false
         ));
@@ -1568,38 +1770,5 @@ mod tests {
             crate::core::errors::classify_download_error(&format!("{err:#}")).0,
             "auth_required"
         );
-    }
-
-    /// Live, 2 requests (embed + post page), no cookies: the locked /tv/ post
-    /// must answer auth-required without spawning yt-dlp.
-    #[tokio::test]
-    #[ignore]
-    async fn instagram_live_locked_tv_stops_early() {
-        let dl = InstagramDownloader::new();
-        let t = std::time::Instant::now();
-        let err = dl
-            .get_media_info("https://www.instagram.com/tv/BkfuX9UB-eK/")
-            .await
-            .unwrap_err();
-        eprintln!("locked tv: {:?} -> {err:#}", t.elapsed());
-        assert!(t.elapsed() < std::time::Duration::from_secs(8));
-        assert_eq!(
-            crate::core::errors::classify_download_error(&format!("{err:#}")).0,
-            "auth_required"
-        );
-    }
-
-    /// Live: `cargo test --lib -p omniget-core instagram_live -- --ignored`.
-    /// 4 requests, no cookies.
-    #[tokio::test]
-    #[ignore]
-    async fn instagram_live_gql_public_vs_locked() {
-        let dl = InstagramDownloader::new();
-        let public = dl.request_gql("aye83DjauH").await;
-        eprintln!("public: {:?}", public.as_ref().map(|o| o.is_some()));
-        // 26/09 from this network: anonymous GQL answered HTTP 401 even for
-        // the public post, so no assertion on the outcome here.
-        let locked = dl.request_gql("BkfuX9UB-eK").await;
-        eprintln!("locked: {:?}", locked.as_ref().map(|o| o.is_some()));
     }
 }

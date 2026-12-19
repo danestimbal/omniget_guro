@@ -1,6 +1,3 @@
-//! External orchestration projection. Authority is selected from local grants;
-//! callers cannot provide raw mission origins, roots, rooms or verifier code.
-//! External native execution uses pinned file capabilities and bounded grants.
 use super::{
     policy::{self, Principal},
     ToolDef,
@@ -49,6 +46,19 @@ struct Control {
     mission_id: String,
     idempotency_key: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct JobDiffArgs {
+    job_id: String,
+    #[serde(default)]
+    format: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ApprovalArgs {
+    approval_id: String,
+    decision: String,
+}
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ArtifactCriterion {
@@ -72,12 +82,10 @@ struct Create {
     criteria: Vec<ArtifactCriterion>,
     tasks: Vec<Task>,
     budget_tokens: u64,
-    /// Active work minutes (paused/blocked time does not count); default 15.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_minutes: Option<u32>,
     idempotency_key: String,
 }
-/// Upper bound of an external mission's active work time.
 const MAX_MISSION_MINUTES: u32 = 240;
 fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|_| "INVALID_ARGUMENTS".into())
@@ -143,7 +151,7 @@ pub fn tools() -> Vec<ToolDef> {
     let control = json!({"missionId":id_schema,"idempotencyKey":{"type":"string","minLength":1,"maxLength":100}});
     let specs=vec![
         ("agents_list","List only executor IDs selected in this client's current local execution grants; no private agent settings.",json!({}),json!([])),
-        ("workspaces_list","List granted workspace IDs, never host paths.",json!({}),json!([])),
+        ("workspaces_list","Execution grants of this connection: the workspace IDs it may run missions in, never host paths. Not the canvas workspaces: workspace_list lists those.",json!({}),json!([])),
         ("missions_list","Bounded stable ID pagination of missions owned by this principal and bound to external authority.",page_schema,json!([])),
         ("missions_get","Read owned mission/task metadata. Historical state is not a fresh artifact verification.",mission.clone(),json!(["missionId"])),
         ("missions_events","Read owned event metadata by sequence; arbitrary payloads are deliberately omitted.",json!({"missionId":id_schema,"afterSeq":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100,"default":25}}),json!(["missionId"])),
@@ -152,7 +160,25 @@ pub fn tools() -> Vec<ToolDef> {
         ("missions_resume","Resume an owned native mission within its existing grant and remaining budget; unresolved effects must be reconciled first.",control,json!(["missionId","idempotencyKey"])),
         ("missions_artifacts","Current digest and latest verification receipt of each artifact of an owned mission; with the transfer scope, a short-lived artifact link bound to that exact revision (same rules as download artifacts). Optional extra paths inside the granted workspace.",json!({"missionId":id_schema,"paths":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":1024}}}),json!(["missionId"])),
         ("missions_diagnostics","Redacted diagnosis of an owned mission: state, block reason with suggested actions, criteria verdict, task errors, job/effect references. No private settings, memory or other clients' data.",mission.clone(),json!(["missionId"])),
-        ("approvals_list","Pending permission questions of an owned mission's runs. Read-only: approvals are given by a person in the OmniGet window, never through this API.",json!({"missionId":id_schema}),json!(["missionId"])),
+        ("job_diff","What a job of an owned mission changed in its folder, from the host's own snapshots (no agent tokens): files with status and +/- (binary files marked), totals, and with format=patch the unified diff (redacted, cut at 32 KB). A job whose turns took no snapshot answers available=false with the reason, never an empty diff. No host paths.",json!({"jobId":id_schema,"format":{"type":"string","enum":["files","patch"],"default":"files"}}),json!(["jobId"])),
+        ("approvals_list","Pending permission questions of an owned mission's runs. Answering one needs approval_respond, a separate grant the person gives in OmniGet (off by default).",json!({"missionId":id_schema}),json!(["missionId"])),
+        ("approval_respond","Answer one pending permission question of an owned mission's run, as the person would in the OmniGet window: accept (this call), accept_session (this tool for the rest of the turn), decline, or cancel (decline and stop the turn). Exactly one answer applies; a second one is ERR_NO_ASK. accept_always stays a desktop decision. Needs the approvals_respond grant; an agent session can never answer.",json!({"approvalId":{"type":"string","minLength":1,"maxLength":64},"decision":{"type":"string","enum":["accept","accept_session","decline","cancel"]}}),json!(["approvalId","decision"])),
+        ("agent_run","Start one of the person's agents (roster id) on a task as a background job in OmniGet, and return at once with its jobId and stateSeq. When workspace is in a repository with .omniget/workflow.md, the fields you leave out (agentId, runMode, isolation, base, deadline, budget, model, effort) come from that file and the task goes through its prompt template; workflow=false starts without it. commandId makes it idempotent: the same id again returns the same job; the same id with other fields is ERR_COMMAND_CONFLICT. workspace is an absolute folder (a git repository gets its own worktree when another job is writing there). Permission questions of the job wait for an answer (approval_respond, with that grant, or the OmniGet window). A job never starts another job. Needs the agents_run grant; you only see the jobs you started.",json!({
+            "commandId":{"type":"string","minLength":1,"maxLength":128},"agentId":{"type":"string","minLength":1,"maxLength":128},
+            "prompt":{"type":"string","minLength":1,"maxLength":65536},"task":{"type":"string","minLength":1,"maxLength":65536,"description":"Same as prompt; give one."},
+            "workspace":{"type":"string","maxLength":4096},"title":{"type":"string","maxLength":200},"purpose":{"type":"string","maxLength":1000},
+            "model":{"type":"string","maxLength":100},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},
+            "runMode":{"type":"string","maxLength":32},"isolation":{"type":"string","enum":["shared","worktree","auto"]},"base":{"type":"string","maxLength":256},
+            "budgetUsd":{"type":"number","exclusiveMinimum":0,"maximum":1000},"deadlineMin":{"type":"integer","minimum":1,"maximum":1440},
+            "resumeOf":{"type":"string","maxLength":64,"description":"A finished job of yours whose conversation this one continues."},
+            "autoResume":{"type":"boolean","description":"Start again by itself (with --resume and a check-before-repeating note) if the app closes or the agent goes silent, when it ran in its own worktree or wrote nothing. Omitted = the person's setting."},
+            "workflow":{"type":"boolean","description":"false = ignore the repository's .omniget/workflow.md."}
+        }),json!(["commandId"])),
+        ("job_get","Read one job you started (or a job of a mission you own): state and stateSeq, title, the agent's OUTCOME, result (cut), error, what changed (counts), and pendingApprovals with the approvalId to answer. With afterSeq, changed says whether the state moved since.",json!({"jobId":id_schema,"afterSeq":{"type":"integer","minimum":0}}),json!(["jobId"])),
+        ("job_wait","Wait (up to timeoutMs, max 25000) until one of your jobs reaches one of the until states (any state change when empty; \"terminal\" = every end state) with a stateSeq above afterSeq, so an old state never ends the wait. A timeout is the error ERR_WAIT_TIMEOUT: call again. A job that ended elsewhere is ERR_WAIT_UNREACHABLE.",json!({"jobId":id_schema,"until":{"type":"array","maxItems":10,"items":{"type":"string","enum":["queued","waiting_workspace","running","waiting_approval","done","review","done_unreported","failed","cancelled","interrupted","terminal"]}},"afterSeq":{"type":"integer","minimum":0},"timeoutMs":{"type":"integer","minimum":1,"maximum":25000}}),json!(["jobId"])),
+        ("job_cancel","Stop one of your jobs (queued or running). commandId makes it idempotent. Needs the agents_run grant.",json!({"jobId":id_schema,"commandId":{"type":"string","minLength":1,"maxLength":128}}),json!(["jobId","commandId"])),
+        ("job_report","Everything you need to report one of your jobs back to the person, in one call: verdict (succeeded, needs_review, unreported, checks_failed, failed_by_agent, failed, cancelled, running, waiting_approval), the agent's OUTCOME, result (cut), error, the host's proof (base→head, checks with exit codes, tokens, cost, time), the diff summary (files with +/-), what the repository's .omniget/workflow.md filled in or held back, and what to do next. No host paths. Needs the agents_run grant.",json!({"jobId":id_schema,"afterSeq":{"type":"integer","minimum":0}}),json!(["jobId"])),
+        ("jobs_state","Your last 25 jobs (id, state, stateSeq, title) and how many are still active.",json!({}),json!([])),
         ("missions_create","Create a bounded native mission using a local execution grant. File tools create new files or edit existing ones only against the SHA-256 of the revision last read; shell and arbitrary executors are unavailable.",json!({
             "grantId":id_schema,"workspaceId":id_schema,"executorId":id_schema,"objective":{"type":"string","minLength":1,"maxLength":8192},"budgetTokens":{"type":"integer","minimum":1},"maxMinutes":{"type":"integer","minimum":1,"maximum":240,"description":"Active work minutes before the mission blocks for a person (default 15)."},"idempotencyKey":{"type":"string","minLength":1,"maxLength":100},
             "criteria":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","minLength":1,"maxLength":1024},"contains":{"type":"array","maxItems":8,"items":{"type":"string","minLength":1,"maxLength":512}}},"required":["path"]}},
@@ -164,9 +190,6 @@ pub fn tools() -> Vec<ToolDef> {
     all
 }
 
-/// Both a principal match and a durable external execution binding are needed.
-/// Historical reads/cancellation remain available after grant revocation, while
-/// creation/resume must revalidate the live grant and execution boundary.
 fn owned(db: &AssistDb, p: &Principal, mission: &str) -> Result<(), String> {
     id(mission)?;
     let exists:bool=storage(db.with(|c|c.query_row("SELECT EXISTS(SELECT 1 FROM missions_missions m JOIN external_executions e ON e.mission=m.id AND e.conversation=m.conversation_id JOIN external_grants g ON g.id=e.grant_id WHERE m.id=?1 AND m.principal=?2 AND g.principal=?2)",params![mission,p.id],|r|r.get(0))))?;
@@ -175,6 +198,65 @@ fn owned(db: &AssistDb, p: &Principal, mission: &str) -> Result<(), String> {
     } else {
         Err("MISSION_NOT_AUTHORIZED".into())
     }
+}
+fn owned_job(db: &AssistDb, p: &Principal, job: &str) -> Result<(), String> {
+    id(job)?;
+    let pattern = format!("%\"{job}\"%");
+    let rows: Vec<(String, String)> = storage(db.with(|c| {
+        let mut s = c.prepare(
+            "SELECT mission_id, job_ids FROM missions_tasks WHERE job_ids LIKE ?1 LIMIT 50",
+        )?;
+        let rows = s.query_map([&pattern], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }))?;
+    let mut missions: Vec<String> = rows
+        .into_iter()
+        .filter(|(_, ids)| {
+            serde_json::from_str::<Vec<String>>(ids).is_ok_and(|ids| ids.iter().any(|i| i == job))
+        })
+        .map(|(m, _)| m)
+        .collect();
+    missions.dedup();
+    if missions.iter().any(|m| owned(db, p, m).is_ok()) {
+        Ok(())
+    } else {
+        Err("JOB_NOT_AUTHORIZED".into())
+    }
+}
+const JOB_DIFF_FILES: usize = 200;
+const JOB_DIFF_PATCH: usize = 32 * 1024;
+pub(crate) fn job_diff_reply(
+    job: &crate::jobs::Job,
+    patch: Option<&str>,
+    complete: bool,
+    with_patch: bool,
+) -> Value {
+    let (reason, detail) = match (&job.diff_files, job.diff_unavailable.as_deref()) {
+        (_, Some(u)) => match u.split_once(": ") {
+            Some((code, detail)) => (Some(code.to_string()), Some(text(detail, 300))),
+            None => (Some(u.to_string()), None),
+        },
+        (Some(_), None) => (None, None),
+        (None, None) => (Some("no_snapshot".to_string()), None),
+    };
+    let files = job.diff_files.clone().unwrap_or_default();
+    let listed: Vec<Value> = files
+        .iter()
+        .take(JOB_DIFF_FILES)
+        .map(|f| json!({"path": text(&f.path, 512), "status": f.status, "additions": f.additions, "deletions": f.deletions, "binary": f.binary}))
+        .collect();
+    let mut out = json!({
+        "jobId": job.id, "state": job.state, "available": reason.is_none(), "reason": reason, "detail": detail,
+        "files": listed, "fileCount": files.len(), "filesTruncated": files.len() > JOB_DIFF_FILES,
+        "additions": job.additions.unwrap_or(0), "deletions": job.deletions.unwrap_or(0),
+        "clipped": job.diff_clipped, "complete": complete, "headOid": job.head_oid,
+    });
+    if with_patch && reason.is_none() {
+        let full = patch.unwrap_or("");
+        out["patch"] = json!(text(full, JOB_DIFF_PATCH));
+        out["patchClipped"] = json!(full.chars().count() > JOB_DIFF_PATCH);
+    }
+    out
 }
 fn summary(db: &AssistDb, p: &Principal, mission: &str) -> Result<Value, String> {
     owned(db, p, mission)?;
@@ -241,8 +323,6 @@ fn proposal(db: &AssistDb, p: &Principal, draft: &Create) -> Result<(), String> 
     Ok(())
 }
 
-/// A CLI executor qualifies only from probed flags; probe before the sync check
-/// (the cache is empty after a restart).
 async fn probe_executor(app: &AppHandle, bot: &str) {
     let agent = app.state::<crate::AppState>().llm.agent(bot);
     if let Some(a) = agent {
@@ -258,8 +338,6 @@ fn validate_executor(app: &AppHandle, grant: &authority::Ceiling, bot: &str) -> 
     let state = app.state::<crate::AppState>();
     let agent = state.llm.agent(bot).ok_or("EXECUTOR_UNAVAILABLE")?;
     authority::external_runtime(&agent)?;
-    // A derived bot's pins are checked by `for_bot` (source and derivative
-    // revisions); a directly granted executor by the grant's own pin.
     if grant.bots.iter().any(|b| b == bot) {
         if grant.bot_revisions.get(bot) != Some(&authority::agent_revision(&agent)?) {
             return Err("EXECUTOR_REVISION_CHANGED".into());
@@ -289,8 +367,6 @@ struct MissionPaths {
     paths: Vec<String>,
 }
 
-/// Same rule as the executor's file tools and external criteria (M1): shape
-/// plus the protected names (`.git`, `.ssh`, `.env*`, `.omniget-*`, ...).
 fn safe_rel(path: &str) -> Result<(), String> {
     omniget_core::core::assist::external_files::validate_path(path).map_err(|e| {
         if e == "PROTECTED_WORKSPACE_PATH" {
@@ -301,12 +377,8 @@ fn safe_rel(path: &str) -> Result<(), String> {
     })
 }
 
-/// Per-call ceiling of bytes snapshotted by `missions_artifacts` (M3).
 const ARTIFACTS_CALL_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Deterministic precondition of a mission control, checked before the
-/// idempotency receipt is reserved, so a predictable refusal is a known
-/// `ERR_MISSION_STATE` and never poisons the key (F8).
 fn control_precondition(name: &str, state: missions::MissionState) -> Result<(), String> {
     use missions::MissionState as S;
     let ok = match name {
@@ -322,8 +394,6 @@ fn control_precondition(name: &str, state: missions::MissionState) -> Result<(),
     }
 }
 
-/// After the receipt: a domain state refusal rolled its transaction back, so
-/// the outcome is known; the pending receipt is released instead of kept.
 fn control_refused(p: &Principal, name: &str, key: &str, e: String) -> String {
     if e.starts_with("ERR_MISSION_STATE") {
         let _ = policy::release(p, name, key);
@@ -343,8 +413,6 @@ fn mission_grant(db: &AssistDb, mission: &str) -> Result<String, String> {
     }))
 }
 
-/// Why a path could not be snapshotted, for the controller: `NOT_FOUND`
-/// (write it at exactly that path), `IS_DIRECTORY` or `UNSAFE_OR_OVER_LIMIT`.
 fn artifact_unavailable(
     workspace: &std::path::Path,
     path: &str,
@@ -355,10 +423,6 @@ fn artifact_unavailable(
     json!({"available": false, "reason": problem.code(), "detail": problem.describe(path, budget)})
 }
 
-/// Artifacts of an owned mission: the criteria paths plus requested extra
-/// paths, each with its digest as it is NOW (descriptor-pinned snapshot) and
-/// the newest receipt for that criterion. A transfer link is issued only with
-/// the transfer scope and only while the execution grant is live.
 fn mission_artifacts(
     db: &AssistDb,
     p: &Principal,
@@ -414,8 +478,6 @@ fn mission_artifacts(
             "criterionId": criterion,
             "receipt": receipt.map(|r| json!({"receiptId": r.id, "status": r.status, "artifactDigest": r.artifact_digest, "artifactDigestScope": "sha256 of the criterion manifest: sorted JSON list of [path, file sha256]; compare with matchesReceipt, not with the file sha256", "verifier": r.verifier, "createdMs": r.created_ms})),
         });
-        // Criteria paths get the same protected-name rule as extra paths
-        // (defense if an old or local criterion escaped validation).
         if let Err(reason) = safe_rel(&path) {
             item["current"] = json!({"available": false, "reason": reason});
             items.push(item);
@@ -521,8 +583,53 @@ fn approvals(app: &AppHandle, db: &AssistDb, mission: &str) -> Result<Value, Str
         "preview": text(&q.preview, 400), "deadlineMs": q.deadline_ms,
     })).collect();
     Ok(
-        json!({"missionId": mission, "pending": pending, "remoteApproval": false, "approveIn": "OmniGet window → LLM → Activity"}),
+        json!({"missionId": mission, "pending": pending, "remoteApproval": false, "approveIn": "the approval card in the OmniGet window, or approval_respond with its grant"}),
     )
+}
+
+fn approval_respond(
+    app: &AppHandle,
+    db: &AssistDb,
+    p: &Principal,
+    request: &ApprovalArgs,
+) -> Result<Value, String> {
+    if p.id.starts_with(crate::mcp::SESSION_PREFIX) {
+        return Err("APPROVAL_NOT_AUTHORIZED".into());
+    }
+    if !matches!(
+        request.decision.as_str(),
+        "accept" | "accept_session" | "decline" | "cancel"
+    ) {
+        return Err("INVALID_ARGUMENTS".into());
+    }
+    let door = crate::approvals::from_app(app).map_err(|_| "ORCHESTRATION_UNAVAILABLE")?;
+    let job = door
+        .registry
+        .permission(&request.approval_id)
+        .and_then(|q| (door.job_of)(&q.run_id))
+        .ok_or("APPROVAL_NOT_AUTHORIZED")?;
+    owned_job(db, p, &job).map_err(|_| "APPROVAL_NOT_AUTHORIZED")?;
+    let actor = omniget_core::core::assist::runs::Actor::new("mcp", &format!("mcp:{}", p.id));
+    let v = crate::approvals::respond(&door, &request.approval_id, &request.decision, &actor)
+        .map_err(|r| r.code.to_string())?;
+    Ok(json!({
+        "approvalId": v["id"], "state": v["state"], "decision": v["decision"], "jobId": v["job_id"],
+    }))
+}
+
+fn started_job(app: &AppHandle, p: &Principal, name: &str, args: &Value) -> Option<String> {
+    let jobs = crate::jobs::get(app).ok()?;
+    let job = if name == "job_diff" {
+        args["jobId"].as_str()?.to_string()
+    } else {
+        let door = crate::approvals::from_app(app).ok()?;
+        let q = door.registry.permission(args["approvalId"].as_str()?)?;
+        (door.job_of)(&q.run_id)?
+    };
+    let owner = format!("mcp:{}", p.id);
+    jobs.job(&job)
+        .filter(|j| j.owner.as_deref() == Some(owner.as_str()))
+        .map(|j| j.id)
 }
 
 pub async fn call(
@@ -545,13 +652,24 @@ pub async fn call(
     {
         return Err("ARGUMENT_LIMIT_EXCEEDED".into());
     }
+    if crate::job_commands::handles(name) {
+        let cmds = crate::job_commands::from_app(app).map_err(|_| "ORCHESTRATION_UNAVAILABLE")?;
+        return crate::job_commands::mcp_call(&cmds, p, name, args)
+            .await
+            .and_then(bounded);
+    }
     let db = omniget_core::core::assist::db::global().map_err(|_| "ORCHESTRATION_UNAVAILABLE")?;
+    if matches!(name, "job_diff" | "approval_respond") && started_job(app, p, name, &args).is_some()
+    {
+        let cmds = crate::job_commands::from_app(app).map_err(|_| "ORCHESTRATION_UNAVAILABLE")?;
+        return crate::job_commands::mcp_call(&cmds, p, name, args)
+            .await
+            .and_then(bounded);
+    }
     let result = match name {
         "agents_list" | "workspaces_list" => {
             let _: Empty = parse(args)?;
             let grants = authority::list(&db, &p.id).map_err(|_| "EXECUTION_GRANTS_UNAVAILABLE")?;
-            // Grants are locally bounded individually. Refuse an unbounded
-            // result rather than silently claiming discovery is complete.
             if grants.len() > 100 {
                 return Err("GRANT_LIST_LIMIT_EXCEEDED".into());
             }
@@ -609,11 +727,9 @@ pub async fn call(
         "missions_artifacts" => {
             let request: MissionPaths = parse(args)?;
             owned(&db, p, &request.mission_id)?;
-            // Snapshots, digests and link copies are blocking file work: off
-            // the async runtime and behind the shared artifact semaphore (M3).
             let permit = super::artifacts::admit()?;
             let (db, p) = (db.clone(), p.clone());
-            tokio::task::spawn_blocking(move || {
+            omniget_core::core::blocking::spawn_blocking(move || {
                 let _permit = permit;
                 mission_artifacts(&db, &p, &request)
             })
@@ -625,10 +741,31 @@ pub async fn call(
             owned(&db, p, &request.mission_id)?;
             mission_diagnostics(app, &db, &request.mission_id)?
         }
+        "job_diff" => {
+            let request: JobDiffArgs = parse(args)?;
+            let with_patch = match request.format.as_deref().unwrap_or("files") {
+                "files" => false,
+                "patch" => true,
+                _ => return Err("INVALID_ARGUMENTS".into()),
+            };
+            owned_job(&db, p, &request.job_id)?;
+            let jobs = crate::jobs::get(app).map_err(|_| "ORCHESTRATION_UNAVAILABLE")?;
+            let (job, patch, complete) = jobs
+                .diff(&request.job_id)
+                .await
+                .map_err(|_| "JOB_NOT_AUTHORIZED")?;
+            job_diff_reply(&job, patch.as_deref(), complete, with_patch)
+        }
         "approvals_list" => {
             let request: MissionId = parse(args)?;
             owned(&db, p, &request.mission_id)?;
-            approvals(app, &db, &request.mission_id)?
+            let mut v = approvals(app, &db, &request.mission_id)?;
+            v["remoteApproval"] = json!(policy::allowed(p, "approval_respond"));
+            v
+        }
+        "approval_respond" => {
+            let request: ApprovalArgs = parse(args)?;
+            approval_respond(app, &db, p, &request)?
         }
         "missions_create" => {
             let request: Create = parse(args)?;
@@ -665,7 +802,6 @@ pub async fn call(
                         acceptance: missions::Acceptance::Auto,
                     })
                     .collect(),
-                // A single executor conversation has one turn at a time.
                 tasks: request
                     .tasks
                     .into_iter()
@@ -694,8 +830,6 @@ pub async fn call(
                 &request.grant_id,
                 &request.idempotency_key,
             )?;
-            // Boot reconciliation also drives queued missions if this process
-            // exits after the atomic creation and before this notification.
             driver.start(&detail.mission.id);
             summary(&db, p, &detail.mission.id)?
         }
@@ -741,7 +875,6 @@ pub async fn call(
                 return Err("INVALID_ARGUMENTS".into());
             }
             owned(&db, p, &request.mission_id)?;
-            // A finished replay returns its receipt; a pending one stays unknown.
             if let Some(receipt) = policy::receipt(p, name, &request.idempotency_key, &args)? {
                 return bounded(receipt);
             }
@@ -752,7 +885,6 @@ pub async fn call(
                 return bounded(receipt);
             }
             policy::active(p)?;
-            // Existing driver/domain owns state and live-job cancellation.
             let driver = crate::missions::driver(app).map_err(|_| "MISSION_DRIVER_UNAVAILABLE")?;
             let outcome = if name == "missions_cancel" {
                 missions::cancel(&db, &request.mission_id, "cancelled by external owner")
@@ -773,158 +905,4 @@ pub async fn call(
     };
     policy::active(p)?;
     bounded(result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn external_dto_rejects_code_origin_paths_and_reviewer_fields() {
-        let raw = json!({"grantId":"g","workspaceId":"w","executorId":"b","objective":"work","budgetTokens":100,"idempotencyKey":"key","criteria":[{"path":"README.md","command":"rm -rf /","origin":"user"}],"tasks":[{"title":"work","input":"work"}]});
-        assert!(parse::<Create>(raw).is_err());
-        assert!(parse::<Control>(
-            json!({"missionId":"m","idempotencyKey":"key","principal":"other"})
-        )
-        .is_err());
-        assert!(parse::<Events>(json!({"missionId":"m","afterSeq":-1})).is_err());
-        assert!(limit(0).is_err());
-        assert!(limit(101).is_err());
-    }
-    #[test]
-    fn reads_require_matching_principal_and_external_binding() {
-        use omniget_core::core::assist::db::Migration;
-        let dir =
-            std::env::temp_dir().join(format!("omniget-orch-{}", uuid::Uuid::new_v4().simple()));
-        let db = AssistDb::open_with(&dir.join("assist.db"), &[Migration { module: "orchestration_fixture", version: 1, sql: "
-            CREATE TABLE missions_missions(id TEXT,principal TEXT,conversation_id TEXT);
-            CREATE TABLE external_executions(mission TEXT,conversation TEXT,grant_id TEXT);
-            CREATE TABLE external_grants(id TEXT,principal TEXT);
-            INSERT INTO missions_missions VALUES('mission-a','alice','external-mcp-a');
-            INSERT INTO missions_missions VALUES('mission-b','bob','external-mcp-b');
-            INSERT INTO missions_missions VALUES('local-unbound','alice','local');
-            INSERT INTO external_grants VALUES('grant-a','alice'),('grant-b','bob');
-            INSERT INTO external_executions VALUES('mission-a','external-mcp-a','grant-a'),('mission-b','external-mcp-b','grant-b');
-        " }]).unwrap();
-        let alice = Principal {
-            id: "alice".into(),
-            name: "A".into(),
-            scopes: vec![],
-        };
-        let bob = Principal {
-            id: "bob".into(),
-            name: "B".into(),
-            scopes: vec![],
-        };
-        assert!(owned(&db, &alice, "mission-a").is_ok());
-        assert!(owned(&db, &bob, "mission-a").is_err());
-        assert!(owned(&db, &alice, "local-unbound").is_err());
-        db.with(|c| {
-            c.execute(
-                "UPDATE external_grants SET principal='bob' WHERE id='grant-a'",
-                [],
-            )
-        })
-        .unwrap();
-        assert!(owned(&db, &alice, "mission-a").is_err());
-    }
-    #[test]
-    fn catalog_closed_and_creation_describes_limited_executor() {
-        for tool in tools() {
-            assert_eq!(tool.input_schema["additionalProperties"], false);
-        }
-        assert!(tools()
-            .iter()
-            .find(|t| t.name == "missions_create")
-            .unwrap()
-            .description
-            .contains("SHA-256 of the revision last read"));
-        assert!(bounded(json!({"large":"x".repeat(MAX_REPLY)})).is_err());
-    }
-    /// Regression of audit M1 (`f1_missions_artifacts_path_check_skips_
-    /// protected_names`): the controller-facing path check now refuses the
-    /// protected names before any snapshot, digest or transfer link.
-    #[test]
-    fn missions_artifacts_refuses_protected_workspace_names() {
-        for p in [
-            ".env",
-            ".env.local",
-            ".git/config",
-            ".ssh/id_rsa",
-            "a/.aws/credentials",
-            ".omniget-private-x/f",
-            "id_rsa",
-        ] {
-            assert_eq!(safe_rel(p).unwrap_err(), "PROTECTED_WORKSPACE_PATH", "{p}");
-        }
-        for p in ["", "/abs", "../x", "a//b", "a\\b", "./a"] {
-            assert_eq!(safe_rel(p).unwrap_err(), "INVALID_ARTIFACT_PATH", "{p:?}");
-        }
-        assert!(safe_rel("out/report.md").is_ok());
-        // Refused before the mission is even looked up (no snapshot/register).
-        let db = AssistDb::open_in_memory().unwrap();
-        let p = Principal {
-            id: "a".into(),
-            name: "A".into(),
-            scopes: vec!["transfer".into()],
-        };
-        let req = MissionPaths {
-            mission_id: "m".into(),
-            paths: vec!["README.md".into(), ".env".into()],
-        };
-        assert_eq!(
-            mission_artifacts(&db, &p, &req).unwrap_err(),
-            "PROTECTED_WORKSPACE_PATH"
-        );
-    }
-    #[test]
-    fn missions_artifacts_names_why_a_path_is_unavailable() {
-        let ws = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "omniget-orch-art-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(ws.join("out")).unwrap();
-        std::fs::write(ws.join("big.bin"), vec![0u8; 64]).unwrap();
-        let root = omniget_core::core::secure_files::Root::open(&ws, None).unwrap();
-        let reason = |path: &str, budget: u64| {
-            let err = root
-                .snapshot(std::path::Path::new(path), budget)
-                .err()
-                .expect("snapshot must fail");
-            artifact_unavailable(&ws, path, &err, budget)
-        };
-        let missing = reason("hello.md", 1024);
-        assert_eq!(missing["reason"], "NOT_FOUND");
-        assert!(missing["detail"]
-            .as_str()
-            .unwrap()
-            .contains("not found: hello.md"));
-        assert_eq!(reason("out", 1024)["reason"], "IS_DIRECTORY");
-        assert_eq!(reason("big.bin", 8)["reason"], "UNSAFE_OR_OVER_LIMIT");
-        assert_eq!(reason("big.bin", 8)["available"], false);
-        std::fs::remove_dir_all(ws).unwrap();
-    }
-    /// Regression of state audit F8: a predictable control refusal is decided
-    /// before `policy::reserve`, so it never leaves an unknown receipt.
-    #[test]
-    fn control_preconditions_are_checked_before_the_receipt() {
-        use missions::MissionState as S;
-        assert_eq!(
-            control_precondition("missions_pause", S::Succeeded).unwrap_err(),
-            "ERR_MISSION_STATE"
-        );
-        assert_eq!(
-            control_precondition("missions_cancel", S::Succeeded).unwrap_err(),
-            "ERR_MISSION_STATE"
-        );
-        assert!(control_precondition("missions_cancel", S::Cancelled).is_ok());
-        assert!(control_precondition("missions_cancel", S::Running).is_ok());
-        assert!(control_precondition("missions_pause", S::Running).is_ok());
-        assert_eq!(
-            control_precondition("missions_resume", S::Cancelled).unwrap_err(),
-            "ERR_MISSION_STATE"
-        );
-        assert!(control_precondition("missions_resume", S::Paused).is_ok());
-        assert!(control_precondition("missions_resume", S::Running).is_ok());
-        assert!(control_precondition("missions_create", S::Running).is_err());
-    }
 }

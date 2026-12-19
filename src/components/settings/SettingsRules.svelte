@@ -1,13 +1,19 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { open } from "@tauri-apps/plugin-dialog";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { getSettings } from "./settings-helpers";
+  import SettingGroup from "./rebrand/SettingGroup.svelte";
+  import { ruleQualityOptions } from "./downloads/download-options";
+  import SettingsEmptyState from "./rebrand/SettingsEmptyState.svelte";
 
   type Condition =
-    | { HostIs: { value: string } }
-    | { UrlContains: { value: string } }
-    | { PlatformIs: { value: string } };
+    | { kind: "host_is"; value: string }
+    | { kind: "url_contains"; value: string }
+    | { kind: "platform_is"; value: string }
+    | { kind: "extension_is"; value: string };
 
   type Rule = {
     enabled: boolean;
@@ -19,53 +25,92 @@
       audio_only?: boolean | null;
       subtitles?: boolean | null;
       tags?: string[];
+      header_preset?: string | null;
     };
   };
 
-  type CondKind = "HostIs" | "UrlContains" | "PlatformIs";
+  type CondKind = "HostIs" | "UrlContains" | "PlatformIs" | "ExtensionIs";
+
+  const RULE_QUALITY_KEYS: Record<string, string> = {
+    best: "omnibox.quality_best",
+    "1080p": "omnibox.quality_1080p",
+    "720p": "omnibox.quality_720p",
+    "480p": "omnibox.quality_480p",
+    "360p": "omnibox.quality_360p",
+  };
 
   let rules = $state<Rule[]>([]);
   let loading = $state(true);
+  let loadError = $state(false);
+  let saveFailed = $state(false);
+  let saving = $state(false);
+  let testing = $state(false);
+  let testError = $state(false);
+  let removed = $state<{ rule: Rule; index: number } | null>(null);
+  let savedRules = $state("[]");
+  let dirty = $derived(JSON.stringify(rules) !== savedRules);
+  let saveRequested = false;
+  let savePromise: Promise<boolean> | null = null;
   let testUrl = $state("");
   let testResult = $state<string | null>(null);
 
   function kindOf(c: Condition): CondKind {
-    if ("HostIs" in c) return "HostIs";
-    if ("UrlContains" in c) return "UrlContains";
+    if (c.kind === "host_is") return "HostIs";
+    if (c.kind === "url_contains") return "UrlContains";
+    if (c.kind === "extension_is") return "ExtensionIs";
     return "PlatformIs";
   }
 
   function valueOf(c: Condition): string {
-    if ("HostIs" in c) return c.HostIs.value;
-    if ("UrlContains" in c) return c.UrlContains.value;
-    return c.PlatformIs.value;
+    return c.value;
   }
 
   function buildCondition(kind: CondKind, value: string): Condition {
-    if (kind === "HostIs") return { HostIs: { value } };
-    if (kind === "UrlContains") return { UrlContains: { value } };
-    return { PlatformIs: { value } };
+    if (kind === "HostIs") return { kind: "host_is", value };
+    if (kind === "UrlContains") return { kind: "url_contains", value };
+    if (kind === "ExtensionIs") return { kind: "extension_is", value };
+    return { kind: "platform_is", value };
   }
+
+  let headerPresets = $derived(getSettings()?.download.header_presets ?? []);
 
   async function load() {
     loading = true;
+    loadError = false;
     try {
       rules = await invoke<Rule[]>("list_rules");
+      savedRules = JSON.stringify(rules);
     } catch {
-      rules = [];
+      loadError = true;
     } finally {
       loading = false;
     }
   }
 
-  async function persist() {
-    try {
-      await invoke("save_rules", { rules });
-      showToast("success", $t("settings.rules.saved") as string);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      showToast("error", msg);
-    }
+  function persist(): Promise<boolean> {
+    if (loadError || loading) return Promise.resolve(false);
+    saveRequested = true;
+    if (savePromise) return savePromise;
+    saving = true;
+    saveFailed = false;
+    savePromise = (async () => {
+      while (saveRequested) {
+        saveRequested = false;
+        const snapshot = JSON.stringify(rules);
+        try {
+          await invoke("save_rules", { rules: JSON.parse(snapshot) });
+          savedRules = snapshot;
+        } catch {
+          saveFailed = true;
+          return false;
+        }
+      }
+      return true;
+    })().finally(() => {
+      saving = false;
+      savePromise = null;
+    });
+    return savePromise;
   }
 
   function addRule() {
@@ -74,19 +119,27 @@
       {
         enabled: true,
         name: "",
-        when: { HostIs: { value: "" } },
+        when: { kind: "host_is", value: "" },
         then: {},
       },
     ];
   }
 
   function removeRule(i: number) {
+    if (saving) return;
+    removed = { rule: structuredClone($state.snapshot(rules[i])), index: i };
     rules = rules.filter((_, idx) => idx !== i);
     void persist();
   }
 
-  // A ordem é a prioridade: a primeira regra que casa vence. Sem poder mover,
-  // a única saída seria apagar e recriar na ordem certa.
+  function undoRemove() {
+    if (!removed || saving) return;
+    const { rule, index } = removed;
+    rules = [...rules.slice(0, index), rule, ...rules.slice(index)];
+    removed = null;
+    void persist();
+  }
+
   function move(i: number, delta: number) {
     const j = i + delta;
     if (j < 0 || j >= rules.length) return;
@@ -97,41 +150,44 @@
   }
 
   async function pickFolder(i: number) {
-    const chosen = await open({ directory: true, title: $t("settings.rules.pick_folder") as string });
-    if (typeof chosen !== "string") return;
-    rules[i].then.output_dir = chosen;
-    void persist();
-  }
-
-  async function runTest() {
-    testResult = null;
-    if (!testUrl.trim()) return;
+    const rule = rules[i];
     try {
-      const hit = await invoke<Rule | null>("preview_rule_match", { url: testUrl, platform: null });
-      testResult = hit ? hit.name : ($t("settings.rules.test_no_match") as string);
+      const chosen = await open({ directory: true, title: $t("settings.rules.pick_folder") as string });
+      if (typeof chosen !== "string" || !rules.includes(rule)) return;
+      rule.then.output_dir = chosen;
+      void persist();
     } catch {
-      testResult = $t("settings.rules.test_no_match") as string;
+      showToast("error", $t("common.error"));
     }
   }
 
-  $effect(() => {
-    void load();
-  });
+  async function runTest() {
+    if (!testUrl.trim() || testing || loadError || loading) return;
+    testResult = null;
+    testError = false;
+    testing = true;
+    try {
+      if ((dirty || saving) && !(await persist())) return;
+      const hit = await invoke<Rule | null>("preview_rule_match", { url: testUrl.trim(), platform: null });
+      testResult = hit ? hit.name || $t("settings.rules.unnamed") : $t("settings.rules.test_no_match");
+    } catch {
+      testError = true;
+    } finally {
+      testing = false;
+    }
+  }
+
+  onMount(load);
 </script>
 
-<section class="section">
-  <h5 class="section-title">{$t("settings.rules.title")}</h5>
-  <p class="muted">{$t("settings.rules.description")}</p>
-
+<SettingGroup id="rules" icon="blocks" title={$t("settings.rules.title")} description={$t("settings.rules.description")} advanced>
   <div class="card">
     {#if loading}
-      <div class="rules-empty">{$t("common.loading")}</div>
+      <p class="rules-empty" role="status" aria-busy="true">{$t("settings.rebrand.state.loading")}</p>
+    {:else if loadError}
+      <SettingsEmptyState error title={$t("settings.rules.load_failed")} onRetry={() => void load()} />
     {:else if rules.length === 0}
-      <!-- Empty state que direciona a primeira ação de valor, em vez de card vazio. -->
-      <div class="rules-empty">
-        <p>{$t("settings.rules.empty_title")}</p>
-        <p class="muted small">{$t("settings.rules.empty_hint")}</p>
-      </div>
+      <SettingsEmptyState title={$t("settings.rules.empty_title")} hint={$t("settings.rules.empty_hint")} />
     {:else}
       {#each rules as rule, i (i)}
         <div class="rule-row">
@@ -147,6 +203,7 @@
 
             <input
               class="rule-name"
+              aria-label={$t("settings.rules.name_placeholder")}
               type="text"
               bind:value={rule.name}
               onblur={() => persist()}
@@ -157,20 +214,21 @@
               <button
                 type="button"
                 class="icon-btn"
-                disabled={i === 0}
+                disabled={saving || i === 0}
                 onclick={() => move(i, -1)}
                 aria-label={$t("settings.rules.move_up") as string}
               >↑</button>
               <button
                 type="button"
                 class="icon-btn"
-                disabled={i === rules.length - 1}
+                disabled={saving || i === rules.length - 1}
                 onclick={() => move(i, 1)}
                 aria-label={$t("settings.rules.move_down") as string}
               >↓</button>
               <button
                 type="button"
                 class="icon-btn danger"
+                disabled={saving}
                 onclick={() => removeRule(i)}
                 aria-label={$t("settings.rules.remove") as string}
               >×</button>
@@ -181,7 +239,7 @@
             <div class="rule-field">
               <span class="rule-label">{$t("settings.rules.when")}</span>
               <select
-                value={kindOf(rule.when)}
+                aria-label={$t("settings.rules.when")} value={kindOf(rule.when)}
                 onchange={(e) => {
                   rule.when = buildCondition(e.currentTarget.value as CondKind, valueOf(rule.when));
                   void persist();
@@ -190,10 +248,11 @@
                 <option value="HostIs">{$t("settings.rules.cond_host")}</option>
                 <option value="UrlContains">{$t("settings.rules.cond_contains")}</option>
                 <option value="PlatformIs">{$t("settings.rules.cond_platform")}</option>
+                <option value="ExtensionIs">{$t("settings.rules.cond_extension")}</option>
               </select>
               <input
                 type="text"
-                value={valueOf(rule.when)}
+                aria-label={$t("settings.rules.value_placeholder")} value={valueOf(rule.when)}
                 oninput={(e) => {
                   rule.when = buildCondition(kindOf(rule.when), e.currentTarget.value);
                 }}
@@ -207,13 +266,20 @@
               <button type="button" class="button ghost" onclick={() => pickFolder(i)}>
                 {rule.then.output_dir ?? $t("settings.rules.choose_folder")}
               </button>
-              <input
-                class="rule-quality"
-                type="text"
-                bind:value={rule.then.quality}
-                onblur={() => persist()}
-                placeholder={$t("settings.rules.quality_placeholder") as string}
-              />
+              <select
+                class="select rule-quality"
+                aria-label={$t("settings.download.video_quality") as string}
+                value={rule.then.quality ?? ""}
+                onchange={(e) => {
+                  rule.then.quality = e.currentTarget.value || null;
+                  void persist();
+                }}
+              >
+                <option value="">{$t("settings.downloads.rules.quality_any")}</option>
+                {#each ruleQualityOptions(rule.then.quality) as q (q)}
+                  <option value={q}>{RULE_QUALITY_KEYS[q] ? $t(RULE_QUALITY_KEYS[q]) : q}</option>
+                {/each}
+              </select>
               <label class="rule-check">
                 <input
                   type="checkbox"
@@ -225,6 +291,22 @@
                 />
                 {$t("settings.rules.audio_only")}
               </label>
+              {#if headerPresets.length > 0 || rule.then.header_preset}
+                <select
+                  class="select rule-quality"
+                  aria-label={$t("settings.rules.header_preset") as string}
+                  value={rule.then.header_preset ?? ""}
+                  onchange={(e) => {
+                    rule.then.header_preset = e.currentTarget.value || null;
+                    void persist();
+                  }}
+                >
+                  <option value="">{$t("settings.rules.header_preset_none")}</option>
+                  {#each headerPresets as preset (preset.name)}
+                    <option value={preset.name}>{preset.name}</option>
+                  {/each}
+                </select>
+              {/if}
             </div>
           </div>
         </div>
@@ -233,30 +315,43 @@
   </div>
 
   <div class="rules-actions">
-    <button type="button" class="button" onclick={addRule}>
+    <button type="button" class="button" data-setting-key="settings.rules.add" disabled={loading || loadError || saving} onclick={addRule}>
       {$t("settings.rules.add")}
     </button>
-  </div>
-
-  <!-- Responder "esta regra pega o que eu espero?" antes de descobrir no
-       download errado. -->
-  <div class="card rules-test">
-    <span class="rule-label">{$t("settings.rules.test_title")}</span>
-    <input
-      type="text"
-      bind:value={testUrl}
-      placeholder={$t("settings.rules.test_placeholder") as string}
-    />
-    <button type="button" class="button ghost" onclick={runTest}>
-      {$t("settings.rules.test_run")}
-    </button>
-    {#if testResult}
-      <span class="test-result">{testResult}</span>
+    {#if dirty || saving}
+      <button type="button" class="button" disabled={saving} onclick={persist}>
+        {saving ? $t("settings.ai.saving") : $t("settings.ai.save")}
+      </button>
     {/if}
   </div>
-</section>
+  {#if saveFailed}<p class="feedback-error" role="alert">{$t("settings.rules.save_failed")}</p>{/if}
+  {#if removed}
+    <div class="rules-actions" role="status">
+      <span>{$t("settings.rules.removed", { name: removed.rule.name || $t("settings.rules.unnamed") })}</span>
+      <button type="button" class="button" disabled={saving} onclick={undoRemove}>{$t("settings.rules.undo_remove")}</button>
+    </div>
+  {/if}
+
+  <div class="card rules-test" data-setting-key="settings.rules.test_title">
+    <label class="rule-label" for="rules-test-url">{$t("settings.rules.test_title")}</label>
+    <input
+      type="text"
+      id="rules-test-url" bind:value={testUrl}
+      placeholder={$t("settings.rules.test_placeholder") as string}
+    />
+    <button type="button" class="button ghost" disabled={testing || loading || loadError || !testUrl.trim()} onclick={runTest}>
+      {testing ? $t("common.loading") : $t("settings.rules.test_run")}
+    </button>
+    {#if testError}<span class="feedback-error" role="alert">{$t("settings.rules.test_failed")}</span>{/if}
+    {#if testResult}
+      <span class="test-result" role="status">{testResult}</span>
+    {/if}
+  </div>
+</SettingGroup>
 
 <style>
+  .feedback-error { color: var(--error); }
+
   .rules-empty {
     padding: var(--space-5, 16px);
     text-align: center;
@@ -336,7 +431,7 @@
 
   .rule-label {
     font-size: var(--text-xs, 0.75rem);
-    color: var(--text-secondary);
+    color: var(--text-muted);
     min-width: 5ch;
   }
 
@@ -351,7 +446,7 @@
   }
 
   .rule-quality {
-    max-width: 12ch;
+    max-width: 22ch;
   }
 
   .rule-check {
@@ -387,7 +482,7 @@
 
   .test-result {
     font-size: var(--text-sm, 0.875rem);
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
 
   .visually-hidden {

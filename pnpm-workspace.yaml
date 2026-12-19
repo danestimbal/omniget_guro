@@ -1,6 +1,13 @@
-# pnpm 10 no longer reads the `pnpm` field from package.json. These build
-# scripts are approved here so `pnpm install` compiles the native binaries
-# instead of silently skipping them.
 onlyBuiltDependencies:
   - "@swc/core"
   - esbuild
+
+# Patched versions of transitive packages pinned to releases
+# with open advisories. Remove an entry once upstream moves past it.
+overrides:
+  "nanoid@3": "^3.3.18"
+  "nanoid@4": "^5.1.16"
+  "lodash-es": "^4.18.0"
+  "cross-spawn": "^7.1.0"
+  "dompurify": "^3.5.0"
+  "katex": "^0.18.2"

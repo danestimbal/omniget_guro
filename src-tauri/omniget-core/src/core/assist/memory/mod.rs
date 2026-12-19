@@ -1,32 +1,12 @@
-//! Personal memory: scoped records with provenance, versions, corrections,
-//! tombstones, a derived FTS index, export/import. Owner: worker W1.
-//!
-//! The table `memory_records` is the only source of truth. Everything else
-//! (`memory_fts`, `memory_profile_cache`) is derived and rebuilt from it by
-//! [`reindex`]; tombstones (`memory_tombstones`) keep a forgotten record from
-//! coming back through a reindex or an import, and hold hashes only, never the
-//! forgotten text.
-//!
-//! Rules this module enforces (spec 02 "Memória que cresce com o usuário"):
-//! - every query carries the caller's [`AssistCtx`] and filters by its scopes
-//!   in SQL, before ranking and `LIMIT`; a record outside those scopes is
-//!   indistinguishable from one that does not exist;
-//! - writes are idempotent per origin (same source + same content → the same
-//!   record);
-//! - an inference is a candidate until the person confirms it; it never
-//!   becomes a stated preference on its own, and it never displaces one;
-//! - a correction supersedes the previous version (one active record per
-//!   subject and kind), keeping the chain for the history screen;
-//! - forgetting removes every version, the index rows and the cached profile,
-//!   and leaves hashes behind.
-
+pub mod consolidate;
+pub mod graph;
 mod records;
+pub mod reflect;
+pub mod retain;
+pub mod retrieve;
 mod search;
+pub mod temporal;
 mod toolset;
-mod transfer;
-
-#[cfg(test)]
-mod tests;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,30 +14,26 @@ use serde_json::Value;
 use super::ctx::Scope;
 use super::db::Migration;
 
-pub use records::{
-    confirm, correct, expire_due, forget, get, history, list, remember, retract, scopes,
-    Correction, ScopeSummary, Written,
-};
-pub use search::{augment_text, profile, recall, reindex, source_line, Profile};
+pub use graph::{Entity, EntityRef};
+pub use records::{correct, expire_due, forget, get, remember, retract, Correction, Written};
+pub use reflect::Reflection;
+pub use retain::{RetainInput, RetainReport};
+pub use retrieve::{Hit, Probe, Why};
+pub use search::{augment_text, profile, recall, source_line, Profile};
 pub use toolset::{augment, call_tool, has_recall_grant, toolset};
-pub use transfer::{
-    backup_files, delete_backups, export_json, export_markdown, import_json, ExportFile,
-    ImportReport, Tombstone, EXPORT_FORMAT, EXPORT_VERSION,
-};
 
 pub const ERR_MEMORY_NOT_FOUND: &str = "ERR_MEMORY_NOT_FOUND";
 pub const ERR_MEMORY_INVALID: &str = "ERR_MEMORY_INVALID";
 pub const ERR_MEMORY_FORGOTTEN: &str = "ERR_MEMORY_FORGOTTEN";
 pub const ERR_MEMORY_INACTIVE: &str = "ERR_MEMORY_INACTIVE";
-pub const ERR_MEMORY_IMPORT: &str = "ERR_MEMORY_IMPORT";
 
-/// Longest text one record may hold.
 pub const MAX_CONTENT_CHARS: usize = 4000;
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    module: "memory",
-    version: 1,
-    sql: "
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        module: "memory",
+        version: 1,
+        sql: "
 CREATE TABLE memory_records(
     id TEXT PRIMARY KEY,
     principal TEXT NOT NULL,
@@ -107,30 +83,100 @@ CREATE VIRTUAL TABLE memory_fts USING fts5(
     tokenize = 'unicode61 remove_diacritics 2'
 );
 ",
-}];
+    },
+    Migration {
+        module: "memory",
+        version: 2,
+        sql: "
+CREATE TABLE memory_meta(
+    record_id TEXT PRIMARY KEY,
+    occurred_start INTEGER,
+    occurred_end INTEGER,
+    proofs INTEGER NOT NULL DEFAULT 1,
+    hits INTEGER NOT NULL DEFAULT 0,
+    last_hit_ms INTEGER
+);
+CREATE INDEX memory_meta_when ON memory_meta(occurred_start);
+CREATE TABLE memory_vectors(
+    record_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vec BLOB NOT NULL
+);
+CREATE TABLE memory_entities(
+    id TEXT PRIMARY KEY,
+    principal TEXT NOT NULL,
+    name TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    mentions INTEGER NOT NULL DEFAULT 0,
+    first_ms INTEGER NOT NULL,
+    last_ms INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX memory_entities_norm ON memory_entities(principal, norm);
+CREATE TABLE memory_entity_refs(
+    record_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    PRIMARY KEY(record_id, entity_id)
+);
+CREATE INDEX memory_entity_refs_entity ON memory_entity_refs(entity_id);
+CREATE TABLE memory_links(
+    src TEXT NOT NULL,
+    dst TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('semantic','causal','temporal')),
+    weight REAL NOT NULL,
+    PRIMARY KEY(src, dst, kind)
+);
+CREATE INDEX memory_links_dst ON memory_links(dst);
+CREATE TABLE memory_entity_notes(
+    entity_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    text TEXT NOT NULL,
+    ids TEXT NOT NULL,
+    built_ms INTEGER NOT NULL,
+    PRIMARY KEY(entity_id, scope)
+);
+CREATE TABLE memory_dirty_entities(
+    entity_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    PRIMARY KEY(entity_id, scope)
+);
+CREATE TABLE memory_retain_log(
+    key TEXT PRIMARY KEY,
+    conversation TEXT,
+    bot TEXT,
+    at_ms INTEGER NOT NULL,
+    facts INTEGER NOT NULL,
+    reinforced INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT
+);
+CREATE INDEX memory_retain_log_at ON memory_retain_log(at_ms);
+CREATE TABLE memory_settings(
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+",
+    },
+];
 
-/// Every tool this module offers; `bots` maps the `memory` capability to these.
 pub const TOOL_NAMES: &[&str] = &[
     "memory_recall",
     "memory_remember",
     "memory_correct",
     "memory_forget",
     "memory_profile",
+    "memory_reflect",
+    "memory_retain",
 ];
 
-/// What kind of knowledge a record is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
-    /// A fact or preference the person stated (or confirmed).
     Declared,
-    /// Something that happened: a movie marked watched, a reaction to it.
     Observation,
-    /// A guess with evidence and confidence; a candidate until confirmed.
     Inference,
-    /// Context that holds for a while ("today I want something light").
     Temporary,
-    /// A working note on how to do something for this person.
     Procedural,
 }
 
@@ -156,8 +202,6 @@ impl Category {
         })
     }
 
-    /// Records of the same group and subject cannot be active together.
-    /// Observations are events: many can coexist.
     fn conflict_group(self) -> Option<&'static str> {
         match self {
             Category::Declared | Category::Inference => Some("preference"),
@@ -180,11 +224,8 @@ impl Category {
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Active,
-    /// Replaced by a later version of the same chain.
     Superseded,
-    /// Withdrawn without a replacement ("that was not it").
     Retracted,
-    /// Temporary context whose validity ran out.
     Expired,
 }
 
@@ -209,10 +250,8 @@ impl Status {
     }
 }
 
-/// Where a record came from. `author` is `"user"` or `"bot:<id>"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Source {
-    /// `message` | `event` | `document` | `conversation` | `user` | `import`.
     pub kind: String,
     #[serde(default)]
     pub id: Option<String>,
@@ -220,19 +259,6 @@ pub struct Source {
     pub conversation: Option<String>,
     pub author: String,
     pub at_ms: i64,
-}
-
-impl Source {
-    /// The person typing on the memory screen.
-    pub fn user(now: i64) -> Self {
-        Self {
-            kind: "user".into(),
-            id: None,
-            conversation: None,
-            author: "user".into(),
-            at_ms: now,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -260,7 +286,6 @@ pub struct MemoryRecord {
     pub updated_ms: i64,
 }
 
-/// A record about to be written.
 #[derive(Debug, Clone)]
 pub struct NewMemory {
     pub scope: Scope,
@@ -288,33 +313,8 @@ impl NewMemory {
             valid_until: None,
         }
     }
-
-    pub fn subject(mut self, s: &str) -> Self {
-        self.subject = Some(s.to_string());
-        self
-    }
-
-    pub fn valid_until(mut self, ms: i64) -> Self {
-        self.valid_until = Some(ms);
-        self
-    }
-
-    pub fn evidence(mut self, e: &str, confidence: f64) -> Self {
-        self.evidence = Some(e.to_string());
-        self.confidence = Some(confidence);
-        self
-    }
-
-    pub fn data(mut self, v: Value) -> Self {
-        self.data = Some(v);
-        self
-    }
 }
 
-// ── Hashing (tombstones and idempotency) ──────────────────────────────────
-
-/// Lowercase, single spaces, no punctuation at the ends: two spellings of
-/// the same sentence hash the same.
 pub(crate) fn normalize(s: &str) -> String {
     let lower = s.to_lowercase();
     let collapsed = lower.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -332,7 +332,7 @@ pub(crate) fn sha(parts: &[&str]) -> String {
         }
         h.update(p.as_bytes());
     }
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 pub(crate) fn content_hash(principal: &str, scope: &str, content: &str) -> String {
@@ -362,4 +362,40 @@ pub(crate) fn record_hash(id: &str) -> String {
 
 pub(crate) fn not_found() -> String {
     format!("{ERR_MEMORY_NOT_FOUND}: no such memory")
+}
+
+use super::ctx::AssistCtx;
+use super::db::AssistDb;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Stats {
+    pub active: i64,
+    pub with_vector: i64,
+    pub entities: i64,
+    pub notes: i64,
+    pub links: i64,
+    pub retains_today: i64,
+    pub facts_today: i64,
+    #[serde(default)]
+    pub last_retain_ms: Option<i64>,
+    #[serde(default)]
+    pub last_retain_error: Option<String>,
+    pub semantic_ready: bool,
+    pub auto_retain: bool,
+    pub consolidate: bool,
+}
+
+pub fn search_explained(
+    db: &AssistDb,
+    ctx: &AssistCtx,
+    query: &str,
+    limit: usize,
+    now: i64,
+) -> Result<Probe, String> {
+    let qvec = retrieve::embed_query(query);
+    retrieve::hybrid(db, ctx, query, qvec.as_deref(), limit, now)
+}
+
+pub fn upkeep(db: std::sync::Arc<AssistDb>) {
+    toolset::spawn_upkeep(db);
 }

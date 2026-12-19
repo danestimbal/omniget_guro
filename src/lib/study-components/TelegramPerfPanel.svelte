@@ -14,7 +14,7 @@
     type TelegramSyncState,
   } from "$lib/study-telegram-bridge";
 
-  let { open = $bindable(false) } = $props<{ open: boolean }>();
+  let { open = $bindable(false) }: { open: boolean } = $props();
 
   let perf = $state<TelegramPerfSettings | null>(null);
   let loading = $state(false);
@@ -61,7 +61,7 @@
       await loadSync();
       showToast("info", draftSyncEnabled ? `Sync a cada ${draftSyncIntervalMin} min` : "Sync desativada");
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       syncSaving = false;
     }
@@ -75,7 +75,7 @@
       draftMax = perf.max_threads;
       await Promise.all([loadBandwidth(), loadSync()]);
     } catch (e: any) {
-      error = typeof e === "string" ? e : (e?.message ?? "Erro");
+      error = typeof e === "string" ? e : (e?.message ?? "Error");
     } finally {
       loading = false;
     }
@@ -96,7 +96,7 @@
       await loadBandwidth();
       showToast("info", `Quota: ${draftQuotaGb} GB/dia`);
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       bwSaving = false;
     }
@@ -110,7 +110,7 @@
       await loadBandwidth();
       showToast("info", $t("study.telegram.perf.today_reset"));
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       bwSaving = false;
     }
@@ -124,7 +124,7 @@
       showToast("info", $t("study.telegram.perf.max_threads_toast", { count: r.max_threads }));
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       saving = false;
     }
@@ -152,7 +152,7 @@
     onclick={(e) => { if (e.target === e.currentTarget) close(); }}
     onkeydown={(e) => { if (e.key === "Escape") close(); }}
   >
-    <div class="panel" role="dialog" aria-modal="true" aria-label="Performance de download">
+    <div class="panel" role="dialog" aria-modal="true" aria-label="Download performance">
       <header class="panel-header">
         <div>
           <h2>{$t("study.telegram.perf.title")}</h2>
@@ -260,7 +260,7 @@
                 </div>
               </label>
               <button type="button" class="button ghost-btn" onclick={resetUsed} disabled={bwSaving}>
-                Zerar uso de hoje
+                Reset today's usage
               </button>
             </div>
           </section>

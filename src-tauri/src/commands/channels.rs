@@ -1,11 +1,11 @@
 use crate::core::channels::{self, ChannelFollow};
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub fn channels_list() -> Vec<ChannelFollow> {
     channels::list()
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub fn channel_add(url: String, title: Option<String>) -> Result<ChannelFollow, String> {
     let url = url.trim().to_string();
     if url.is_empty() {
@@ -18,7 +18,7 @@ pub fn channel_add(url: String, title: Option<String>) -> Result<ChannelFollow, 
     Ok(channels::add(url, title))
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub fn channel_remove(id: String) -> Result<(), String> {
     if channels::remove(&id) {
         Ok(())
@@ -27,7 +27,7 @@ pub fn channel_remove(id: String) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub fn channel_update(
     id: String,
     enabled: Option<bool>,
@@ -38,15 +38,12 @@ pub fn channel_update(
         .ok_or_else(|| "Channel not found".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn channel_check_now(app: tauri::AppHandle, id: String) -> Result<usize, String> {
     crate::core::channel_poller::check_now(&app, &id).await
 }
 
-// The tray menu is built natively in Rust, so $t is unavailable there. The
-// frontend resolves the labels with $t and pushes them here; the backend just
-// rebuilds the submenu with whatever localized strings it receives.
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub fn sync_channels_tray(
     app: tauri::AppHandle,
     header: String,
@@ -55,27 +52,10 @@ pub fn sync_channels_tray(
     crate::tray::rebuild_menu(&app, header, channels).map_err(|e| e.to_string())
 }
 
-// Same push-based pattern for the static tray items and tooltip formats: the
-// frontend owns the translations, the backend only stores the strings and
-// applies them to the live menu right away. The app handle is needed so the
-// tooltip can be re-rendered in the new language on the spot.
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub fn sync_tray_strings(
     app: tauri::AppHandle,
-    quit: String,
-    downloads_none: String,
-    downloads_active: String,
-    channels: String,
-    tooltip_active: String,
-    tooltip_speed: String,
+    strings: crate::tray::TrayStrings,
 ) -> Result<(), String> {
-    let strings = crate::tray::TrayStrings {
-        quit,
-        downloads_none,
-        downloads_active,
-        channels,
-        tooltip_active,
-        tooltip_speed,
-    };
     crate::tray::apply_strings(&app, strings).map_err(|e| e.to_string())
 }

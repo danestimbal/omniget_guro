@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { t } from "$lib/i18n";
   import { fmtDurationLong } from "$lib/study-music/format";
@@ -23,7 +23,7 @@
   let loading = $state(true);
   let error = $state<string | null>(null);
 
-  const name = $derived(decodeURIComponent($page.params.name ?? ""));
+  const name = $derived(decodeURIComponent(page.params.name ?? ""));
 
   async function load() {
     loading = true;

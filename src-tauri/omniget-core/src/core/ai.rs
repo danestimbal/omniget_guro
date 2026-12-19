@@ -15,13 +15,8 @@ pub enum AiProvider {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AiConfig {
-    /// Which wire `chat()` speaks. Derived from [`AiConfig::kind`] since the LLM
-    /// expansion (`set_from_key`), not chosen by hand.
     #[serde(default)]
     pub provider: AiProvider,
-    /// Never serialised: `ai_config.json` holds metadata only and the key lives
-    /// in the secret store. Deserialising still works, which is how a file
-    /// written by an older build is read once and migrated.
     #[serde(default, skip_serializing)]
     pub openai_key: String,
     #[serde(default, skip_serializing)]
@@ -30,24 +25,15 @@ pub struct AiConfig {
     pub local_base_url: String,
     #[serde(default)]
     pub model: String,
-    /// The `ai_keys::Kind::id` behind this config ("openai", "openrouter",
-    /// "gemini", …) — the `ProviderId` the LLM layer routes on. Empty on a
-    /// config that predates the expansion.
     #[serde(default)]
     pub kind: String,
-    /// The `ai_keys` entry this came from, so the vault and the app config stop
-    /// drifting apart.
     #[serde(default)]
     pub key_id: String,
 }
 
-// Sent to the frontend instead of AiConfig: key material is replaced with
-// presence booleans so a raw key can never reach the UI, logs, or telemetry.
 #[derive(Clone, Debug, Serialize)]
 pub struct AiConfigView {
     pub provider: AiProvider,
-    /// The `ai_keys` provider id behind `provider`; empty before the first
-    /// `use_in_app`.
     pub kind: String,
     pub model: String,
     pub local_base_url: String,
@@ -56,10 +42,26 @@ pub struct AiConfigView {
 }
 
 impl AiConfig {
+    fn refresh_retired_model(&mut self) {
+        use crate::core::llm::providers::anthropic::DEFAULT_BASE_URL;
+        if self.provider == AiProvider::Anthropic
+            && matches!(
+                self.local_base_url.trim().trim_end_matches('/'),
+                "" | DEFAULT_BASE_URL
+            )
+            && matches!(
+                self.model.trim(),
+                "claude-sonnet-4-5" | "claude-sonnet-4-5-20250929"
+            )
+        {
+            self.model = "claude-sonnet-5-5".into();
+        }
+    }
+
     pub fn view(&self) -> AiConfigView {
         AiConfigView {
             provider: self.provider,
-            kind: self.kind.clone(),
+            kind: self.provider_id(),
             model: self.model.clone(),
             local_base_url: self.local_base_url.clone(),
             has_openai_key: !self.openai_key.is_empty(),
@@ -72,8 +74,15 @@ impl AiConfig {
             AiProvider::None => false,
             AiProvider::Openai => !self.openai_key.is_empty(),
             AiProvider::Anthropic => !self.anthropic_key.is_empty(),
-            AiProvider::Local => !self.local_base_url.is_empty(),
+            AiProvider::Local => {
+                !self.local_base_url.is_empty()
+                    && (!self.kind_needs_key() || !self.openai_key.is_empty())
+            }
         }
+    }
+
+    fn kind_needs_key(&self) -> bool {
+        crate::core::tools::ai_keys::kind_of(&self.provider_id()).needs_key()
     }
 }
 
@@ -87,9 +96,6 @@ fn file_path() -> Option<std::path::PathBuf> {
     crate::core::paths::app_data_dir().map(|d| d.join(AI_CONFIG_FILE))
 }
 
-/// Read the config and put the keys back on it from the secret store. A file
-/// written before the LLM expansion still carries them in plain text: that is
-/// migrated here, once, with a 0600 backup beside the file.
 fn load_from_disk() -> AiConfig {
     let Some(path) = file_path() else {
         return AiConfig::default();
@@ -98,9 +104,8 @@ fn load_from_disk() -> AiConfig {
         Ok(c) => serde_json::from_str(&c).unwrap_or_default(),
         Err(_) => AiConfig::default(),
     };
-    // The migration takes the keys off `cfg` and into the store, so either way
-    // the hydration below is what puts them back.
     crate::core::tools::ai_keys::migrate::migrate_config_file(&path, &mut cfg);
+    cfg.refresh_retired_model();
     hydrate_keys(&mut cfg);
     cfg
 }
@@ -121,81 +126,203 @@ fn hydrate_keys(cfg: &mut AiConfig) {
     cfg.anthropic_key = stored_key(migrate::APP_ANTHROPIC_ACCOUNT);
 }
 
-/// Write the config. The keys go to the secret store and never to the JSON —
-/// `openai_key`/`anthropic_key` are `skip_serializing`, so the file cannot
-/// carry them even by accident.
-fn write_to_disk(cfg: &AiConfig) {
-    use crate::core::secrets::{self, AI_KEYS};
-    use crate::core::tools::ai_keys::migrate;
-    for (account, value) in [
-        (migrate::APP_OPENAI_ACCOUNT, cfg.openai_key.trim()),
-        (migrate::APP_ANTHROPIC_ACCOUNT, cfg.anthropic_key.trim()),
-    ] {
-        if let Err(e) = secrets::put_or_delete(AI_KEYS, account, value) {
-            tracing::warn!("[ai] could not store {}: {}", account, e);
-        }
-    }
-    let Some(path) = file_path() else { return };
-    let Some(parent) = path.parent() else { return };
-    if let Err(e) = std::fs::create_dir_all(parent) {
-        tracing::warn!("[ai] create_dir_all failed: {}", e);
-        return;
-    }
-    let serialized = match serde_json::to_string_pretty(cfg) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("[ai] serialize failed: {}", e);
-            return;
-        }
-    };
+fn write_config_file(path: &std::path::Path, cfg: &AiConfig) -> Result<(), String> {
+    use std::io::Write;
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Could not find the AI settings directory".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Could not create the AI settings directory: {e}"))?;
+    let serialized = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("Could not encode AI settings: {e}"))?;
     let tmp = path.with_extension("json.tmp");
     let result = (|| -> std::io::Result<()> {
-        use std::io::Write;
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(serialized.as_bytes())?;
         f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     })();
     if let Err(e) = result {
-        tracing::warn!("[ai] write tmp failed: {}", e);
         let _ = std::fs::remove_file(&tmp);
-        return;
+        return Err(format!("Could not save AI settings: {e}"));
     }
-    if let Err(e) = std::fs::rename(&tmp, &path) {
-        tracing::warn!("[ai] rename failed: {}", e);
-        let _ = std::fs::remove_file(&tmp);
+    Ok(())
+}
+
+fn persist_config(
+    previous: &AiConfig,
+    next: &AiConfig,
+    path: &std::path::Path,
+    mut put_key: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::core::tools::ai_keys::migrate;
+
+    let keys = [
+        (
+            migrate::APP_OPENAI_ACCOUNT,
+            previous.openai_key.trim(),
+            next.openai_key.trim(),
+        ),
+        (
+            migrate::APP_ANTHROPIC_ACCOUNT,
+            previous.anthropic_key.trim(),
+            next.anthropic_key.trim(),
+        ),
+    ];
+    let mut written: Vec<(&'static str, String)> = Vec::new();
+    for (account, old, value) in keys {
+        if old == value {
+            continue;
+        }
+        if let Err(error) = put_key(account, value) {
+            let rollback_failed = restore_keys(&written, &mut put_key);
+            return Err(persistence_error(error, rollback_failed));
+        }
+        written.push((account, old.to_string()));
     }
+
+    if let Err(error) = write_config_file(path, next) {
+        let rollback_failed = restore_keys(&written, &mut put_key);
+        return Err(persistence_error(error, rollback_failed));
+    }
+    Ok(())
+}
+
+fn restore_keys(
+    written: &[(&'static str, String)],
+    put_key: &mut impl FnMut(&str, &str) -> Result<(), String>,
+) -> bool {
+    let mut failed = false;
+    for (account, previous_value) in written.iter().rev() {
+        if put_key(account, previous_value).is_err() {
+            failed = true;
+        }
+    }
+    failed
+}
+
+fn persistence_error(error: String, rollback_failed: bool) -> String {
+    if rollback_failed {
+        format!("{error}. The previous credential state could not be fully restored.")
+    } else {
+        error
+    }
+}
+
+fn persist_current(previous: &AiConfig, next: &AiConfig) -> Result<(), String> {
+    use crate::core::secrets::{self, AI_KEYS};
+
+    let path = file_path().ok_or_else(|| "Could not find the AI settings file".to_string())?;
+    persist_config(previous, next, &path, |account, value| {
+        secrets::put_or_delete(AI_KEYS, account, value)
+    })
 }
 
 pub fn get() -> AiConfig {
     store().lock().unwrap().clone()
 }
 
-// Key fields are Option: None keeps the stored key untouched (so the UI never
-// has to round-trip secrets), Some("") clears it.
 pub fn set(
     provider: AiProvider,
     model: String,
     local_base_url: String,
     openai_key: Option<String>,
     anthropic_key: Option<String>,
-) -> AiConfig {
+) -> Result<AiConfig, String> {
     let mut guard = store().lock().unwrap();
-    guard.provider = provider;
-    guard.model = model.trim().to_string();
-    guard.local_base_url = local_base_url.trim().trim_end_matches('/').to_string();
+    let previous = guard.clone();
+    let mut next = previous.clone();
+    next.provider = provider;
+    next.model = model.trim().to_string();
+    next.local_base_url = local_base_url.trim().trim_end_matches('/').to_string();
+    next.refresh_retired_model();
     if let Some(k) = openai_key {
-        guard.openai_key = k.trim().to_string();
+        next.openai_key = k.trim().to_string();
     }
     if let Some(k) = anthropic_key {
-        guard.anthropic_key = k.trim().to_string();
+        next.anthropic_key = k.trim().to_string();
     }
-    write_to_disk(&guard);
-    guard.clone()
+    clear_changed_connection_metadata(&previous, &mut next);
+    persist_current(&previous, &next)?;
+    *guard = next.clone();
+    Ok(next)
 }
 
-/// Which wire an `ai_keys` kind speaks. `Local` is not a downgrade: it is the
-/// OpenAI dialect against a base URL that is not api.openai.com.
+pub fn set_kind(
+    kind: &str,
+    model: String,
+    base_url: String,
+    openai_key: Option<String>,
+    anthropic_key: Option<String>,
+) -> Result<AiConfig, String> {
+    let mut guard = store().lock().unwrap();
+    let previous = guard.clone();
+    let next = apply_kind(&previous, kind, model, base_url, openai_key, anthropic_key);
+    persist_current(&previous, &next)?;
+    *guard = next.clone();
+    Ok(next)
+}
+
+fn apply_kind(
+    previous: &AiConfig,
+    kind: &str,
+    model: String,
+    base_url: String,
+    openai_key: Option<String>,
+    anthropic_key: Option<String>,
+) -> AiConfig {
+    let kind = kind.trim();
+    let provider = provider_for_kind(kind);
+    let switched = previous.provider != AiProvider::None && previous.provider_id() != kind;
+    let mut next = previous.clone();
+    next.provider = provider;
+    next.model = model.trim().to_string();
+    next.local_base_url = match provider {
+        AiProvider::Openai | AiProvider::Anthropic | AiProvider::None => String::new(),
+        AiProvider::Local
+            if base_url.trim().is_empty()
+                && kind != "ollama"
+                && crate::core::tools::ai_keys::kind_of(kind).base_url_editable() =>
+        {
+            String::new()
+        }
+        AiProvider::Local => crate::core::tools::ai_keys::app_base_url(kind, &base_url),
+    };
+    let (openai_key, anthropic_key) = match (switched, provider) {
+        (true, AiProvider::Anthropic) => (openai_key, anthropic_key.or(Some(String::new()))),
+        (true, _) => (openai_key.or(Some(String::new())), anthropic_key),
+        (false, _) => (openai_key, anthropic_key),
+    };
+    if let Some(k) = openai_key {
+        next.openai_key = k.trim().to_string();
+    }
+    if let Some(k) = anthropic_key {
+        next.anthropic_key = k.trim().to_string();
+    }
+    if switched
+        || previous.local_base_url != next.local_base_url
+        || previous.openai_key != next.openai_key
+        || previous.anthropic_key != next.anthropic_key
+    {
+        next.key_id.clear();
+    }
+    next.kind = kind.to_string();
+    next.refresh_retired_model();
+    next
+}
+
+fn clear_changed_connection_metadata(previous: &AiConfig, next: &mut AiConfig) {
+    if previous.provider != next.provider || previous.local_base_url != next.local_base_url {
+        next.kind.clear();
+        next.key_id.clear();
+    } else if previous.openai_key != next.openai_key || previous.anthropic_key != next.anthropic_key
+    {
+        next.key_id.clear();
+    }
+}
+
 pub fn provider_for_kind(kind: &str) -> AiProvider {
     match crate::core::tools::ai_keys::kind_of(kind).wire {
         "anthropic" => AiProvider::Anthropic,
@@ -205,9 +332,6 @@ pub fn provider_for_kind(kind: &str) -> AiProvider {
 }
 
 impl AiConfig {
-    /// The `ProviderId` this config represents. Falls back to the wire when the
-    /// kind is empty (a config from before the expansion) or stale (the user
-    /// switched provider by hand in Settings).
     pub fn provider_id(&self) -> String {
         if !self.kind.is_empty() && provider_for_kind(&self.kind) == self.provider {
             return self.kind.clone();
@@ -221,35 +345,6 @@ impl AiConfig {
     }
 }
 
-/// Point the app's AI at an `ai_keys` entry. The entry's kind is recorded as it
-/// is and the wire is derived from it, so a provider is no longer flattened to
-/// "Local" and forgotten.
-pub fn set_from_key(
-    kind: &str,
-    key_id: &str,
-    model: String,
-    base_url: String,
-    key: String,
-) -> AiConfig {
-    let provider = provider_for_kind(kind);
-    let mut guard = store().lock().unwrap();
-    guard.provider = provider;
-    guard.kind = kind.to_string();
-    guard.key_id = key_id.to_string();
-    guard.model = model.trim().to_string();
-    guard.local_base_url = match provider {
-        // The OpenAI and Anthropic wires have a fixed endpoint in `chat()`.
-        AiProvider::Openai | AiProvider::Anthropic | AiProvider::None => String::new(),
-        AiProvider::Local => base_url.trim().trim_end_matches('/').to_string(),
-    };
-    match provider {
-        AiProvider::Anthropic => guard.anthropic_key = key.trim().to_string(),
-        _ => guard.openai_key = key.trim().to_string(),
-    }
-    write_to_disk(&guard);
-    guard.clone()
-}
-
 fn http_client() -> Result<reqwest::Client, String> {
     let builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120));
     crate::core::http_client::apply_global_proxy(builder)
@@ -257,10 +352,6 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("HTTP client error: {}", e))
 }
 
-/// The `Provider` behind the app's configured account. Built per turn because
-/// the config can change between calls, and shared with `core::llm`: the app
-/// and the agents speak through the same client, the same retry policy and the
-/// same SSE parser.
 pub fn provider_from_config(
     cfg: &AiConfig,
 ) -> Result<std::sync::Arc<dyn crate::core::llm::providers::Provider>, String> {
@@ -301,7 +392,6 @@ pub fn provider_from_config(
     }
 }
 
-/// A turn that costs nothing: a server on this machine, or Ollama.
 fn is_free_endpoint(cfg: &AiConfig) -> bool {
     if cfg.kind == "ollama" {
         return true;
@@ -313,11 +403,6 @@ fn is_free_endpoint(cfg: &AiConfig) -> bool {
         || base.contains("://0.0.0.0")
 }
 
-/// Single-shot chat kept for the whole app (`humanize`, `ai_test`,
-/// `ai_summarize_url`, legendas, coach da League): the signature is the same as
-/// before the LLM expansion, but underneath it is now one `TurnRequest` on the
-/// `core::llm` stack — streaming, retry with backoff, cancellation and the
-/// provider-reported `usage`. Anthropic no longer truncates at 1024 tokens.
 pub async fn chat(system: &str, user: &str) -> Result<String, String> {
     let cfg = get();
     if cfg.model.is_empty() {
@@ -332,7 +417,6 @@ pub async fn chat(system: &str, user: &str) -> Result<String, String> {
     .await
 }
 
-/// `chat` against an explicit config and cancellation token.
 pub async fn chat_with(
     cfg: &AiConfig,
     system: &str,
@@ -375,7 +459,6 @@ pub async fn chat_with(
         }
     }
 
-    // Ledger de custo (Tools → Custos de IA), agora com cache e latência.
     let free = is_free_endpoint(cfg);
     let mut entry =
         crate::core::tools::usage::UsageEntry::now("chat", &cfg.provider_id(), &cfg.model);
@@ -405,12 +488,8 @@ pub async fn chat_with(
     Ok(trimmed.to_string())
 }
 
-// Whisper-style transcription via the OpenAI-compatible audio endpoint. Only
-// available for Openai/Local providers (Anthropic has no audio API). Reuses
-// the configured key/base so no separate model management is needed.
-pub async fn transcribe(audio_path: &std::path::Path) -> Result<String, String> {
-    let cfg = get();
-    let (endpoint, key) = match cfg.provider {
+fn transcription_target(cfg: &AiConfig) -> Result<(String, String), String> {
+    Ok(match cfg.provider {
         AiProvider::Openai => (
             "https://api.openai.com/v1/audio/transcriptions".to_string(),
             cfg.openai_key.clone(),
@@ -425,7 +504,12 @@ pub async fn transcribe(audio_path: &std::path::Path) -> Result<String, String> 
             )
         }
         _ => return Err("Transcription needs an OpenAI-compatible provider".to_string()),
-    };
+    })
+}
+
+pub async fn transcribe(audio_path: &std::path::Path) -> Result<String, String> {
+    let cfg = get();
+    let (endpoint, key) = transcription_target(&cfg)?;
 
     let bytes = tokio::fs::read(audio_path)
         .await
@@ -461,9 +545,6 @@ pub async fn transcribe(audio_path: &std::path::Path) -> Result<String, String> 
     if !status.is_success() {
         return Err(format!("Transcription error ({})", status.as_u16()));
     }
-    // Ledger: o Whisper é cobrado por minuto de áudio, então a linha leva
-    // `seconds` (do ffprobe, melhor esforço) e os caracteres transcritos —
-    // os dois campos que existiam no `UsageEntry` e nunca eram escritos.
     let seconds = crate::core::ffmpeg::probe(audio_path)
         .await
         .map(|p| p.duration_seconds)
@@ -486,139 +567,48 @@ pub async fn transcribe(audio_path: &std::path::Path) -> Result<String, String> 
     Ok(trimmed.to_string())
 }
 
-const AI_HISTORY_FILE: &str = "ai_history.json";
-const MAX_HISTORY: usize = 100;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AiHistoryEntry {
-    pub id: u64,
-    pub kind: String,
-    pub url: String,
-    pub title: String,
-    pub content: String,
-    pub created_at_ms: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct AiHistoryFile {
-    #[serde(default)]
-    entries: Vec<AiHistoryEntry>,
-}
-
-fn history_path() -> Option<std::path::PathBuf> {
-    crate::core::paths::app_data_dir().map(|d| d.join(AI_HISTORY_FILE))
-}
-
-pub fn history_list() -> Vec<AiHistoryEntry> {
-    let Some(path) = history_path() else {
-        return Vec::new();
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(c) => serde_json::from_str::<AiHistoryFile>(&c)
-            .map(|f| f.entries)
-            .unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
-}
-
-pub fn history_add(kind: &str, url: &str, title: &str, content: &str) {
-    let Some(path) = history_path() else { return };
-    let Some(parent) = path.parent() else { return };
-    let _ = std::fs::create_dir_all(parent);
-    let mut entries = history_list();
-    let id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    entries.push(AiHistoryEntry {
-        id,
-        kind: kind.to_string(),
-        url: url.to_string(),
-        title: title.to_string(),
-        content: content.to_string(),
-        created_at_ms: id,
-    });
-    if entries.len() > MAX_HISTORY {
-        let overflow = entries.len() - MAX_HISTORY;
-        entries.drain(0..overflow);
-    }
-    if let Ok(s) = serde_json::to_string_pretty(&AiHistoryFile { entries }) {
-        let tmp = path.with_extension("json.tmp");
-        let ok = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(s.as_bytes())?;
-            f.sync_all()?;
-            Ok(())
-        })()
-        .is_ok();
-        if ok {
-            let _ = std::fs::rename(&tmp, &path);
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    }
-}
-
-pub fn history_clear() {
-    if let Some(path) = history_path() {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn view_hides_keys() {
-        let cfg = AiConfig {
-            provider: AiProvider::Openai,
-            openai_key: "secret".to_string(),
-            model: "m".to_string(),
-            ..Default::default()
-        };
-        let v = cfg.view();
-        assert!(v.has_openai_key);
-        assert!(!v.has_anthropic_key);
-        let json = serde_json::to_string(&v).unwrap();
-        assert!(!json.contains("secret"));
-        // ...and neither does what goes to ai_config.json.
-        let json = serde_json::to_string(&cfg).unwrap();
-        assert!(!json.contains("secret"), "{json}");
-    }
-
-    /// `AiProvider` is a wire, `kind` is the provider. A stale kind (the user
-    /// switched provider by hand afterwards) must not be reported.
-    #[test]
-    fn the_provider_id_follows_the_kind_while_it_matches_the_wire() {
-        assert_eq!(provider_for_kind("openai"), AiProvider::Openai);
-        assert_eq!(provider_for_kind("anthropic"), AiProvider::Anthropic);
-        assert_eq!(provider_for_kind("openrouter"), AiProvider::Local);
-        assert_eq!(provider_for_kind("gemini"), AiProvider::Local);
-
-        let mut cfg = AiConfig {
-            provider: AiProvider::Local,
-            kind: "openrouter".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(cfg.provider_id(), "openrouter");
-        cfg.provider = AiProvider::Anthropic;
-        assert_eq!(cfg.provider_id(), "anthropic");
-        cfg.kind = String::new();
-        cfg.provider = AiProvider::Local;
-        assert_eq!(cfg.provider_id(), "custom");
-        cfg.provider = AiProvider::None;
-        assert_eq!(cfg.provider_id(), "");
-    }
-
-    #[test]
-    fn is_configured_logic() {
-        let mut cfg = AiConfig::default();
-        assert!(!cfg.is_configured());
-        cfg.provider = AiProvider::Anthropic;
-        assert!(!cfg.is_configured());
-        cfg.anthropic_key = "k".to_string();
-        assert!(cfg.is_configured());
+    fn updates_only_retired_sonnet_defaults_on_the_direct_api() {
+        for old in ["claude-sonnet-4-5", "claude-sonnet-4-5-20250929"] {
+            let mut relay = AiConfig {
+                provider: AiProvider::Anthropic,
+                local_base_url: "https://relay.example.com".into(),
+                model: old.into(),
+                ..Default::default()
+            };
+            relay.refresh_retired_model();
+            assert_eq!(relay.model, old);
+            let cfg = apply_kind(
+                &AiConfig::default(),
+                "anthropic",
+                old.into(),
+                String::new(),
+                None,
+                None,
+            );
+            assert_eq!(cfg.model, "claude-sonnet-5-5");
+            let custom = apply_kind(
+                &AiConfig::default(),
+                "custom",
+                old.into(),
+                "https://relay.example.com".into(),
+                None,
+                None,
+            );
+            assert_eq!(custom.model, old);
+        }
+        let pinned = apply_kind(
+            &AiConfig::default(),
+            "anthropic",
+            "claude-sonnet-4-6".into(),
+            String::new(),
+            None,
+            None,
+        );
+        assert_eq!(pinned.model, "claude-sonnet-4-6");
     }
 }

@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { goto } from "$app/navigation";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { musicPlayer } from "$lib/study-music/player-store.svelte";
   import { t } from "$lib/i18n";
   import PlayerShell from "$lib/study-components/player/PlayerShell.svelte";
   import { studySettingsGet } from "$lib/study-bridge";
 
   const trackId = $derived.by(() => {
-    const raw = $page.params.trackId ?? "";
+    const raw = page.params.trackId ?? "";
     const v = Number.parseInt(raw, 10);
     return Number.isFinite(v) ? v : null;
   });

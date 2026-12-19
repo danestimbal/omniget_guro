@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { convertFileSrc } from "@tauri-apps/api/core";
   import { goto } from "$app/navigation";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { t } from "$lib/i18n";
 
@@ -35,7 +35,7 @@
     sort_index: number;
   };
 
-  const seriesId = $derived(Number($page.params.id));
+  const seriesId = $derived(Number(page.params.id));
 
   let series = $state<Series | null>(null);
   let entries = $state<Entry[]>([]);

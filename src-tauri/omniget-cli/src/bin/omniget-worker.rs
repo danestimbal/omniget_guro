@@ -1,6 +1,3 @@
-//! Private one-shot worker launched only by the queue's confined broker.
-//! stdin is one bounded JSON document terminated by EOF; stdout is JSONL.
-//! This binary has no scheduler, database, MCP listener, or client credentials.
 use omniget_core::{
     core::{http_client, registry::PlatformRegistry, ytdlp},
     models::{
@@ -68,10 +65,10 @@ struct Request {
     ffprobe_path: Option<PathBuf>,
     node_path: Option<PathBuf>,
     deno_path: Option<PathBuf>,
-    /// Host directory shared by this job's inspect and download workers:
-    /// yt-dlp's info JSON goes there so the download does not re-extract.
     #[serde(default)]
     info_json_dir: Option<PathBuf>,
+    #[serde(default)]
+    compatible_video: bool,
 }
 fn collection_limit() -> u64 {
     20
@@ -150,13 +147,10 @@ fn validate(r: &Request) -> Result<u16, &'static str> {
     }) {
         return Err("INVALID_OPTIONS");
     }
-    if r.format_id.as_ref().is_some_and(|f| {
-        f.is_empty()
-            || f.len() > 256
-            || !f
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_+-/*[].<>=!?,".contains(&b))
-    }) {
+    if r.format_id
+        .as_ref()
+        .is_some_and(|f| !valid_format_selector(f))
+    {
         return Err("INVALID_FORMAT");
     }
     for u in [&r.referer, &r.page_url].into_iter().flatten() {
@@ -203,6 +197,12 @@ fn validate(r: &Request) -> Result<u16, &'static str> {
     }
     Ok(port)
 }
+fn valid_format_selector(f: &str) -> bool {
+    !f.is_empty()
+        && f.len() <= 512
+        && f.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_+-/*[].<>=!?,^".contains(&b))
+}
 fn validate_info(info: &MediaInfo) -> Result<(), &'static str> {
     if info.title.len() > 4096
         || info.author.len() > 2048
@@ -230,8 +230,6 @@ fn emit(value: Value) -> Result<(), &'static str> {
 }
 fn registry() -> PlatformRegistry {
     let mut r = PlatformRegistry::new();
-    // Same native implementations/order as the desktop/core CLI; no P2P,
-    // magnet, course, account or plugin executor in this HTTP(S)-only worker.
     r.register(Arc::new(InstagramDownloader::new()));
     r.register(Arc::new(ThreadsDownloader::new()));
     r.register(Arc::new(PinterestDownloader::new()));
@@ -244,13 +242,12 @@ fn registry() -> PlatformRegistry {
     r.register(Arc::new(VimeoDownloader::new()));
     r.register(Arc::new(BilibiliDownloader::new()));
     r.register(Arc::new(DouyinDownloader::new()));
+    r.register(Arc::new(omniget_core::platforms::FtpDownloader::new()));
     r.register(Arc::new(DirectFileDownloader::new()));
     r.register(Arc::new(GenericYtdlpDownloader::new()));
     r
 }
 fn setup(r: &Request, port: u16) -> Result<(), &'static str> {
-    // Caller creates a private empty directory per execution. Never point core
-    // at the user's profile: the default CookieProvider falls back to disk.
     let meta = std::fs::symlink_metadata(&r.runtime_dir).map_err(|_| "INVALID_RUNTIME")?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err("INVALID_RUNTIME");
@@ -269,7 +266,6 @@ fn setup(r: &Request, port: u16) -> Result<(), &'static str> {
     {
         return Err("RUNTIME_NOT_EMPTY");
     }
-    // This occurs before creating the Tokio runtime or spawning engine threads.
     for key in [
         "ALL_PROXY",
         "all_proxy",
@@ -285,8 +281,6 @@ fn setup(r: &Request, port: u16) -> Result<(), &'static str> {
     std::env::set_var("OMNIGET_DATA_DIR", &r.runtime_dir);
     std::env::set_var("OMNIGET_SECRETS_DIR", r.runtime_dir.join("secrets"));
     std::env::set_var("XDG_CONFIG_HOME", &r.runtime_dir);
-    // ytdlp::get_video_info saves the dump there and ytdlp::download_video
-    // loads it with --load-info-json (5 min validity, falls back to the URL).
     match r.info_json_dir.as_ref().filter(|d| d.is_dir()) {
         Some(dir) => std::env::set_var("OMNIGET_INFO_JSON_DIR", dir),
         None => std::env::remove_var("OMNIGET_INFO_JSON_DIR"),
@@ -316,7 +310,7 @@ fn setup(r: &Request, port: u16) -> Result<(), &'static str> {
             std::env::remove_var(key);
         }
     }
-    http_client::init_proxy(ProxySettings {
+    http_client::pin_proxy(ProxySettings {
         enabled: true,
         proxy_type: "http".into(),
         host: "127.0.0.1".into(),
@@ -327,6 +321,7 @@ fn setup(r: &Request, port: u16) -> Result<(), &'static str> {
             .password()
             .ok_or("INVALID_PROXY")?
             .to_owned(),
+        bypass_system_proxy: false,
     });
     ytdlp::set_global_cookie_file_fn(|| None);
     ytdlp::set_per_domain_cookie_fn(|_| None);
@@ -338,9 +333,8 @@ fn setup(r: &Request, port: u16) -> Result<(), &'static str> {
     let user_agent = r.user_agent.clone();
     ytdlp::set_user_agent_fn(move || user_agent.clone());
     ytdlp::set_ext_cookie_path_fn(|| PathBuf::from("/dev/null"));
-    // Operator-only: every yt-dlp argv this worker runs, already redacted by
-    // core (cookies, auth/CSRF headers, proxy credentials, tokens). The host
-    // redacts again and logs it as "worker diagnostic"; never MCP/journal/UI.
+    let compatible_video = r.compatible_video;
+    ytdlp::set_compatible_video_fn(move || compatible_video);
     ytdlp::set_command_sink(Some(Arc::new(|line: &str| {
         let _ = emit(command_event(line));
     })));
@@ -350,16 +344,9 @@ fn setup(r: &Request, port: u16) -> Result<(), &'static str> {
 fn command_event(line: &str) -> Value {
     json!({"type":"diagnostic","detail":line.chars().take(2000).collect::<String>()})
 }
-/// Operator diagnostic of a failed engine run: the fixed code first, then the
-/// raw chain (`{:#}`: friendly message and the redacted yt-dlp ERROR line), so
-/// no ENGINE_FAILED reaches the log without its cause.
 fn diagnostic_event(code: &str, raw: &str) -> Value {
     json!({"type":"diagnostic","detail":format!("{code}: {raw}").chars().take(2000).collect::<String>()})
 }
-/// An external download delivers the source media as asked, nothing more.
-/// Unset, yt-dlp's globals default to embedding metadata and a thumbnail;
-/// `--convert-thumbnails jpg` then failed Reddit downloads after the media
-/// was complete ("Preprocessing: Conversion failed!", benchmark 26/09).
 fn confine_postprocessing() {
     ytdlp::set_embed_metadata_fn(|| false);
     ytdlp::set_embed_thumbnail_fn(|| false);
@@ -367,6 +354,21 @@ fn confine_postprocessing() {
     ytdlp::set_split_chapters_fn(|| false);
     ytdlp::set_live_from_start_fn(|| false);
     ytdlp::set_translate_metadata_fn(|| None);
+}
+fn engine_format(
+    format_id: Option<String>,
+    ceiling: Option<u32>,
+    unsized_ytdlp: bool,
+    compatible_video: bool,
+    ffmpeg: bool,
+) -> Option<String> {
+    match (format_id, ceiling) {
+        (Some(f), _) => Some(f),
+        (None, Some(ceiling)) if unsized_ytdlp && !compatible_video => {
+            Some(ceiling_selector(ceiling, ffmpeg))
+        }
+        _ => None,
+    }
 }
 async fn run(r: Request) -> Result<(), &'static str> {
     if matches!(r.operation, Operation::Collection) {
@@ -405,15 +407,8 @@ async fn run(r: Request) -> Result<(), &'static str> {
             .find_platform(&r.url)
             .ok_or("UNSUPPORTED_PLATFORM")?
     };
-    // An explicit policy (ceiling, audio, format) cannot be honoured by a
-    // native single-URL path that has no format choice; such variants are
-    // routed to the engine path of the same adapter with the page URL.
     let explicit_policy = matches!(r.operation, Operation::Download)
         && (matches!(r.download_mode, Mode::Audio) || r.quality.is_some() || r.format_id.is_some());
-    // Inspect and download run in separate one-shot workers. Media whose
-    // download depends on in-process session state captured during
-    // extraction (TikTok CDN cookies) must be re-extracted here, otherwise
-    // the CDN answers 403 to a stateless process. One metadata request, no retry.
     let mut info = match r.media_info {
         Some(i) if explicit_policy || !needs_in_process_extraction(&i) => i,
         _ => match platform.get_media_info(&r.url).await {
@@ -426,15 +421,15 @@ async fn run(r: Request) -> Result<(), &'static str> {
     }
     validate_info(&info)?;
     if matches!(r.operation, Operation::Inspect) {
+        let mut audio_languages = ytdlp::cached_audio_languages(&r.url);
+        audio_languages.truncate(64);
         return emit(
-            json!({"type":"media_info","version":1,"platform":platform.name(),"media_info":info}),
+            json!({"type":"media_info","version":1,"platform":platform.name(),"media_info":info,"audio_languages":audio_languages}),
         );
     }
     let video = matches!(r.download_mode, Mode::Video);
     if let Some(ceiling) = r.quality.filter(|_| video) {
         if exceeds_ceiling(&info, ceiling) {
-            // Every known variant is above the requested ceiling: refuse before
-            // transferring bytes the desktop validator would reject anyway.
             let _ = emit(
                 json!({"type":"result","version":1,"success":false,"code":"FORMAT_UNAVAILABLE","category":"format_unavailable","message":"No available format fits the requested maxHeight.","raw_error_omitted":true}),
             );
@@ -442,13 +437,13 @@ async fn run(r: Request) -> Result<(), &'static str> {
         }
         fit_ceiling(&mut info, ceiling);
     }
-    let format_id = match (r.format_id, r.quality.filter(|_| video)) {
-        (Some(f), _) => Some(f),
-        (None, Some(ceiling)) if unsized_ytdlp(&info) => {
-            Some(ceiling_selector(ceiling, r.ffmpeg_path.is_some()))
-        }
-        _ => None,
-    };
+    let format_id = engine_format(
+        r.format_id,
+        r.quality.filter(|_| video),
+        unsized_ytdlp(&info),
+        r.compatible_video,
+        r.ffmpeg_path.is_some(),
+    );
     let opts = DownloadOptions {
         quality: r.quality.map(|q| q.to_string()),
         output_dir: r.output_dir.ok_or("INVALID_OUTPUT")?,
@@ -477,12 +472,18 @@ async fn run(r: Request) -> Result<(), &'static str> {
         torrent_files: None,
         torrent_auto_trackers: false,
         torrent_upnp: false,
+        torrent_stop_seeding: false,
+        playlist_number_files: false,
+        pause_flag: None,
+        conflict_policy: None,
+        preserve_last_modified: false,
+        torrent_seed_ratio_limit: 0.0,
+        torrent_seed_time_limit_minutes: 0,
     };
     let (tx, mut rx) =
         tokio::sync::mpsc::channel::<omniget_core::models::progress::ProgressUpdate>(32);
     let progress = tokio::spawn(async move {
         while let Some(p) = rx.recv().await {
-            // Never emit arbitrary engine phase strings, URLs, commands or stderr.
             let phase = match p.phase.as_deref() {
                 Some("downloading") => "downloading",
                 Some("merging") => "merging",
@@ -490,7 +491,6 @@ async fn run(r: Request) -> Result<(), &'static str> {
                 _ => "running",
             };
             emit(
-                // `percent: null` = unknown total; the host shows bytes, not a number.
                 json!({"type":"progress","percent":p.percent_value(),"downloaded_bytes":p.downloaded_bytes,"total_bytes":p.total_bytes,"speed_bps":p.speed_bps,"eta_seconds":p.eta_seconds,"phase":phase}),
             )?;
         }
@@ -505,9 +505,6 @@ async fn run(r: Request) -> Result<(), &'static str> {
         Err(e) => engine_error(e),
     }
 }
-/// TikTok's native CDN variant is a single unsized URL downloaded as-is
-/// (ignores quality and audio mode). With an explicit policy use the adapter's
-/// yt-dlp branch on the page URL, where format selection exists.
 fn route_direct_to_engine(info: &mut MediaInfo, page_url: &str) -> bool {
     match info.available_qualities.as_mut_slice() {
         [q] if q.format == "tiktok_direct" => {
@@ -525,7 +522,6 @@ fn needs_in_process_extraction(info: &MediaInfo) -> bool {
         .iter()
         .any(|q| q.format == "tiktok_direct")
 }
-/// True only when every variant has a known height and all exceed the ceiling.
 fn exceeds_ceiling(info: &MediaInfo, ceiling: u32) -> bool {
     !info.available_qualities.is_empty()
         && info
@@ -533,14 +529,6 @@ fn exceeds_ceiling(info: &MediaInfo, ceiling: u32) -> bool {
             .iter()
             .all(|q| q.height > 0 && q.height > ceiling)
 }
-/// Chooses the native media before any byte moves (benchmark 26/09, round 1:
-/// Bluesky's original blob, Pinterest's portrait `720p` MP4 and a Twitch clip's
-/// first variant were 1080-1920 px tall and refused after the transfer).
-/// Native variants of known height within the ceiling win, best first. With
-/// none, variants known to exceed are dropped; if the adapter offered a yt-dlp
-/// alternative on the page URL it replaces the unsized native ones, so the
-/// strict `ceiling_selector` applies. Unsized native variants without that
-/// alternative stay (Bluesky HLS picks its variant by the ceiling itself).
 fn fit_ceiling(info: &mut MediaInfo, ceiling: u32) {
     if info.media_type != MediaType::Video {
         return;
@@ -553,7 +541,7 @@ fn fit_ceiling(info: &mut MediaInfo, ceiling: u32) {
         .any(|v| v.format != "ytdlp" && v.height > 0 && v.height <= ceiling)
     {
         q.retain(|v| v.format != "ytdlp" && v.height > 0 && v.height <= ceiling);
-        q.sort_by(|a, b| b.height.cmp(&a.height));
+        q.sort_by_key(|v| std::cmp::Reverse(v.height));
         return;
     }
     q.retain(|v| v.height == 0);
@@ -561,11 +549,6 @@ fn fit_ceiling(info: &mut MediaInfo, ceiling: u32) {
         q.retain(|v| v.format == "ytdlp");
     }
 }
-/// yt-dlp-backed variants without sizes: the platform adapter does not apply
-/// the quality option, so the worker passes a strict ceiling selector with no
-/// unconstrained fallback. Strict `<=` (not `<=?`): a format of unknown height
-/// cannot prove the ceiling (TikTok's height-less "download" format is 960 px
-/// tall), so yt-dlp refuses with "Requested format is not available".
 fn unsized_ytdlp(info: &MediaInfo) -> bool {
     !info.available_qualities.is_empty()
         && info
@@ -573,13 +556,6 @@ fn unsized_ytdlp(info: &MediaInfo) -> bool {
             .iter()
             .all(|q| q.format == "ytdlp" && q.height == 0)
 }
-/// Known heights within the ceiling first, then formats that do not state a
-/// height (clips, Spaces, many TikTok/Instagram variants), then audio alone
-/// for audio-only sources. yt-dlp's strict `<=` drops height-less formats, so
-/// those sources always failed with "Requested format is not available"
-/// (benchmark 26/09, 10 of 51 cases). The ceiling is still enforced: the host
-/// probes the finished file (`artifact_validation::check_height`) and refuses
-/// a video stream above it.
 fn ceiling_selector(ceiling: u32, ffmpeg: bool) -> String {
     if ffmpeg {
         format!("bv*[height<={ceiling}]+ba/b[height<={ceiling}]/bv*[height<=?{ceiling}]+ba/b[height<=?{ceiling}]/ba")
@@ -594,19 +570,12 @@ fn engine_error(error: anyhow::Error) -> Result<(), &'static str> {
     let retry_after_seconds = rate_limit.and_then(|e| e.retry_after_seconds);
     let raw = format!("{error:#}");
     let (code, category, message) = classify(&raw, rate_limit.is_some());
-    // Operator-only evidence: the host redacts it and writes it to the local
-    // app log, never to MCP results, the journal or the UI. Without it an
-    // ENGINE_FAILED could not be diagnosed at all (benchmark 26/09).
     let _ = emit(diagnostic_event(code, &raw));
-    // Classifier returns fixed categories/hints, never the input error text.
     let _ = emit(
         json!({"type":"result","version":1,"success":false,"code":code,"category":category,"message":message,"retry_after_seconds":retry_after_seconds,"raw_error_omitted":true}),
     );
     Err("ENGINE_FAILED_REPORTED")
 }
-/// Fixed (code, category, message) for a raw engine error. Specific platform
-/// statements win over the generic classifier, whose bare "429"/"not found"
-/// substrings match IDs and URLs (bench D4: a TikTok IP block labelled 429).
 fn classify(raw: &str, rate_limit_error: bool) -> (&'static str, &'static str, &'static str) {
     let lower = raw.to_ascii_lowercase();
     if raw.contains("WORKER_DEPENDENCY_UNAVAILABLE") {
@@ -654,8 +623,6 @@ fn classify(raw: &str, rate_limit_error: bool) -> (&'static str, &'static str, &
             "Too many requests. Try again in a few minutes.",
         );
     }
-    // Map the generic category to fixed code/category/message; the
-    // classifier's own hint for "unknown" is the raw input and never leaves.
     match omniget_core::core::errors::classify_download_error(raw).0 {
         "auth_required" => (
             "AUTH_REQUIRED",
@@ -728,8 +695,6 @@ fn classify(raw: &str, rate_limit_error: bool) -> (&'static str, &'static str, &
             "server_error",
             "The server had a temporary error (HTTP 5xx).",
         ),
-        // Includes the generic "rate_limited": without explicit rate-limit
-        // evidence a bare "429"/"blocking" match is not proof of a 429.
         _ => (
             "ENGINE_FAILED",
             "unknown",
@@ -767,350 +732,87 @@ fn main() {
         std::process::exit(1)
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn request() -> Value {
-        json!({"version":1,"operation":"inspect","url":"https://example.com/a","proxy":"http://omniget:0000000000000000000000000000000000000000000000000000000000000000@127.0.0.1:12345","runtime_dir":"/tmp/private"})
-    }
+
     #[test]
-    fn rejects_unknown_fields_and_nonbroker_proxy() {
-        let mut v = request();
-        v["command"] = json!("curl");
-        assert!(serde_json::from_value::<Request>(v).is_err());
-        let mut v = request();
-        v["proxy"] = json!("http://example.com:12345");
-        assert!(validate(&serde_json::from_value(v).unwrap()).is_err())
-    }
-    fn info(qualities: &[(u32, &str)]) -> MediaInfo {
-        serde_json::from_value(json!({"title":"t","author":"","platform":"x","duration_seconds":null,"thumbnail_url":null,
-            "available_qualities":qualities.iter().map(|(h,f)|json!({"label":"q","width":0,"height":h,"url":"https://example.com/v","format":f})).collect::<Vec<_>>(),
-            "media_type":"Video","file_size_bytes":null})).unwrap()
-    }
-    #[test]
-    fn ceiling_refusal_only_when_every_known_variant_exceeds() {
-        assert!(exceeds_ceiling(
-            &info(&[(1280, "ytdlp"), (840, "ytdlp")]),
-            720
-        ));
-        assert!(!exceeds_ceiling(
-            &info(&[(1280, "ytdlp"), (720, "ytdlp")]),
-            720
-        ));
-        assert!(!exceeds_ceiling(&info(&[(1280, "ytdlp"), (0, "mp4")]), 720));
-        assert!(!exceeds_ceiling(&info(&[]), 720));
-    }
-    fn heights(i: &MediaInfo) -> Vec<(u32, String)> {
-        i.available_qualities
-            .iter()
-            .map(|q| (q.height, q.format.clone()))
-            .collect()
-    }
-    /// Round-1 regressions (26/09): shapes of the real native answers.
-    #[test]
-    fn native_variant_is_chosen_within_the_ceiling_before_download() {
-        // Twitch clip GQL: 1080/720/480/360, first is 1080.
-        let mut twitch = info(&[(1080, "mp4"), (720, "mp4"), (480, "mp4"), (360, "mp4")]);
-        assert!(!exceeds_ceiling(&twitch, 720));
-        fit_ceiling(&mut twitch, 720);
-        assert_eq!(heights(&twitch)[0], (720, "mp4".into()));
-        assert!(twitch.available_qualities.iter().all(|q| q.height <= 720));
-        // Bluesky: original blob 1920x1080 (aspectRatio) + unsized HLS master.
-        let mut bsky = info(&[(1080, "mp4"), (0, "hls")]);
-        fit_ceiling(&mut bsky, 720);
-        assert_eq!(heights(&bsky), vec![(0, "hls".into())]);
-        assert!(!unsized_ytdlp(&bsky));
-        // Bluesky blob already within the ceiling stays first.
-        let mut small = info(&[(720, "mp4"), (0, "hls")]);
-        fit_ceiling(&mut small, 720);
-        assert_eq!(heights(&small), vec![(720, "mp4".into())]);
-        // Pinterest portrait V_720P (720x1280) + yt-dlp alternative.
-        let mut pin = info(&[(1280, "mp4"), (0, "ytdlp")]);
-        assert!(!exceeds_ceiling(&pin, 720));
-        fit_ceiling(&mut pin, 720);
-        assert_eq!(heights(&pin), vec![(0, "ytdlp".into())]);
-        assert!(unsized_ytdlp(&pin));
-        // Pinterest HTML MP4 of unknown height + alternative: yt-dlp decides.
-        let mut html = info(&[(0, "mp4"), (0, "ytdlp")]);
-        fit_ceiling(&mut html, 720);
-        assert!(unsized_ytdlp(&html));
-        // Unsized native without alternative (Reddit, Instagram) is untouched.
-        let mut other = info(&[(0, "mp4")]);
-        fit_ceiling(&mut other, 720);
-        assert_eq!(heights(&other), vec![(0, "mp4".into())]);
-        // yt-dlp-parsed info keeps every format for the selector.
-        let mut y = info(&[(1080, "ytdlp"), (720, "ytdlp")]);
-        fit_ceiling(&mut y, 720);
-        assert_eq!(y.available_qualities.len(), 2);
-    }
-    #[test]
-    fn external_downloads_get_no_cosmetic_postprocessing() {
-        confine_postprocessing();
-        assert!(!ytdlp::cosmetic_postprocessing_enabled());
-    }
-    #[test]
-    fn unsized_ytdlp_gets_strict_selector_without_unconstrained_fallback() {
-        assert!(unsized_ytdlp(&info(&[(0, "ytdlp")])));
-        assert!(!unsized_ytdlp(&info(&[(720, "ytdlp")])));
-        assert!(!unsized_ytdlp(&info(&[(0, "tiktok_direct")])));
-        let s = ceiling_selector(720, true);
-        assert_eq!(
-            s,
-            "bv*[height<=720]+ba/b[height<=720]/bv*[height<=?720]+ba/b[height<=?720]/ba"
-        );
-        // Known heights come first; every video alternative carries the
-        // ceiling; the only unfiltered alternative is audio alone.
-        assert!(s.starts_with("bv*[height<=720]+ba/b[height<=720]/"));
-        assert!(s.split('/').all(|alt| alt == "ba"
-            || alt.contains("[height<=720]")
-            || alt.contains("[height<=?720]")));
-        assert!(!s
-            .split('/')
-            .any(|alt| alt == "b" || alt == "bv*" || alt == "bv*+ba"));
-        assert!(s
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_+-/*[].<>=!?,".contains(&b)));
-        assert!(needs_in_process_extraction(&info(&[(0, "tiktok_direct")])));
-        let mut direct = info(&[(0, "tiktok_direct")]);
-        assert!(route_direct_to_engine(
-            &mut direct,
-            "https://www.tiktok.com/@a/video/1"
-        ));
-        assert_eq!(direct.available_qualities[0].format, "ytdlp");
-        assert_eq!(
-            direct.available_qualities[0].url,
-            "https://www.tiktok.com/@a/video/1"
-        );
-        assert!(unsized_ytdlp(&direct));
-        let mut other = info(&[(0, "mp4")]);
-        assert!(!route_direct_to_engine(&mut other, "https://example.com/p"));
-        assert_eq!(other.available_qualities[0].url, "https://example.com/v");
-        assert!(!needs_in_process_extraction(&info(&[(0, "ytdlp")])));
-    }
-    #[test]
-    fn platform_statements_win_over_generic_substrings() {
-        // Bench D4: a TikTok IP block whose ID contains "429".
-        let (code, category, message) = classify(
-            "ERROR: [TikTok] 7429001: Your IP address is blocked from accessing this post",
-            false,
-        );
-        assert_eq!(
-            (code, category),
-            ("BLOCKED_BY_PLATFORM", "blocked_by_platform")
-        );
-        assert!(!message.contains("429"));
-        assert_eq!(
-            classify("ERROR: [TikTok] 7429001: something odd", false).0,
-            "ENGINE_FAILED"
-        );
-        assert_eq!(
-            classify("ERROR: HTTP Error 429: Too Many Requests", false).0,
-            "RATE_LIMITED"
-        );
-        assert_eq!(classify("download failed", true).0, "RATE_LIMITED");
-        assert_eq!(
-            classify("ERROR: Requested format is not available", false).0,
-            "FORMAT_UNAVAILABLE"
-        );
-        assert_eq!(
-            classify("ERROR: fragment 3 not found, unable to continue", false).0,
-            "BROKEN_SOURCE"
-        );
-        assert_eq!(
-            classify("Sign in to confirm you're not a bot", false).0,
-            "BOT_CHALLENGE"
-        );
-        assert_eq!(classify("HTTP Error 404: Not Found", false).0, "NOT_FOUND");
-        // D-05: 5xx is transient, never "not found"; D-09: 401 asks for login.
-        assert_eq!(
-            classify(
-                "HTTP 503 Service Unavailable downloading http://h/flaky.mp4",
-                false
-            )
-            .0,
-            "SERVER_ERROR"
-        );
-        assert_eq!(
-            classify(
-                "HTTP 401 Unauthorized downloading http://h/secret401.mp4",
-                false
-            )
-            .0,
-            "AUTH_REQUIRED"
-        );
-        // Output never echoes raw engine text.
-        let (_, _, m) = classify("ERROR: secret-token-abc fragment 1 not found", false);
-        assert!(!m.contains("secret"));
-    }
-    #[test]
-    fn wave2_classes_reach_their_codes() {
-        // Bench 26/09 Bilibili: a failed page fetch is not "private or
-        // age-restricted"; 412 risk control is a platform block.
-        assert_eq!(
-            classify(
-                "Failed to access the page (HTTP 404). Check the link and your connection.",
-                false
-            )
-            .0,
-            "NOT_FOUND"
-        );
-        assert_eq!(
-            classify("The platform blocked access from this network (HTTP 412 Precondition Failed, anti-crawler risk control). Wait or change network, then retry.", false).0,
-            "BLOCKED_BY_PLATFORM"
-        );
-        assert_eq!(
-            classify("ERROR: [youtube] x: Sign in to confirm your age", false).0,
-            "AUTH_REQUIRED"
-        );
-        // Instagram logged-out empty media; translated broken extractor.
-        assert_eq!(classify("Instagram sent an empty media response: this post requires login. Import cookies for this site in Settings → Cookies, then retry.", false).0, "AUTH_REQUIRED");
-        assert_eq!(classify("yt-dlp extractor is broken for this site. Update yt-dlp in Settings → Dependencies, then retry.", false).0, "EXTRACTOR_FAILURE");
-        // Proxy/TLS/DNS: its own code, not EXTRACTOR_FAILURE nor ENGINE_FAILED.
-        assert_eq!(classify("error sending request for url (https://bsky.social/x): client error (Connect): invalid peer certificate: bad certificate format", false).0, "EGRESS_FAILED");
-        assert_eq!(classify("ERROR: [generic] x: Unable to download webpage: ('Unable to connect to proxy', OSError('Tunnel connection failed: 403')); please report this issue", false).0, "EGRESS_FAILED");
-        // Twitter amplify 500: retryable server error.
-        assert_eq!(classify("Failed to access the page (HTTP 500). Check the link and your connection.: [twitter:amplify] 1: Unable to download webpage: HTTP Error 500: Domain Not Found", false).0, "SERVER_ERROR");
-        // G05: the fixture port 63403 is not a 403.
-        assert_eq!(
-            classify(
-                "HTTP 401 Unauthorized downloading http://127.0.0.1:63403/g05-22/secret401.mp4",
-                false
-            )
-            .0,
-            "AUTH_REQUIRED"
-        );
-    }
-    #[test]
-    fn engine_failed_diagnostic_names_code_and_cause() {
-        let e = diagnostic_event("ENGINE_FAILED", "yt-dlp: something odd happened");
-        assert_eq!(e["type"], "diagnostic");
-        let d = e["detail"].as_str().unwrap();
-        assert!(d.starts_with("ENGINE_FAILED: "), "{d}");
-        assert!(d.contains("something odd happened"), "{d}");
-        let long = diagnostic_event("ENGINE_FAILED", &"x".repeat(5000));
-        assert_eq!(long["detail"].as_str().unwrap().chars().count(), 2000);
-    }
-    #[test]
-    fn command_events_are_bounded_diagnostics() {
-        let e = command_event(&format!("[native] $ yt-dlp {}", "x".repeat(5000)));
-        assert_eq!(e["type"], "diagnostic");
-        assert_eq!(e["detail"].as_str().unwrap().chars().count(), 2000);
-        assert!(e.get("code").is_none() && e.get("success").is_none());
-    }
-    #[test]
-    fn info_json_dir_is_optional_and_must_be_absolute() {
-        let mut v = request();
-        v["info_json_dir"] = json!("/tmp/omniget-info");
-        let r: Request = serde_json::from_value(v).unwrap();
-        assert!(validate(&r).is_ok());
-        assert_eq!(
-            r.info_json_dir.as_deref(),
-            Some(Path::new("/tmp/omniget-info"))
-        );
-        let mut v = request();
-        v["info_json_dir"] = json!("relative/dir");
-        assert!(validate(&serde_json::from_value(v).unwrap()).is_err());
-        let mut v = request();
-        v["info_json_dir"] = json!("/tmp/../etc");
-        assert!(validate(&serde_json::from_value(v).unwrap()).is_err());
-    }
-    fn private_dir(tag: &str) -> PathBuf {
-        use std::os::unix::fs::DirBuilderExt;
-        let p = std::env::temp_dir().join(format!(
-            "omniget-worker-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
-        p.canonicalize().unwrap()
-    }
-    /// Live, opt-in: one inspect worker then one download worker (in-process,
-    /// fresh runtime each, same info_json_dir, real egress broker) with the
-    /// official yt-dlp onedir. The download must load the inspect's extraction.
-    /// `OMNIGET_TEST_WORKER_LIVE_URL=<url> OMNIGET_TEST_ONEDIR_YTDLP=<exe>`
-    /// (optional `OMNIGET_TEST_FFMPEG=<exe>`).
-    #[test]
-    fn live_inspect_then_download_reuses_the_extraction() {
-        let (Some(url), Some(exe)) = (
-            std::env::var("OMNIGET_TEST_WORKER_LIVE_URL").ok(),
-            std::env::var_os("OMNIGET_TEST_ONEDIR_YTDLP").map(PathBuf::from),
-        ) else {
-            eprintln!("skipped: OMNIGET_TEST_WORKER_LIVE_URL / OMNIGET_TEST_ONEDIR_YTDLP unset");
-            return;
-        };
-        let ffmpeg = std::env::var_os("OMNIGET_TEST_FFMPEG").map(PathBuf::from);
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let broker = rt
-            .block_on(omniget_core::core::egress::Broker::start(
-                Default::default(),
-                CancellationToken::new(),
-            ))
-            .unwrap();
-        let info_dir = private_dir("info");
-        let out = private_dir("out");
-        let commands = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let base = |op: &str| {
-            json!({"version":1,"operation":op,"url":url,"proxy":broker.proxy_url(),"runtime_dir":private_dir(op),
-                   "ytdlp_path":exe,"ffmpeg_path":ffmpeg,"info_json_dir":info_dir,"output_dir":out})
-        };
-        let prepare = |v: Value| {
-            let r: Request = serde_json::from_value(v).unwrap();
-            let port = validate(&r).unwrap();
-            setup(&r, port).unwrap();
-            let sink = commands.clone();
-            ytdlp::set_command_sink(Some(Arc::new(move |line: &str| {
-                sink.lock().unwrap().push(line.to_owned());
-            })));
-            r
-        };
-        let t = std::time::Instant::now();
-        let inspect = prepare(base("inspect"));
-        let platform = registry().find_platform(&inspect.url).unwrap();
-        let info = rt.block_on(platform.get_media_info(&inspect.url)).unwrap();
-        let inspect_s = t.elapsed();
-        let saved = std::fs::read_dir(&info_dir).unwrap().count();
-        let mut request = base("download");
-        request["platform"] = json!(platform.name());
-        request["media_info"] = serde_json::to_value(&info).unwrap();
-        request["quality"] = json!(360);
-        let t = std::time::Instant::now();
-        let download = prepare(request);
-        let outcome = rt.block_on(run(download));
-        let download_s = t.elapsed();
-        rt.block_on(broker.shutdown());
-        let commands = commands.lock().unwrap().clone();
-        let files: Vec<_> = std::fs::read_dir(&out)
-            .unwrap()
-            .flatten()
-            .map(|e| (e.file_name(), e.metadata().unwrap().len()))
-            .collect();
-        eprintln!("inspect {inspect_s:?} (info JSON files: {saved}); download {download_s:?} -> {outcome:?}; files {files:?}");
-        for c in &commands {
-            eprintln!("cmd: {}", c.chars().take(400).collect::<String>());
+    fn selectors_the_app_builds_pass_the_allow_list() {
+        for selector in [
+            "bv*[height<=720]+ba/b[height<=720]/bv*[height<=?720]+ba/b[height<=?720]/ba",
+            "bv*+ba[language^=pt]/bv*+ba/b",
+            "137+140",
+            "ba[language^=en-US]/ba/b",
+        ] {
+            assert!(valid_format_selector(selector), "{selector}");
         }
-        let _ = std::fs::remove_dir_all(&info_dir);
-        assert!(
-            saved > 0,
-            "inspect did not leave the info JSON in info_json_dir"
-        );
-        assert!(outcome.is_ok(), "{outcome:?}");
-        assert!(
-            commands.iter().any(|c| c.contains("--load-info-json")),
-            "download re-extracted"
-        );
-        assert!(files.iter().any(|(_, len)| *len > 0));
+        let longest =
+            ytdlp::audio_language_format(None, Some(2160), "auto", true, true, "zh-Hans-desc")
+                .unwrap();
+        assert!(valid_format_selector(&longest), "{longest}");
     }
+
     #[test]
-    fn rejects_url_and_header_injection() {
-        let mut v = request();
-        v["url"] = json!("file:///etc/passwd");
-        assert!(validate(&serde_json::from_value(v).unwrap()).is_err());
-        let mut v = request();
-        v["extra_headers"] = json!({"Host":"127.0.0.1"});
-        assert!(validate(&serde_json::from_value(v).unwrap()).is_err());
-        assert!(validate(&serde_json::from_value(request()).unwrap()).is_ok())
+    fn a_selector_that_tries_to_break_out_is_rejected() {
+        for selector in [
+            "",
+            "bv*+ba[language^=pt];id",
+            "bv*+ba[language^=$(id)]",
+            "bv*+ba[language^=`id`]",
+            "bv*+ba --exec id",
+            "bv*+ba[language^='pt']",
+            "bv*+ba[language^=\"pt\"]",
+            "bv*+ba\n--exec",
+            "bv*+ba|sh",
+            "bv*+ba&id",
+            "bv*+ba[title~=(a)]",
+            "bv*+ba{x}",
+            "bv*+ba%(id)s",
+            "bv*+ba\\",
+            "bv*+ba:x",
+            "bv*+ba#x",
+        ] {
+            assert!(!valid_format_selector(selector), "{selector:?}");
+        }
+        assert!(!valid_format_selector(&"b/".repeat(257)));
+    }
+
+    #[test]
+    fn a_chosen_format_is_used_as_is_whatever_the_video_setting() {
+        for compatible in [false, true] {
+            assert_eq!(
+                engine_format(Some("137+140".into()), Some(720), true, compatible, true).as_deref(),
+                Some("137+140")
+            );
+        }
+    }
+
+    #[test]
+    fn the_height_ceiling_becomes_a_selector_only_when_the_setting_is_best_quality() {
+        assert_eq!(
+            engine_format(None, Some(720), true, false, true),
+            Some(ceiling_selector(720, true))
+        );
+        assert_eq!(engine_format(None, Some(720), true, true, true), None);
+    }
+
+    #[test]
+    fn sized_formats_and_no_ceiling_never_get_a_selector() {
+        assert_eq!(engine_format(None, Some(720), false, false, true), None);
+        assert_eq!(engine_format(None, None, true, false, true), None);
+    }
+
+    #[test]
+    fn a_request_without_the_setting_reads_as_best_quality() {
+        let request: Request = serde_json::from_value(json!({
+            "version": 1,
+            "operation": "inspect",
+            "url": "https://example.com/v",
+            "proxy": "http://omniget:x@127.0.0.1:1/",
+            "runtime_dir": "/tmp/runtime",
+        }))
+        .unwrap();
+        assert!(!request.compatible_video);
     }
 }

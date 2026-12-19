@@ -1,5 +1,5 @@
 use omniget_core::models::progress::ProgressUpdate;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -25,6 +25,46 @@ impl MagnetDownloader {
     }
 }
 
+fn folder_for_torrent(session_dir: &Path, listed_dir: &Path, output_dir: &Path) -> PathBuf {
+    match listed_dir.strip_prefix(session_dir) {
+        Ok(sub_folder) if !sub_folder.as_os_str().is_empty() => output_dir.join(sub_folder),
+        _ => output_dir.to_path_buf(),
+    }
+}
+
+fn torrent_progress(stats: &librqbit::TorrentStats) -> Option<ProgressUpdate> {
+    use librqbit::TorrentStatsState;
+
+    match stats.state {
+        // WHY: During initialization librqbit reports disk bytes checked, not data received.
+        TorrentStatsState::Initializing => {
+            return Some(ProgressUpdate::rich(0.0, None, None, Some(0.0), None).indeterminate());
+        }
+        TorrentStatsState::Paused | TorrentStatsState::Error => return None,
+        TorrentStatsState::Live => {}
+    }
+    let total = stats.total_bytes;
+    let downloaded = stats.progress_bytes;
+    let (speed, peers) = stats
+        .live
+        .as_ref()
+        .map(|live| {
+            (
+                live.download_speed.mbps * 1024.0 * 1024.0,
+                Some(live.snapshot.peer_stats.live as u32),
+            )
+        })
+        .unwrap_or((0.0, None));
+    let mut update = if total == 0 {
+        ProgressUpdate::rich(0.0, Some(downloaded), None, Some(speed), None).indeterminate()
+    } else {
+        let pct = (downloaded as f64 / total as f64) * 100.0;
+        ProgressUpdate::rich(pct, Some(downloaded), Some(total), Some(speed), None)
+    };
+    update.peers = peers;
+    Some(update)
+}
+
 #[async_trait]
 impl PlatformDownloader for MagnetDownloader {
     fn name(&self) -> &str {
@@ -33,15 +73,17 @@ impl PlatformDownloader for MagnetDownloader {
 
     fn can_handle(&self, url: &str) -> bool {
         url.starts_with("magnet:")
+            || omniget_core::platforms::is_bare_info_hash(url)
             || url.ends_with(".torrent")
-            || (std::path::Path::new(url).exists()
-                && std::path::Path::new(url)
-                    .extension()
-                    .map(|e| e == "torrent")
-                    .unwrap_or(false))
     }
 
     async fn get_media_info(&self, url: &str) -> anyhow::Result<MediaInfo> {
+        let normalized_url = if omniget_core::platforms::is_bare_info_hash(url) {
+            format!("magnet:?xt=urn:btih:{}", url.trim())
+        } else {
+            url.to_string()
+        };
+        let url = normalized_url.as_str();
         let mut title = "Torrent Download".to_string();
 
         if url.starts_with("magnet:") {
@@ -53,16 +95,9 @@ impl PlatformDownloader for MagnetDownloader {
                     }
                 }
             }
-        } else {
-            let path = std::path::Path::new(url);
-            if path.exists() {
-                if let Some(stem) = path.file_stem() {
-                    title = stem.to_string_lossy().to_string();
-                }
-            } else if url.ends_with(".torrent") {
-                if let Some(name) = url.rsplit('/').next() {
-                    title = name.trim_end_matches(".torrent").to_string();
-                }
+        } else if url.ends_with(".torrent") {
+            if let Some(stem) = Path::new(url).file_stem() {
+                title = stem.to_string_lossy().into_owned();
             }
         }
 
@@ -90,7 +125,9 @@ impl PlatformDownloader for MagnetDownloader {
         opts: &DownloadOptions,
         progress: mpsc::Sender<ProgressUpdate>,
     ) -> anyhow::Result<DownloadResult> {
-        let _ = progress.send(ProgressUpdate::percent(0.0)).await;
+        let _ = progress
+            .send(ProgressUpdate::percent(0.0).indeterminate())
+            .await;
 
         let url = match info.available_qualities.first() {
             Some(q) => &q.url,
@@ -99,19 +136,17 @@ impl PlatformDownloader for MagnetDownloader {
 
         let output_dir = &opts.output_dir;
 
-        // Get or create the shared session, recreating if output_dir changed
-        let session = {
+        let (session, session_dir) = {
             let mut guard = self.session.lock().await;
             let mut dir_guard = self.session_output_dir.lock().await;
-            let need_new_session = match (&*guard, &*dir_guard) {
-                (Some(_), Some(prev_dir)) => prev_dir != output_dir,
-                (None, _) => true,
-                _ => true,
+            let existing = match (&*guard, &*dir_guard) {
+                (Some(session), Some(dir)) => Some((session.clone(), dir.clone())),
+                _ => None,
             };
-            if need_new_session {
-                if guard.is_some() {
-                    tracing::info!("[magnet] output dir changed, recreating session");
-                }
+            if let Some(existing) = existing {
+                tracing::info!("[magnet] reusing existing session");
+                existing
+            } else {
                 let listen_port = opts.torrent_listen_port.unwrap_or(6881).min(65525);
                 tracing::info!(
                     "[magnet] creating shared session, port: {}, output: {}",
@@ -158,10 +193,7 @@ impl PlatformDownloader for MagnetDownloader {
                 };
                 *guard = Some(s.clone());
                 *dir_guard = Some(output_dir.clone());
-                s
-            } else {
-                tracing::info!("[magnet] reusing existing session");
-                guard.as_ref().unwrap().clone()
+                (s, output_dir.clone())
             }
         };
 
@@ -171,8 +203,8 @@ impl PlatformDownloader for MagnetDownloader {
         {
             AddTorrent::from_url(url)
         } else {
-            let path = std::path::Path::new(url);
-            if path.exists() && path.extension().map(|e| e == "torrent").unwrap_or(false) {
+            let path = Path::new(url);
+            if path.extension().is_some_and(|e| e == "torrent") && path.exists() {
                 let bytes = tokio::fs::read(path)
                     .await
                     .map_err(|e| anyhow::anyhow!("Failed to read .torrent file: {}", e))?;
@@ -190,17 +222,47 @@ impl PlatformDownloader for MagnetDownloader {
             tracing::info!("[magnet] selective download: {} file(s)", sel.len());
         }
         let trackers = if opts.torrent_auto_trackers {
-            let list = crate::core::trackers::extra_trackers();
+            let tracker_client =
+                crate::core::http_client::apply_global_proxy(reqwest::Client::builder())
+                    .timeout(std::time::Duration::from_secs(6))
+                    .build()
+                    .ok();
+            let list = match tracker_client {
+                Some(ref c) => crate::core::trackers::extra_trackers_async(c).await,
+                None => crate::core::trackers::extra_trackers(),
+            };
             tracing::info!("[magnet] injecting {} public trackers", list.len());
             Some(list)
         } else {
             None
         };
-        let torrent_opts = AddTorrentOptions {
+        let mut torrent_opts = AddTorrentOptions {
             overwrite: true,
-            only_files,
-            trackers,
+            only_files: only_files.clone(),
+            trackers: trackers.clone(),
             ..Default::default()
+        };
+        let add_torrent = if *output_dir == session_dir {
+            add_torrent
+        } else {
+            let list_opts = AddTorrentOptions {
+                list_only: true,
+                only_files,
+                trackers,
+                ..Default::default()
+            };
+            let listed = match session.add_torrent(add_torrent, Some(list_opts)).await {
+                Ok(librqbit::AddTorrentResponse::ListOnly(listed)) => listed,
+                Ok(_) => anyhow::bail!("Failed to read torrent metadata"),
+                Err(e) => anyhow::bail!("Failed to add torrent: {}", e),
+            };
+            torrent_opts.output_folder = Some(
+                folder_for_torrent(&session_dir, &listed.output_folder, output_dir)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            torrent_opts.initial_peers = Some(listed.seen_peers);
+            AddTorrent::from_bytes(listed.torrent_bytes)
         };
 
         tracing::info!("[magnet] adding torrent, output: {}", output_dir.display());
@@ -234,28 +296,14 @@ impl PlatformDownloader for MagnetDownloader {
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
-                    if managed_torrent.is_paused() {
-                        continue;
-                    }
                     let stats = managed_torrent.stats();
-                    let total = stats.total_bytes;
-                    let downloaded = stats.progress_bytes;
-
-                    if total > 0 {
-                        let pct = (downloaded as f64 / total as f64) * 100.0;
-                        let _ = progress.send(ProgressUpdate::percent(pct)).await;
-                        tracing::debug!(
-                            "[magnet] progress: {:.1}% ({:.1} MB / {:.1} MB)",
-                            pct,
-                            downloaded as f64 / 1_048_576.0,
-                            total as f64 / 1_048_576.0,
-                        );
-                        // Fallback: detect completion from stats when
-                        // wait_until_completed() doesn't resolve
-                        if downloaded >= total {
-                            tracing::info!("[magnet] download complete from stats (id={})", torrent_id);
-                            break;
-                        }
+                    let Some(update) = torrent_progress(&stats) else {
+                        continue;
+                    };
+                    let _ = progress.send(update).await;
+                    if stats.finished {
+                        tracing::info!("[magnet] download complete from stats (id={})", torrent_id);
+                        break;
                     }
                 }
                 _ = cancel_rx.cancelled() => {
@@ -300,11 +348,156 @@ impl PlatformDownloader for MagnetDownloader {
             output_dir.join(&torrent_name)
         };
 
+        let seeding = if opts.torrent_stop_seeding {
+            if let Err(e) = session.delete(TorrentIdOrHash::Id(torrent_id), false).await {
+                tracing::warn!("[magnet] failed to stop seeding id={}: {}", torrent_id, e);
+            }
+            None
+        } else {
+            let ratio_limit = opts.torrent_seed_ratio_limit;
+            let time_limit_min = opts.torrent_seed_time_limit_minutes;
+            if ratio_limit > 0.0 || time_limit_min > 0 {
+                let mon_session = session.clone();
+                let mon_handle = managed_torrent.clone();
+                let downloaded_baseline = total_size.max(1);
+                tokio::spawn(async move {
+                    let started = std::time::Instant::now();
+                    let time_cap = if time_limit_min > 0 {
+                        Some(std::time::Duration::from_secs(
+                            time_limit_min.saturating_mul(60),
+                        ))
+                    } else {
+                        None
+                    };
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                        if mon_session.get(TorrentIdOrHash::Id(torrent_id)).is_none() {
+                            break;
+                        }
+                        let time_exceeded = time_cap.is_some_and(|cap| started.elapsed() >= cap);
+                        let stats = mon_handle.stats();
+                        let ratio_exceeded = ratio_limit > 0.0
+                            && (stats.uploaded_bytes as f64 / downloaded_baseline as f64)
+                                >= ratio_limit;
+                        if time_exceeded || ratio_exceeded {
+                            tracing::info!(
+                                "[magnet] seeding limit reached for id={} (time={}, ratio={}), stopping",
+                                torrent_id,
+                                time_exceeded,
+                                ratio_exceeded
+                            );
+                            let _ = mon_session
+                                .delete(TorrentIdOrHash::Id(torrent_id), false)
+                                .await;
+                            break;
+                        }
+                    }
+                });
+            }
+            Some(torrent_id)
+        };
+
         Ok(DownloadResult {
             file_path,
             file_size_bytes: total_size,
             duration_seconds: 0.0,
-            torrent_id: Some(torrent_id),
+            torrent_id: seeding,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn torrent_detection_and_titles_do_not_require_a_local_file() {
+        let downloader = MagnetDownloader::new(Default::default());
+        for (input, expected) in [
+            ("fixture/Some Album.torrent", "Some Album"),
+            ("https://example.invalid/Album.torrent", "Album"),
+        ] {
+            assert!(downloader.can_handle(input));
+            let info = downloader.get_media_info(input).await.unwrap();
+            assert_eq!(info.title, expected);
+        }
+        assert!(downloader.can_handle("magnet:?dn=Example"));
+        assert!(downloader.can_handle(&"a".repeat(40)));
+        assert!(!downloader.can_handle("fixture/Some Album.mp4"));
+    }
+
+    fn snapshot(
+        state: librqbit::TorrentStatsState,
+        bytes: u64,
+        total: u64,
+    ) -> librqbit::TorrentStats {
+        librqbit::TorrentStats {
+            state,
+            progress_bytes: bytes,
+            total_bytes: total,
+            finished: false,
+            uploaded_bytes: 0,
+            error: None,
+            file_progress: Vec::new(),
+            live: None,
+        }
+    }
+
+    #[test]
+    fn checking_existing_files_is_not_download_progress() {
+        use librqbit::TorrentStatsState::{Initializing, Live};
+        for checked in [960, 1000] {
+            let update = torrent_progress(&snapshot(Initializing, checked, 1000)).unwrap();
+            assert_eq!(update.percent_value(), None);
+            assert_eq!(update.downloaded_bytes, None);
+            assert_eq!(update.total_bytes, None);
+            assert_eq!(update.eta_seconds, None);
+            assert_eq!(update.speed_bps, Some(0.0));
+        }
+        let mut stats = snapshot(Live, 25, 500);
+        let live = stats.live.get_or_insert_default();
+        live.download_speed.mbps = 1.25;
+        live.snapshot.peer_stats.live = 3;
+        let update = torrent_progress(&stats).unwrap();
+        assert_eq!(update.percent_value(), Some(5.0));
+        assert_eq!(update.downloaded_bytes, Some(25));
+        assert_eq!(update.total_bytes, Some(500));
+        assert_eq!(update.speed_bps, Some(1_310_720.0));
+        assert_eq!(update.peers, Some(3));
+    }
+
+    #[test]
+    fn pending_or_inactive_torrents_never_report_a_known_percentage() {
+        use librqbit::TorrentStatsState::{Error, Live, Paused};
+        for state in [Paused, Error] {
+            assert!(torrent_progress(&snapshot(state, 20, 100)).is_none());
+        }
+        let update = torrent_progress(&snapshot(Live, 0, 0)).unwrap();
+        assert_eq!(update.percent_value(), None);
+        assert_eq!(update.total_bytes, None);
+    }
+
+    #[test]
+    fn a_single_file_torrent_lands_in_the_folder_the_user_picked() {
+        assert_eq!(
+            folder_for_torrent(
+                Path::new("/first"),
+                Path::new("/first"),
+                Path::new("/second")
+            ),
+            PathBuf::from("/second")
+        );
+    }
+
+    #[test]
+    fn a_multi_file_torrent_keeps_its_own_folder_inside_the_one_picked() {
+        assert_eq!(
+            folder_for_torrent(
+                Path::new("/first"),
+                Path::new("/first/Some Album"),
+                Path::new("/second")
+            ),
+            Path::new("/second").join("Some Album")
+        );
     }
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { convertFileSrc } from "@tauri-apps/api/core";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { t } from "$lib/i18n";
@@ -49,7 +49,7 @@
     loose_lessons: Lesson[];
   };
 
-  const courseId = $derived(Number($page.params.id));
+  const courseId = $derived(Number(page.params.id));
 
   let detail = $state<CourseDetail | null>(null);
   let loading = $state(true);
@@ -354,12 +354,12 @@
           loose_lessons: detail.loose_lessons.map(update),
         };
       }
-      const status = completed ? "completas" : "incompletas";
+      const status = completed ? "complete" : "incomplete";
       showToast(
         "ok",
         ids.length === 1
-          ? `1 aula marcada como ${completed ? "completa" : "incompleta"}`
-          : `${ids.length} aulas marcadas como ${status}`,
+          ? `1 lesson marked as ${completed ? "complete" : "incomplete"}`
+          : `${ids.length} lessons marked as ${status}`,
       );
       clearSelection();
     } catch (e) {
@@ -441,7 +441,7 @@
                 type="button"
                 class="chip-x"
                 onclick={() => removeTag(tag)}
-                aria-label={`Remover tag ${tag}`}
+                aria-label={`Remove tag ${tag}`}
               >×</button>
             </span>
           {/each}
@@ -579,7 +579,7 @@
                     class="lesson-check"
                     checked={sel}
                     onclick={(e) => toggleSelection(l, e as MouseEvent)}
-                    aria-label="Selecionar aula"
+                    aria-label="Select lesson"
                   />
                   <button
                     type="button"
@@ -637,7 +637,7 @@
                     class="lesson-check"
                     checked={sel}
                     onclick={(e) => toggleSelection(l, e as MouseEvent)}
-                    aria-label="Selecionar aula"
+                    aria-label="Select lesson"
                   />
                   <button
                     type="button"
@@ -698,7 +698,7 @@
         {selectedLessons.size === 1 ? "selecionada" : "selecionadas"}
       </span>
       <button class="sel-btn" onclick={selectAllVisible}>
-        Selecionar todas
+        Select all
       </button>
       <span class="sel-divider"></span>
       <button class="sel-btn primary" onclick={() => bulkMark(true)}>
@@ -709,7 +709,7 @@
       </button>
       <span class="sel-divider"></span>
       <button class="sel-btn ghost" onclick={clearSelection}>
-        Limpar
+        Clear
       </button>
     </div>
   {/if}

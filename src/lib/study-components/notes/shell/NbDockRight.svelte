@@ -29,7 +29,7 @@
           {:else}
             <div class="placeholder">
               <p class="hint">{dock.dock_id}</p>
-              <p class="sub">Dock sem renderer dedicado.</p>
+              <p class="sub">This dock has no dedicated view.</p>
             </div>
           {/if}
         </section>

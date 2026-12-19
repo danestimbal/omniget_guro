@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { convertFileSrc, invoke } from "@tauri-apps/api/core";
   import { goto, replaceState } from "$app/navigation";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { t } from "$lib/i18n";
@@ -41,12 +41,12 @@
     breadcrumb: BrowseCrumb[];
   };
 
-  const currentPath = $derived($page.url.searchParams.get("path") ?? "");
+  const currentPath = $derived(page.url.searchParams.get("path") ?? "");
   const currentName = $derived(
-    $page.url.searchParams.get("name") ?? deriveName(currentPath),
+    page.url.searchParams.get("name") ?? deriveName(currentPath),
   );
   const currentSubtitle = $derived(
-    $page.url.searchParams.get("subtitle") ?? "",
+    page.url.searchParams.get("subtitle") ?? "",
   );
 
   let listingPath = $state("");
@@ -105,7 +105,7 @@
   });
 
   onMount(() => {
-    const p = $page.url.searchParams.get("path") ?? "";
+    const p = page.url.searchParams.get("path") ?? "";
     if (p) {
       const parent = parentDir(p);
       if (parent) loadListing(parent);
@@ -117,7 +117,7 @@
     if (v.subtitle_path) params.set("subtitle", v.subtitle_path);
     goto(`/study/watch?${params.toString()}`, {
       replaceState: true,
-      noScroll: true,
+      reset: false,
     });
   }
 

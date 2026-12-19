@@ -1,9 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { detectSupportedMediaUrl } from "../src/detect.js";
-
-// ── Helpers ──────────────────────────────────────────────────────────────
+import { detectCoursePage, detectSupportedMediaUrl } from "../src/detect.js";
 
 function assertSupported(url, platform, contentType) {
   const detected = detectSupportedMediaUrl(url);
@@ -22,8 +20,6 @@ function assertUnsupported(url, platform, contentType) {
 function assertNull(url) {
   assert.equal(detectSupportedMediaUrl(url), null, `expected null for ${url}`);
 }
-
-// ── Edge cases / invalid input ───────────────────────────────────────────
 
 test("returns null for null/undefined/empty", () => {
   assertNull(null);
@@ -47,8 +43,6 @@ test("returns null for unsupported sites", () => {
   assertNull("https://github.com/tonhowtf/omniget");
   assertNull("https://example.com/video/123");
 });
-
-// ── YouTube ──────────────────────────────────────────────────────────────
 
 test("YouTube: direct watch page", () => {
   assertSupported("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube", "video");
@@ -92,8 +86,6 @@ test("YouTube: youtube-nocookie.com", () => {
   assertSupported("https://www.youtube-nocookie.com/embed/abc123", "youtube", "video");
 });
 
-// ── Instagram ────────────────────────────────────────────────────────────
-
 test("Instagram: post", () => {
   assertSupported("https://www.instagram.com/p/CxyzABC/", "instagram", "post");
 });
@@ -117,8 +109,6 @@ test("Instagram: explore is unknown", () => {
 test("Instagram: ddinstagram.com mirror", () => {
   assertSupported("https://www.ddinstagram.com/reel/abc123/", "instagram", "reel");
 });
-
-// ── TikTok ───────────────────────────────────────────────────────────────
 
 test("TikTok: user video", () => {
   assertSupported("https://www.tiktok.com/@user/video/1234567890", "tiktok", "video");
@@ -151,8 +141,6 @@ test("TikTok: non-video paths are unknown (no false positives)", () => {
   assertUnsupported("https://www.tiktok.com/music/original-sound-123", "tiktok", "unknown");
 });
 
-// ── Twitter / X ──────────────────────────────────────────────────────────
-
 test("Twitter: post/status", () => {
   assertSupported("https://twitter.com/user/status/123456", "twitter", "post");
   assertSupported("https://x.com/user/status/123456", "twitter", "post");
@@ -176,8 +164,6 @@ test("Twitter: search/explore/settings are unknown", () => {
   assertUnsupported("https://twitter.com/settings", "twitter", "unknown");
   assertUnsupported("https://twitter.com/i", "twitter", "unknown");
 });
-
-// ── Reddit ───────────────────────────────────────────────────────────────
 
 test("Reddit: subreddit post", () => {
   assertSupported("https://www.reddit.com/r/videos/comments/abc123/example/", "reddit", "post");
@@ -215,8 +201,6 @@ test("Reddit: random top-level path is unknown", () => {
   assertUnsupported("https://www.reddit.com/best", "reddit", "unknown");
 });
 
-// ── Twitch ───────────────────────────────────────────────────────────────
-
 test("Twitch: VOD video", () => {
   assertSupported("https://www.twitch.tv/videos/123456", "twitch", "video");
 });
@@ -241,17 +225,10 @@ test("Twitch: settings page is unknown", () => {
   assertUnsupported("https://www.twitch.tv/settings", "twitch", "unknown");
 });
 
-// ── Hotmart ──────────────────────────────────────────────────────────────
-
-test("Hotmart: course page", () => {
-  assertSupported("https://app.hotmart.com/club/abc/lesson/xyz", "hotmart", "course");
+test("Course sites are left to the generic flow", () => {
+  assertNull("https://app.hotmart.com/club/abc/lesson/xyz");
+  assertNull("https://www.udemy.com/course/my-course/");
 });
-
-test("Hotmart: generic page is unknown", () => {
-  assertUnsupported("https://app.hotmart.com/dashboard", "hotmart", "unknown");
-});
-
-// ── Pinterest ────────────────────────────────────────────────────────────
 
 test("Pinterest: pin page", () => {
   assertSupported("https://www.pinterest.com/pin/123456/", "pinterest", "image");
@@ -276,8 +253,6 @@ test("Pinterest: profile page is unknown", () => {
   assertUnsupported("https://www.pinterest.com/username/", "pinterest", "unknown");
 });
 
-// ── Bluesky ──────────────────────────────────────────────────────────────
-
 test("Bluesky: post", () => {
   assertSupported("https://bsky.app/profile/user.bsky.social/post/abc123", "bluesky", "post");
 });
@@ -285,8 +260,6 @@ test("Bluesky: post", () => {
 test("Bluesky: profile is supported", () => {
   assertSupported("https://bsky.app/profile/user.bsky.social", "bluesky", "profile");
 });
-
-// ── Telegram ─────────────────────────────────────────────────────────────
 
 test("Telegram: numbered post", () => {
   assertSupported("https://t.me/channel/123", "telegram", "post");
@@ -307,8 +280,6 @@ test("Telegram: telegram.me domain", () => {
   assertSupported("https://telegram.me/channel/456", "telegram", "post");
 });
 
-// ── Vimeo ────────────────────────────────────────────────────────────────
-
 test("Vimeo: numeric video ID", () => {
   assertSupported("https://vimeo.com/123456", "vimeo", "video");
 });
@@ -316,18 +287,6 @@ test("Vimeo: numeric video ID", () => {
 test("Vimeo: non-numeric path is unknown", () => {
   assertUnsupported("https://vimeo.com/channels", "vimeo", "unknown");
 });
-
-// ── Udemy ────────────────────────────────────────────────────────────────
-
-test("Udemy: course page", () => {
-  assertSupported("https://www.udemy.com/course/my-course/", "udemy", "course");
-});
-
-test("Udemy: homepage is unknown", () => {
-  assertUnsupported("https://www.udemy.com/", "udemy", "unknown");
-});
-
-// ── Bilibili ─────────────────────────────────────────────────────────────
 
 test("Bilibili: video page", () => {
   assertSupported("https://www.bilibili.com/video/BV1xx411c7XY", "bilibili", "video");
@@ -340,4 +299,23 @@ test("Bilibili: b23.tv short link", () => {
 
 test("Bilibili: homepage is unknown", () => {
   assertUnsupported("https://www.bilibili.com/", "bilibili", "unknown");
+});
+
+test("detectCoursePage identifies course platforms including apex and enterprise domains", () => {
+  assert.equal(detectCoursePage("https://udemy.com/course/rust/")?.id, "udemy");
+  assert.equal(detectCoursePage("https://www.udemy.com/home/my-courses/learning/")?.id, "udemy");
+  assert.equal(detectCoursePage("https://acme.udemy.com/course/rust/learn/lecture/1")?.id, "udemy");
+  assert.equal(detectCoursePage("https://consumer.hotmart.com/purchase")?.id, "hotmart");
+  assert.equal(detectCoursePage("https://club.hotmart.club/lesson/1")?.id, "hotmart");
+  assert.equal(detectCoursePage("https://www.courseflix.net/course/python")?.id, "courseflix");
+  assert.equal(detectCoursePage("https://dashboard.kiwify.com.br/course/1")?.id, "kiwify");
+  assert.equal(detectCoursePage("https://school.teachable.com/courses/1")?.id, "teachable");
+  assert.equal(detectCoursePage("https://portal.kajabi.com/products/1")?.id, "kajabi");
+  assert.equal(detectCoursePage("https://www.coursera.org/learn/ml")?.id, "coursera");
+  assert.equal(detectCoursePage("https://branas.io/cursos")?.id, "branas");
+  assert.equal(detectCoursePage("https://100tasks.com/course/1")?.id, "100tasks");
+
+  assert.equal(detectCoursePage("https://udemy.com.evil.test/course/rust/"), null);
+  assert.equal(detectCoursePage("https://example.com/course/rust/"), null);
+  assert.equal(detectCoursePage("chrome://extensions"), null);
 });

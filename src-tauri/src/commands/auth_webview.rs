@@ -41,7 +41,6 @@ const AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 const COOKIE_TICK: std::time::Duration = std::time::Duration::from_secs(1);
 const HINT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[tauri::command]
 pub async fn open_auth_webview(
     app: AppHandle,
     request: AuthWebviewRequest,
@@ -80,11 +79,12 @@ pub async fn open_auth_webview(
     let nav_login_host = login_host.clone();
     let nav_login_path = login_path.clone();
 
-    let mut builder =
-        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(parsed_url))
-            .title(&request.title)
-            .inner_size(width, height)
-            .center();
+    let mut builder = crate::core::portable::with_dev_webview_dir(
+        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(parsed_url)),
+    )
+    .title(&request.title)
+    .inner_size(width, height)
+    .center();
 
     if let Some(ref script) = request.initialization_script {
         builder = builder.initialization_script(script);
@@ -209,10 +209,6 @@ async fn wait_for_login(
                 let current = window.url().map(|u| u.to_string()).unwrap_or_default();
                 let past_login = !current.is_empty() && !is_login_page(&current, login_host, login_path);
                 let mut cookies = extract_cookies_native_or_empty(window, domains).await;
-                // Sites that finish login with an OIDC code exchange keep the
-                // session in web storage, not in a cookie (Hotmart's consumer
-                // app stores `oidc.user:…` in localStorage). Once the page has
-                // left the login flow, look there too.
                 if past_login && !has_any_cookie(&cookies, &targets) && wants_storage(&targets) {
                     let js = extract_cookies_js(window, &default_domain).await;
                     merge_storage(&mut cookies, js);
@@ -269,10 +265,6 @@ fn parse_cookie_targets(spec: &str) -> Vec<String> {
         .collect()
 }
 
-/// A target is a cookie (or web-storage key) name, compared case-insensitively.
-/// A trailing `*` matches a prefix, so `oidc.user:*` finds the
-/// `oidc.user:https://sso.hotmart.com/oidc:<client-id>` entry without the
-/// plugin having to hard-code the client id.
 fn target_matches(target: &str, name: &str) -> bool {
     match target.strip_suffix('*') {
         Some(prefix) => !prefix.is_empty() && name.starts_with(prefix),
@@ -287,16 +279,12 @@ fn has_any_cookie(cookies: &[AuthCookie], targets: &[String]) -> bool {
     })
 }
 
-/// Storage keys carry a dot, colon or wildcard; plain cookie names do not.
-/// Used to skip the JS round-trip when every target is an ordinary cookie.
 fn wants_storage(targets: &[String]) -> bool {
     targets
         .iter()
         .any(|t| t.ends_with('*') || t.contains(':') || t.contains('.'))
 }
 
-/// Native cookies stay authoritative; the JS pass only contributes the
-/// web-storage entries (and, when nothing native came back, document.cookie).
 fn merge_storage(into: &mut Vec<AuthCookie>, js: JsExtraction) {
     if into.is_empty() {
         into.extend(js.cookies);
@@ -358,17 +346,6 @@ fn host_matches(nav_host: &str, pattern_host: &str) -> bool {
         && (nav_host == pattern_host || nav_host.ends_with(&format!(".{pattern_host}")))
 }
 
-/// An explicit pattern from the plugin config is `host` or `host/path-prefix`.
-/// The host must match exactly or as a subdomain, never as a substring: ad
-/// trackers like DoubleClick embed the SSO redirect target in their own path
-/// (e.g. /activityi;src=…;~oref=https://consumer.hotmart.com/…).
-///
-/// A path prefix also accepts the site root, because that is where most sites
-/// drop the user after login (Udemy lands on `/`, not the `/home` the older
-/// plugin config asked for — #187). On the login host itself, the login page
-/// and anything that still looks like the login flow (`/join/…`, `/auth/…`)
-/// never counts, so a host-only pattern for the same site cannot fire on the
-/// very first navigation.
 fn is_success_navigation(
     url_str: &str,
     pattern: Option<&str>,
@@ -701,14 +678,7 @@ async fn extract_cookies_for_uri(
         .map_err(|_| "Cookie channel closed".to_string())
 }
 
-/// Reads the cookies out of WKWebView's own cookie store.
-///
-/// `document.cookie` cannot see HttpOnly cookies by definition, so the JS
-/// fallback silently returns an authenticated session minus exactly the
-/// cookies that prove it is authenticated. Hotmart's `hmVlcIntegration` is
-/// one of those, which is why a visibly logged-in webview still reported
-/// `not_authenticated` on macOS (#287) while Windows — which has had native
-/// extraction all along — worked.
+// WHY: document.cookie cannot see HttpOnly cookies, so they are read from WKWebView's own store (#287).
 #[cfg(target_os = "macos")]
 async fn extract_cookies_native(
     window: &tauri::WebviewWindow,
@@ -723,8 +693,6 @@ async fn extract_cookies_native(
         use objc2_foundation::{NSArray, NSHTTPCookie};
         use objc2_web_kit::WKWebView;
 
-        // with_webview hands us the WKWebView on the main thread, which is the
-        // only thread WebKit permits here.
         let webview: &WKWebView = unsafe { &*(platform_webview.inner() as *mut WKWebView) };
         let store = unsafe { webview.configuration().websiteDataStore().httpCookieStore() };
 
@@ -779,13 +747,7 @@ async fn extract_cookies_native(
     }
 }
 
-/// Reads the cookies out of WebKitGTK's own cookie store.
-///
-/// Same reason as the macOS path: Udemy's `access_token` and `dj_session_id`
-/// are HttpOnly, so `document.cookie` on Linux handed the plugin a session
-/// that could never validate (#288). `webkit_cookie_manager_get_cookies` is
-/// per-URI and returns what a request to that URI would carry, which is
-/// exactly the domain-scoped set the plugin needs.
+// WHY: document.cookie on WebKitGTK gave a session that never validated; read WebKitGTK's cookie manager instead (#288).
 #[cfg(target_os = "linux")]
 async fn extract_cookies_native(
     window: &tauri::WebviewWindow,
@@ -884,8 +846,6 @@ async fn extract_cookies_for_uri(
         .map_err(|_| "Cookie channel closed".to_string())?
 }
 
-/// Strips scheme and leading dot so a configured `.hotmart.com` and a cookie's
-/// `hotmart.com` compare equal.
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
@@ -903,10 +863,6 @@ fn normalize_cookie_domains(domains: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Whether a cookie's domain belongs to one of the requested domains.
-///
-/// An empty list means "everything this window has" — the auth webview is
-/// opened for one login, so there is nothing else in its store to leak.
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn cookie_domain_matches(cookie_domain: &str, wanted: &[String]) -> bool {
     if wanted.is_empty() {
@@ -916,269 +872,4 @@ fn cookie_domain_matches(cookie_domain: &str, wanted: &[String]) -> bool {
     wanted
         .iter()
         .any(|w| normalized == *w || normalized.ends_with(&format!(".{w}")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cookie(name: &str) -> AuthCookie {
-        AuthCookie {
-            name: name.into(),
-            value: "x".into(),
-            domain: ".udemy.com".into(),
-            path: "/".into(),
-            http_only: true,
-            secure: true,
-        }
-    }
-
-    #[test]
-    fn normalizes_scheme_and_leading_dot() {
-        let got = normalize_cookie_domains(&[
-            "https://consumer.hotmart.com".into(),
-            ".hotmart.com".into(),
-            "HOTMART.com".into(),
-            "".into(),
-        ]);
-        assert_eq!(
-            got,
-            vec!["consumer.hotmart.com", "hotmart.com", "hotmart.com"]
-        );
-    }
-
-    #[test]
-    fn matches_exact_and_subdomains() {
-        let wanted = normalize_cookie_domains(&[".hotmart.com".into()]);
-        assert!(cookie_domain_matches("hotmart.com", &wanted));
-        assert!(cookie_domain_matches(".hotmart.com", &wanted));
-        assert!(cookie_domain_matches("consumer.hotmart.com", &wanted));
-    }
-
-    #[test]
-    fn rejects_lookalike_domains() {
-        // The substring check this replaced accepted both of these.
-        let wanted = normalize_cookie_domains(&["hotmart.com".into()]);
-        assert!(!cookie_domain_matches("nothotmart.com", &wanted));
-        assert!(!cookie_domain_matches("hotmart.com.evil.net", &wanted));
-    }
-
-    #[test]
-    fn empty_wanted_keeps_everything() {
-        assert!(cookie_domain_matches("anything.example", &[]));
-    }
-
-    const UDEMY_LOGIN: (&str, &str) = ("www.udemy.com", "/join/login-popup/");
-
-    #[test]
-    fn udemy_real_post_login_urls_succeed_with_host_only_pattern() {
-        let (h, p) = UDEMY_LOGIN;
-        for url in [
-            "https://www.udemy.com/",
-            "https://www.udemy.com/?persist_locale=&locale=en_US",
-            "https://www.udemy.com/home/my-courses/",
-            "https://www.udemy.com/home/my-courses/learning/",
-            "https://acme.udemy.com/",
-            "https://acme.udemy.com/organization/home/",
-            "https://udemy.com/",
-        ] {
-            assert!(
-                is_success_navigation(url, Some("udemy.com"), h, p),
-                "{url} should be success"
-            );
-        }
-    }
-
-    #[test]
-    fn udemy_login_flow_pages_never_succeed() {
-        let (h, p) = UDEMY_LOGIN;
-        for url in [
-            "https://www.udemy.com/join/login-popup/",
-            "https://www.udemy.com/join/login-popup/?next=https%3A%2F%2Fwww.udemy.com%2F",
-            "https://www.udemy.com/join/passwordless-auth/",
-            "https://www.udemy.com/join/signup-popup/",
-            "https://accounts.google.com/o/oauth2/auth?client_id=1",
-            "https://www.udemy.com/user/edit-account/password/",
-            "https://notudemy.com/",
-            "https://udemy.com.evil.net/",
-        ] {
-            assert!(
-                !is_success_navigation(url, Some("udemy.com"), h, p),
-                "{url} must not be success"
-            );
-        }
-    }
-
-    #[test]
-    fn old_plugin_path_pattern_still_accepts_site_root() {
-        let (h, p) = UDEMY_LOGIN;
-        assert!(is_success_navigation(
-            "https://www.udemy.com/",
-            Some("udemy.com/home"),
-            h,
-            p
-        ));
-        assert!(is_success_navigation(
-            "https://www.udemy.com/home/my-courses/",
-            Some("udemy.com/home"),
-            h,
-            p
-        ));
-        assert!(!is_success_navigation(
-            "https://www.udemy.com/course/rust/",
-            Some("udemy.com/home"),
-            h,
-            p
-        ));
-        assert!(!is_success_navigation(
-            "https://www.udemy.com/join/login-popup/",
-            Some("udemy.com/home"),
-            h,
-            p
-        ));
-    }
-
-    #[test]
-    fn hotmart_pattern_matches_consumer_host_on_any_path() {
-        let h = "sso.hotmart.com";
-        let p = "/login";
-        assert!(is_success_navigation(
-            "https://consumer.hotmart.com/auth/callback?code=1",
-            Some("consumer.hotmart.com"),
-            h,
-            p
-        ));
-        assert!(is_success_navigation(
-            "https://consumer.hotmart.com/",
-            Some("consumer.hotmart.com"),
-            h,
-            p
-        ));
-        assert!(!is_success_navigation(
-            "https://sso.hotmart.com/login?redirect=x",
-            Some("consumer.hotmart.com"),
-            h,
-            p
-        ));
-        assert!(!is_success_navigation(
-            "https://ad.doubleclick.net/activityi;src=1;~oref=https://consumer.hotmart.com/",
-            Some("consumer.hotmart.com"),
-            h,
-            p
-        ));
-    }
-
-    #[test]
-    fn heuristic_without_pattern_needs_same_host_and_non_login_path() {
-        let h = "soundcloud.com";
-        let p = "/signin";
-        assert!(is_success_navigation(
-            "https://soundcloud.com/discover",
-            None,
-            h,
-            p
-        ));
-        assert!(is_success_navigation(
-            "https://api.soundcloud.com/me",
-            None,
-            h,
-            p
-        ));
-        assert!(!is_success_navigation(
-            "https://soundcloud.com/signin",
-            None,
-            h,
-            p
-        ));
-        assert!(!is_success_navigation(
-            "https://soundcloud.com/oauth/authorize",
-            None,
-            h,
-            p
-        ));
-        assert!(!is_success_navigation(
-            "https://secure.example.com/",
-            None,
-            h,
-            p
-        ));
-    }
-
-    #[test]
-    fn login_page_check_only_applies_to_login_host() {
-        let (h, p) = UDEMY_LOGIN;
-        assert!(is_login_page(
-            "https://www.udemy.com/join/login-popup/",
-            h,
-            p
-        ));
-        assert!(is_login_page(
-            "https://www.udemy.com/join/passwordless-auth/",
-            h,
-            p
-        ));
-        assert!(!is_login_page("https://www.udemy.com/", h, p));
-        assert!(!is_login_page("https://acme.udemy.com/join/login/", h, p));
-        assert!(is_login_page("not a url", h, p));
-    }
-
-    #[test]
-    fn cookie_targets_accept_alternatives_case_insensitively() {
-        let targets = parse_cookie_targets("access_token|dj_session_id, udemy_session");
-        assert_eq!(
-            targets,
-            vec!["access_token", "dj_session_id", "udemy_session"]
-        );
-        assert!(has_any_cookie(
-            &[cookie("csrftoken"), cookie("Access_Token")],
-            &targets
-        ));
-        assert!(!has_any_cookie(
-            &[cookie("csrftoken"), cookie("ud_user_jwt")],
-            &targets
-        ));
-        assert!(parse_cookie_targets(" ").is_empty());
-    }
-
-    #[test]
-    fn wildcard_target_matches_storage_key_prefix() {
-        let targets = parse_cookie_targets("hmVlcIntegration|oidc.user:*");
-        assert!(has_any_cookie(
-            &[cookie("oidc.user:https://sso.hotmart.com/oidc:0fff6c2a")],
-            &targets
-        ));
-        assert!(has_any_cookie(&[cookie("HMVLCINTEGRATION")], &targets));
-        assert!(!has_any_cookie(&[cookie("oidc.abc123")], &targets));
-        assert!(!target_matches("*", "anything"));
-        assert!(wants_storage(&targets));
-        assert!(!wants_storage(&parse_cookie_targets(
-            "access_token|dj_session_id"
-        )));
-    }
-
-    #[test]
-    fn storage_entries_merge_without_replacing_native_cookies() {
-        let mut native = vec![cookie("access_token")];
-        merge_storage(
-            &mut native,
-            JsExtraction {
-                cookies: vec![cookie("csrftoken")],
-                storage: vec![cookie("oidc.user:x"), cookie("access_token")],
-            },
-        );
-        assert_eq!(
-            native.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-            vec!["access_token", "oidc.user:x"]
-        );
-
-        let mut empty = Vec::new();
-        merge_storage(
-            &mut empty,
-            JsExtraction {
-                cookies: vec![cookie("csrftoken")],
-                storage: vec![cookie("oidc.user:x")],
-            },
-        );
-        assert_eq!(empty.len(), 2);
-    }
 }

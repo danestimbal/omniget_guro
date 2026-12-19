@@ -259,7 +259,7 @@
 {#snippet barChart(rows: BucketEntry[])}
   {@const max = maxCount(rows)}
   {#if rows.length === 0 || max === 0}
-    <p class="muted small">Sem dados</p>
+    <p class="muted small">No data</p>
   {:else}
     <ul class="bar-list">
       {#each rows as r (r.bucket)}
@@ -285,7 +285,7 @@
   })()}
   {@const max = filled.reduce((m, r) => (r.count > m ? r.count : m), 0)}
   {#if max === 0}
-    <p class="muted small">Nenhum card programado.</p>
+    <p class="muted small">No cards scheduled.</p>
   {:else}
     <div class="vbar" role="img" aria-label={$t("study.anki.stats.future_aria")}>
       {#each filled as f (f.day)}

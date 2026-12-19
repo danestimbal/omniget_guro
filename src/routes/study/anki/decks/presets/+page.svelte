@@ -200,7 +200,7 @@
 
 <section class="study-page">
   <PageHero
-    title="Presets de deck"
+    title="Deck presets"
     subtitle={$t("study.anki.presets.subtitle")}
   />
 
@@ -211,14 +211,14 @@
   {/if}
 
   <div class="toolbar">
-    <a class="back-link" href="/study/anki/decks">← Voltar pra Decks</a>
+    <a class="back-link" href="/study/anki/decks">← Back to Decks</a>
   </div>
 
   <div class="create-row">
     <input
       type="text"
       class="name-input"
-      placeholder="Nome do novo preset…"
+      placeholder="New preset name…"
       bind:value={createName}
       onkeydown={(e) => { if (e.key === "Enter") create(); }}
     />
@@ -262,7 +262,7 @@
               class="btn ghost sm"
               onclick={() => startEdit(p)}
             >
-              Editar
+              Edit
             </button>
             <button
               type="button"
@@ -272,7 +272,7 @@
               title={p.id === DEFAULT_PRESET_ID
                 ? $t("study.anki.presets.default_undeletable")
                 : p.use_count > 0
-                  ? "Mover decks pra outro preset antes de apagar"
+                  ? "Move decks to another preset before deleting"
                   : ""}
             >
               Apagar
@@ -321,7 +321,7 @@
           />
         </label>
         <label class="field">
-          <span>Limite de leech</span>
+          <span>Leech threshold</span>
           <input
             type="number"
             min="1"
@@ -350,11 +350,11 @@
         <legend>Comportamento</legend>
         <label class="check">
           <input type="checkbox" bind:checked={editForm.bury_new} />
-          <span>Enterrar novos cards relacionados</span>
+          <span>Bury related new cards</span>
         </label>
         <label class="check">
           <input type="checkbox" bind:checked={editForm.bury_reviews} />
-          <span>Enterrar reviews relacionados</span>
+          <span>Bury related reviews</span>
         </label>
         <label class="check">
           <input type="checkbox" bind:checked={editForm.disable_autoplay} />
@@ -362,7 +362,7 @@
         </label>
         <label class="check">
           <input type="checkbox" bind:checked={editForm.show_timer} />
-          <span>Mostrar timer durante estudo</span>
+          <span>Show timer while studying</span>
         </label>
       </fieldset>
 
@@ -373,7 +373,7 @@
           onclick={() => { editing = null; editForm = null; }}
           disabled={editBusy}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"
@@ -381,7 +381,7 @@
           onclick={saveEdit}
           disabled={editBusy}
         >
-          {editBusy ? "Salvando…" : "Salvar"}
+          {editBusy ? "Saving…" : "Save"}
         </button>
       </div>
     </div>

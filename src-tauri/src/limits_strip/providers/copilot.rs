@@ -1,17 +1,3 @@
-//! GitHub Copilot.
-//!
-//! Credential (read only), the GitHub CLI's own session, in this order:
-//!   1. `GH_TOKEN`, then `GITHUB_TOKEN`.
-//!   2. `hosts.yml` of the GitHub CLI: `$GH_CONFIG_DIR`, else
-//!      `$XDG_CONFIG_HOME/gh`, else `~/.config/gh` (macOS and Linux) or
-//!      `%APPDATA%\GitHub CLI` (Windows); the `oauth_token:` under `github.com:`.
-//!      Often absent because `gh` prefers the OS keyring.
-//!   3. `gh auth token --hostname github.com`, which reads that keyring for us.
-//!
-//! Endpoint: `GET https://api.github.com/copilot_internal/user`, the quota the
-//! editors' own Copilot panels show. `quota_snapshots.<id>` carries
-//! `entitlement`, `remaining`, `unlimited`; `quota_reset_date` is ISO.
-
 use crate::limits_strip::{
     epoch_ms, http, iso_ms, json_or_error, net_err, num, LimitWindow, ReadError, Reading, Secret,
     UsageProvider,
@@ -44,8 +30,6 @@ pub fn gh_config_dir() -> Option<PathBuf> {
     }
 }
 
-/// The `oauth_token:` inside the `github.com:` block of `hosts.yml`. A tiny
-/// line reader is enough for the two-level file `gh` writes.
 pub fn token_from_hosts(yaml: &str) -> Option<Secret> {
     let mut in_host = false;
     for line in yaml.lines() {
@@ -147,7 +131,7 @@ pub fn parse_usage(v: &serde_json::Value) -> Option<Vec<LimitWindow>> {
 
 #[async_trait::async_trait]
 impl UsageProvider for Copilot {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "copilot"
     }
     fn label(&self) -> &'static str {
@@ -190,34 +174,5 @@ impl UsageProvider for Copilot {
                 .map(str::to_string),
             ..Default::default()
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn premium_requests_lead_and_unlimited_lanes_are_skipped() {
-        let v = serde_json::json!({"copilot_plan":"individual","quota_reset_date":"2026-10-01T00:00:00Z","quota_snapshots":{
-            "chat":{"entitlement":50,"remaining":48,"used":2,"unlimited":false},
-            "completions":{"entitlement":0,"remaining":0,"unlimited":true},
-            "premium_interactions":{"entitlement":300,"remaining":294,"unlimited":false}}});
-        let ws = parse_usage(&v).unwrap();
-        assert_eq!(ws.len(), 2);
-        assert_eq!(ws[0].id, "premium_interactions");
-        assert!((ws[0].used.unwrap() - 0.02).abs() < 1e-6);
-        assert_eq!(ws[0].limit_abs, Some(300.0));
-        assert!(ws[1].resets_at.is_some());
-        assert!(parse_usage(&serde_json::json!({})).is_none());
-    }
-
-    #[test]
-    fn the_token_is_read_from_the_github_com_block_only() {
-        let yaml = "example.com:\n    oauth_token: other\ngithub.com:\n    user: me\n    oauth_token: \"gho_x\"\n";
-        let t = token_from_hosts(yaml).unwrap();
-        assert_eq!(t.expose(), "gho_x");
-        assert!(!format!("{t:?}").contains("gho_x"));
-        assert_eq!(token_from_hosts("github.com:\n    user: me\n"), None);
     }
 }

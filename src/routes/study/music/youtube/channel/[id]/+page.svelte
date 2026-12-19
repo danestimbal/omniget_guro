@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { t } from "$lib/i18n";
   import { showToast } from "$lib/stores/toast-store.svelte";
@@ -22,7 +22,7 @@
   import StickyHeader from "$lib/study-music-components/StickyHeader.svelte";
   import { playYoutubeVideoItem } from "$lib/study-music/youtube-play-helper";
 
-  let channelId = $derived($page.params.id ?? "");
+  let channelId = $derived(page.params.id ?? "");
   let activeTab = $state<YoutubeChannelTab>("videos");
   let channel = $state<YoutubeChannel | null>(null);
   let loading = $state(false);

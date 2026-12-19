@@ -1,9 +1,54 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 static EMIT_COUNT: AtomicU64 = AtomicU64::new(0);
+static QUEUE_BROADCAST: OnceLock<tokio::sync::broadcast::Sender<String>> = OnceLock::new();
+static SCHEDULER_NOTIFY: OnceLock<tokio::sync::Notify> = OnceLock::new();
+static SCHEDULER_WAKEUPS: AtomicU64 = AtomicU64::new(0);
+
+fn scheduler_notify() -> &'static tokio::sync::Notify {
+    SCHEDULER_NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
+
+pub fn notify_scheduler() {
+    scheduler_notify().notify_one();
+}
+
+pub fn scheduler_wakeups() -> u64 {
+    SCHEDULER_WAKEUPS.load(Ordering::Relaxed)
+}
+
+pub fn compute_next_scheduler_deadline(items: &[QueueItem], now: u64) -> Option<u64> {
+    let mut earliest: Option<u64> = None;
+    for item in items {
+        if item.status == QueueStatus::Active {
+            if let Some(stop) = item.stop_at_ms {
+                let d = stop.saturating_sub(now);
+                earliest = Some(earliest.map_or(d, |e| e.min(d)));
+            }
+        } else if item.status == QueueStatus::Queued {
+            if let Some(sched) = item.scheduled_at_ms {
+                let d = sched.saturating_sub(now);
+                earliest = Some(earliest.map_or(d, |e| e.min(d)));
+            }
+        }
+    }
+    earliest
+}
+
+fn queue_broadcast() -> &'static tokio::sync::broadcast::Sender<String> {
+    QUEUE_BROADCAST.get_or_init(|| tokio::sync::broadcast::channel(16).0)
+}
+
+pub fn subscribe_queue_snapshots() -> tokio::sync::broadcast::Receiver<String> {
+    queue_broadcast().subscribe()
+}
+
+fn is_native_http_pausable(platform: &str) -> bool {
+    matches!(platform, "direct_file" | "arxiv" | "huggingface" | "github")
+}
 
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -41,7 +86,7 @@ use crate::models::media::MediaInfo;
 use crate::platforms::traits::PlatformDownloader;
 use crate::storage::config;
 use omniget_core::core::ytdlp::CommandRecord;
-use omniget_core::models::progress::StreamInfo;
+use omniget_core::models::progress::{SegmentProgress, StreamInfo};
 
 struct CachedInfo {
     info: MediaInfo,
@@ -57,11 +102,96 @@ fn info_cache() -> &'static tokio::sync::Mutex<HashMap<String, CachedInfo>> {
 const INFO_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 static IN_FLIGHT_FETCHES: OnceLock<
-    tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    tokio::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 > = OnceLock::new();
 
-fn in_flight_map() -> &'static tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
+fn in_flight_map(
+) -> &'static tokio::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>> {
     IN_FLIGHT_FETCHES.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+enum PersistOp {
+    PersistRecovery(crate::core::recovery::RecoveryItem),
+    RemoveRecovery(u64),
+    RemoveRecoveryAndHistory(u64),
+    RemoveManyRecoveryAndHistory(Vec<u64>),
+    RecordHistory(crate::core::queue_history::HistoryEntry),
+    IngestLibrary(omniget_core::core::media_library::UpsertItemInput),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+static PERSIST_TX: OnceLock<std::sync::mpsc::Sender<PersistOp>> = OnceLock::new();
+
+fn persist_tx() -> &'static std::sync::mpsc::Sender<PersistOp> {
+    PERSIST_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<PersistOp>();
+        let _ = std::thread::Builder::new()
+            .name("queue-persist".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut batch = vec![first];
+                    while let Ok(next) = rx.try_recv() {
+                        batch.push(next);
+                    }
+                    let mut remove_rec = Vec::new();
+                    let mut remove_both = Vec::new();
+                    let flush_removes = |rr: &mut Vec<u64>, rb: &mut Vec<u64>| {
+                        if !rr.is_empty() {
+                            crate::core::recovery::remove_many(rr);
+                            rr.clear();
+                        }
+                        if !rb.is_empty() {
+                            crate::core::recovery::remove_many(rb);
+                            crate::core::queue_history::remove_many(rb);
+                            rb.clear();
+                        }
+                    };
+                    for op in batch {
+                        match op {
+                            PersistOp::RemoveRecovery(id) => remove_rec.push(id),
+                            PersistOp::RemoveRecoveryAndHistory(id) => remove_both.push(id),
+                            PersistOp::RemoveManyRecoveryAndHistory(ids) => remove_both.extend(ids),
+                            PersistOp::PersistRecovery(item) => {
+                                flush_removes(&mut remove_rec, &mut remove_both);
+                                crate::core::recovery::persist(item);
+                            }
+                            PersistOp::RecordHistory(entry) => {
+                                flush_removes(&mut remove_rec, &mut remove_both);
+                                crate::core::queue_history::record(entry);
+                            }
+                            PersistOp::IngestLibrary(input) => {
+                                flush_removes(&mut remove_rec, &mut remove_both);
+                                if let Err(e) =
+                                    omniget_core::core::media_library::with_default(|conn| {
+                                        omniget_core::core::media_library::upsert_item(conn, &input)
+                                    })
+                                {
+                                    tracing::warn!("[library] auto-ingest failed: {e}");
+                                }
+                            }
+                            PersistOp::Flush(reply) => {
+                                flush_removes(&mut remove_rec, &mut remove_both);
+                                let _ = reply.send(());
+                            }
+                        }
+                    }
+                    flush_removes(&mut remove_rec, &mut remove_both);
+                }
+            });
+        tx
+    })
+}
+
+fn enqueue_persist(op: PersistOp) {
+    let _ = persist_tx().send(op);
+}
+
+pub fn flush_on_exit(timeout: std::time::Duration) {
+    let Some(tx) = PERSIST_TX.get() else { return };
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    if tx.send(PersistOp::Flush(reply_tx)).is_ok() {
+        let _ = reply_rx.recv_timeout(timeout);
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,10 +210,7 @@ pub enum QueueKind {
     Audio,
     Image,
     Pdf,
-    Book,
     Webpage,
-    TelegramMedia,
-    CourseLesson,
     Generic,
 }
 
@@ -95,9 +222,6 @@ pub fn kind_from_platform(platform: &str) -> QueueKind {
         "soundcloud" | "spotify" => QueueKind::Audio,
         "pinterest" => QueueKind::Image,
         "magnet" | "p2p" | "torrent" => QueueKind::Generic,
-        "telegram" | "telegram_media" => QueueKind::TelegramMedia,
-        "courses" | "course_lesson" => QueueKind::CourseLesson,
-        "annas_archive" | "book" | "libgen" | "gutendex" => QueueKind::Book,
         "pdf" => QueueKind::Pdf,
         "webpage" | "embed" => QueueKind::Webpage,
         _ => QueueKind::Generic,
@@ -115,8 +239,6 @@ pub enum QueueStatus {
     Error { message: String, retryable: bool },
 }
 
-/// Terminal states carry no live transfer: phase names the outcome and no
-/// speed/ETA survives, so a client polling `phase` always terminates.
 fn settle_terminal_run_state(item: &mut QueueItem, phase: &str) {
     item.phase = Some(phase.to_string());
     item.eta_seconds = None;
@@ -128,25 +250,16 @@ pub fn is_retryable_error_message(message: &str) -> bool {
     if lower.contains("cancel") {
         return false;
     }
-    // Fixed worker/finalizer codes carry their own retry class; the generic
-    // classifier would read "FORMAT_UNAVAILABLE" as "not found" and an
-    // unrecognized code as a retryable unknown.
     if let Some(d) = crate::core::root_cause::diagnose_code(message) {
         return d.is_retryable();
     }
     let (category, _) = omniget_core::core::errors::classify_download_error(message);
-    // A platform IP block is retryable only after its cooldown (never
-    // automatically: see `is_retryable_category`).
     matches!(
         category,
         "unknown" | "rate_limited" | "server_error" | "blocked_by_platform"
     )
 }
 
-/// Terminal message of a failed metadata fetch, classified like a failed
-/// download: the class hint leads ("The platform blocked access ... (raw)")
-/// so status, retry and diagnosis see the cause instead of an opaque engine
-/// line. Worker failures are fixed codes already classified in the worker.
 fn inspect_failure_message(platform: &str, raw: &str) -> String {
     let raw = super::flight_recorder::redact(raw);
     if platform == "mcp_worker" {
@@ -160,10 +273,6 @@ fn inspect_failure_message(platform: &str, raw: &str) -> String {
     }
 }
 
-/// Percent to show for one progress update, or `None` when nobody knows it.
-/// The engine's own number wins; an indeterminate update (unknown total at
-/// the engine, e.g. the confined worker) falls back to downloaded/total when
-/// the queue learned the total elsewhere. Never a made-up asymptote (D-04).
 fn resolve_percent(
     update: &omniget_core::models::progress::ProgressUpdate,
     resolved_total: Option<u64>,
@@ -175,26 +284,18 @@ fn resolve_percent(
     })
 }
 
-/// Terminal message for a retry whose stored URL lost its secret parts to
-/// redaction (items reloaded from history or recovery). The UI maps the
-/// `LINK_EXPIRED` code to `downloads.history_link_expired`.
 pub const LINK_EXPIRED_MESSAGE: &str =
     "LINK_EXPIRED: This link has expired or had its access key removed for privacy. Paste the original link again.";
 
-/// External (MCP) jobs: one predicate for status, receipt, diagnosis and retry.
 pub fn external_retryable(message: &str) -> bool {
     !message.to_ascii_lowercase().contains("cancel")
         && crate::core::root_cause::machine_diagnose(message).is_retryable()
 }
 
-/// A failed history entry is retryable only when its class is and its stored
-/// (redacted) URL is still the executable one.
 fn history_retryable(message: &str, url: &str) -> bool {
     is_retryable_error_message(message) && !crate::core::flight_recorder::is_redacted_url(url)
 }
 
-/// Settles an item whose stored URL is the redacted display form as a
-/// terminal, non-retryable "link expired" error. `true` = it was redacted.
 fn expire_redacted_link(item: &mut QueueItem) -> bool {
     if !crate::core::flight_recorder::is_redacted_url(&item.url) {
         return false;
@@ -224,8 +325,6 @@ pub struct QueueItemInfo {
     pub thumbnail_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<QueueKind>,
-    #[serde(default)]
-    pub external: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eta_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -236,9 +335,6 @@ pub struct QueueItemInfo {
     pub author: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<f64>,
-    /// Fase atual (`fetching_info`, `downloading_video`, `merging`…), a mesma
-    /// que vai no evento de progresso, para a tela não depender de ter visto
-    /// o evento.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -253,9 +349,12 @@ pub struct QueueItemInfo {
     pub fragment_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at_ms: Option<u64>,
-    /// Último comando yt-dlp desta tentativa (redigido), quando houve um.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<SegmentProgress>>,
 }
 
 pub struct QueueItem {
@@ -265,12 +364,15 @@ pub struct QueueItem {
     pub title: String,
     pub status: QueueStatus,
     pub cancel_token: CancellationToken,
+    pub pause_flag: Arc<AtomicBool>,
     pub output_dir: String,
     pub download_mode: Option<String>,
     pub quality: Option<String>,
     pub format_id: Option<String>,
     pub referer: Option<String>,
     pub extra_headers: Option<std::collections::HashMap<String, String>>,
+    pub audio_url: Option<String>,
+    pub audio_headers: Option<std::collections::HashMap<String, String>>,
     pub page_url: Option<String>,
     pub user_agent: Option<String>,
     pub percent: Option<f64>,
@@ -286,7 +388,6 @@ pub struct QueueItem {
     pub from_hotkey: bool,
     pub torrent_id: Option<usize>,
     pub kind: Option<QueueKind>,
-    pub external: bool,
     pub thumbnail_url_override: Option<String>,
     pub retry_count: u32,
     pub max_retries: u32,
@@ -306,8 +407,9 @@ pub struct QueueItem {
     pub fragment_index: Option<u32>,
     pub fragment_count: Option<u32>,
     pub started_at_ms: Option<u64>,
-    /// Comando completo escrito pelo usuário em "editar e tentar de novo".
+    pub finished_at_ms: Option<u64>,
     pub ytdlp_argv_override: Option<Vec<String>>,
+    pub segments: Option<Vec<SegmentProgress>>,
 }
 
 impl QueueItem {
@@ -331,7 +433,6 @@ impl QueueItem {
                     .and_then(|m| m.thumbnail_url.clone())
             }),
             kind: self.kind,
-            external: self.external,
             eta_seconds: self.eta_seconds,
             quality: self.quality.clone(),
             download_mode: self.download_mode.clone(),
@@ -348,7 +449,9 @@ impl QueueItem {
             fragment_index: self.fragment_index,
             fragment_count: self.fragment_count,
             started_at_ms: self.started_at_ms,
+            finished_at_ms: self.finished_at_ms,
             command: omniget_core::core::ytdlp::get_command(self.id),
+            segments: self.segments.clone(),
         }
     }
 
@@ -360,6 +463,7 @@ impl QueueItem {
         self.fragment_index = None;
         self.fragment_count = None;
         self.started_at_ms = None;
+        self.finished_at_ms = None;
     }
 }
 
@@ -368,17 +472,23 @@ pub struct DownloadQueue {
     pub max_concurrent: u32,
     pub stagger_delay_ms: u64,
     pub default_max_retries: u32,
-    /// Ultimo id entregue por `next_available_id`. Sem ele, dois `download_from_url`
-    /// simultaneos (um lote colado na omnibox dispara todos de uma vez) pegam o
-    /// mesmo timestamp em ms, soltam o lock para resolver o downloader e so depois
-    /// enfileiram — os dois entram com o mesmo id. Como todo o resto da fila acha
-    /// o item por `find(|i| i.id == id)`, o segundo item some: baixa o primeiro
-    /// duas vezes e o resto do lote nunca sai.
     last_issued_id: u64,
+}
+
+fn status_after_resume(item: &QueueItem) -> QueueStatus {
+    if item.platform == "magnet" && item.finished_at_ms.is_some() {
+        QueueStatus::Seeding
+    } else {
+        QueueStatus::Active
+    }
 }
 
 fn can_finish_active_item(status: &QueueStatus) -> bool {
     *status == QueueStatus::Active
+}
+
+fn run_was_cancelled(status: &QueueStatus, cancel_token: &CancellationToken) -> bool {
+    can_finish_active_item(status) && cancel_token.is_cancelled()
 }
 
 impl DownloadQueue {
@@ -424,17 +534,18 @@ impl DownloadQueue {
             id,
             url,
             platform,
-            // Every title that reaches the queue is display text: a URL in it
-            // (the placeholder before metadata) is the redacted URL (N-3).
             title: crate::core::flight_recorder::redact_urls(&title),
             status: QueueStatus::Queued,
             cancel_token: CancellationToken::new(),
+            pause_flag: Arc::new(AtomicBool::new(false)),
             output_dir,
             download_mode,
             quality,
             format_id,
             referer,
             extra_headers,
+            audio_url: None,
+            audio_headers: None,
             page_url,
             user_agent,
             percent: Some(0.0),
@@ -450,7 +561,6 @@ impl DownloadQueue {
             from_hotkey,
             torrent_id: None,
             kind: computed_kind,
-            external: false,
             thumbnail_url_override: None,
             retry_count: 0,
             max_retries: self.default_max_retries,
@@ -470,25 +580,30 @@ impl DownloadQueue {
             fragment_index: None,
             fragment_count: None,
             started_at_ms: None,
+            finished_at_ms: None,
             ytdlp_argv_override: None,
+            segments: None,
         };
-        crate::core::recovery::persist(crate::core::recovery::RecoveryItem {
-            id: item.id,
-            url: item.url.clone(),
-            title: item.title.clone(),
-            platform: item.platform.clone(),
-            output_dir: item.output_dir.clone(),
-            download_mode: item.download_mode.clone(),
-            quality: item.quality.clone(),
-            format_id: item.format_id.clone(),
-            referer: item.referer.clone(),
-        });
+        enqueue_persist(PersistOp::PersistRecovery(
+            crate::core::recovery::RecoveryItem {
+                id: item.id,
+                url: item.url.clone(),
+                title: item.title.clone(),
+                platform: item.platform.clone(),
+                output_dir: item.output_dir.clone(),
+                download_mode: item.download_mode.clone(),
+                quality: item.quality.clone(),
+                format_id: item.format_id.clone(),
+                referer: item.referer.clone(),
+            },
+        ));
+        let has_schedule = item.scheduled_at_ms.is_some() || item.stop_at_ms.is_some();
         self.items.push(item);
+        if has_schedule {
+            notify_scheduler();
+        }
     }
 
-    /// A recovery item whose URL lost its secret to redaction: shown in the
-    /// list as a terminal "link expired, paste again" failure instead of a
-    /// download sent with `[REDACTED]` in it. Leaves the recovery log.
     pub fn push_expired_link(&mut self, r: &crate::core::recovery::RecoveryItem) {
         if !self.items.iter().any(|i| i.id == r.id) {
             self.enqueue(
@@ -520,7 +635,7 @@ impl DownloadQueue {
                 expire_redacted_link(item);
             }
         }
-        crate::core::recovery::remove(r.id);
+        enqueue_persist(PersistOp::RemoveRecovery(r.id));
     }
 
     pub fn hydrate_from_history(&mut self) {
@@ -535,9 +650,6 @@ impl DownloadQueue {
         }
     }
 
-    /// Puts one settled history entry back into the queue as a finished item
-    /// (a job settled by crash reconciliation, N-2), with the retry verdict of
-    /// its durable receipt. False when the queue already holds that id.
     pub fn hydrate_entry(
         &mut self,
         entry: &crate::core::queue_history::HistoryEntry,
@@ -561,8 +673,6 @@ impl DownloadQueue {
             QueueStatus::Complete { success: true }
         } else {
             let msg = entry.error.clone().unwrap_or_default();
-            // History keeps only the redacted URL: a retry from it would
-            // send `[REDACTED]` to the server.
             let retryable = retryable.unwrap_or_else(|| history_retryable(&msg, &entry.url));
             QueueStatus::Error {
                 message: msg,
@@ -577,6 +687,7 @@ impl DownloadQueue {
             title: entry.title.clone(),
             status,
             cancel_token: CancellationToken::new(),
+            pause_flag: Arc::new(AtomicBool::new(false)),
             output_dir: entry
                 .file_path
                 .as_ref()
@@ -591,6 +702,8 @@ impl DownloadQueue {
             format_id: None,
             referer: None,
             extra_headers: None,
+            audio_url: None,
+            audio_headers: None,
             page_url: None,
             user_agent: None,
             percent,
@@ -606,7 +719,6 @@ impl DownloadQueue {
             from_hotkey: false,
             torrent_id: None,
             kind: entry.kind,
-            external: false,
             thumbnail_url_override: entry.thumbnail_url.clone(),
             retry_count: 0,
             max_retries: 0,
@@ -626,7 +738,9 @@ impl DownloadQueue {
             fragment_index: None,
             fragment_count: None,
             started_at_ms: None,
+            finished_at_ms: None,
             ytdlp_argv_override: None,
+            segments: None,
         };
         self.items.push(item);
         true
@@ -635,7 +749,7 @@ impl DownloadQueue {
     pub fn active_count(&self) -> u32 {
         self.items
             .iter()
-            .filter(|i| i.status == QueueStatus::Active)
+            .filter(|i| i.status == QueueStatus::Active && i.platform != "telegram")
             .count() as u32
     }
 
@@ -651,9 +765,6 @@ impl DownloadQueue {
             .collect()
     }
 
-    /// Reserva um id livre. E `&mut self` de proposito: a reserva precisa
-    /// acontecer dentro do mesmo lock da consulta, senao chamadas concorrentes
-    /// recebem o mesmo numero.
     pub fn next_available_id(&mut self, preferred: u64) -> u64 {
         let mut id = preferred.max(self.last_issued_id.saturating_add(1));
         while self.items.iter().any(|i| i.id == id) {
@@ -671,15 +782,21 @@ impl DownloadQueue {
         {
             item.status = QueueStatus::Active;
             item.cancel_token = CancellationToken::new();
+            item.pause_flag.store(false, Ordering::SeqCst);
             item.reset_run_state();
             item.started_at_ms = Some(now_ms());
             super::download_journal::begin_attempt(id);
         }
     }
 
-    /// Estado "vivo" do download (stream atual, fragmento, plano, fase). Vem
-    /// do forwarder de progresso; separado de `update_progress` para não
-    /// engordar a assinatura de números.
+    pub fn update_segments(&mut self, id: u64, segments: Option<Vec<SegmentProgress>>) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            if item.status == QueueStatus::Active && segments.is_some() {
+                item.segments = segments;
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn update_run_state(
         &mut self,
@@ -690,8 +807,6 @@ impl DownloadQueue {
         planned: Option<&Vec<String>>,
     ) {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            // A late progress event after cancel/pause/finish must not bring
-            // a terminal item back to "running".
             if item.status != QueueStatus::Active {
                 return;
             }
@@ -776,8 +891,6 @@ impl DownloadQueue {
             } else {
                 let msg = error.unwrap_or_default();
                 let retryable = if item.platform == "mcp_worker" {
-                    // Same predicate as the durable receipt: status never
-                    // advertises a retry that download_retry would refuse.
                     external_retryable(&msg)
                         && crate::mcp::download_intents::receipt(id)
                             .ok()
@@ -796,29 +909,70 @@ impl DownloadQueue {
             item.file_size_bytes = file_size_bytes;
             item.speed_bytes_per_sec = 0.0;
             item.eta_seconds = None;
-            crate::core::recovery::remove(id);
+            item.finished_at_ms = Some(now_ms());
+            omniget_core::core::http_fetcher::clear_control(id);
+            enqueue_persist(PersistOp::RemoveRecovery(id));
 
-            if !item.external {
-                let entry = crate::core::queue_history::HistoryEntry {
-                    id: item.id,
-                    url: item.url.clone(),
-                    platform: item.platform.clone(),
-                    title: item.title.clone(),
-                    file_path: item.file_path.clone(),
-                    file_size_bytes: item.file_size_bytes,
-                    total_bytes: item.total_bytes,
-                    success,
-                    error: if success { None } else { error_for_history },
-                    completed_at: crate::core::queue_history::now_unix_seconds(),
-                    thumbnail_url: item.thumbnail_url_override.clone().or_else(|| {
-                        item.media_info
+            let entry = crate::core::queue_history::HistoryEntry {
+                id: item.id,
+                url: item.url.clone(),
+                platform: item.platform.clone(),
+                title: item.title.clone(),
+                file_path: item.file_path.clone(),
+                file_size_bytes: item.file_size_bytes,
+                total_bytes: item.total_bytes,
+                success,
+                error: if success { None } else { error_for_history },
+                completed_at: crate::core::queue_history::now_unix_seconds(),
+                thumbnail_url: item.thumbnail_url_override.clone().or_else(|| {
+                    item.media_info
+                        .as_ref()
+                        .and_then(|m| m.thumbnail_url.clone())
+                }),
+                kind: item.kind,
+            };
+            let auto_ingest = if success {
+                item.file_path.clone().map(|fp| {
+                    let is_clip = item
+                        .custom_ytdlp_args
+                        .as_ref()
+                        .is_some_and(|args| args.iter().any(|a| a == "--download-sections"));
+                    omniget_core::core::media_library::UpsertItemInput {
+                        kind: None,
+                        title: item.title.clone(),
+                        description: item
+                            .media_info
                             .as_ref()
-                            .and_then(|m| m.thumbnail_url.clone())
-                    }),
-                    kind: item.kind,
-                };
-                crate::core::queue_history::record(entry);
+                            .map(|m| m.author.clone())
+                            .unwrap_or_default(),
+                        source_site: item.platform.clone(),
+                        source_url: item.url.clone(),
+                        file_path: fp,
+                        thumb_path: entry.thumbnail_url.clone().unwrap_or_default(),
+                        duration_secs: item.media_info.as_ref().and_then(|m| m.duration_seconds),
+                        size_bytes: item.file_size_bytes.unwrap_or(0) as i64,
+                        is_clip,
+                        is_live: false,
+                        ..Default::default()
+                    }
+                })
+            } else {
+                None
+            };
+            enqueue_persist(PersistOp::RecordHistory(entry));
+            if let Some(input) = auto_ingest {
+                enqueue_persist(PersistOp::IngestLibrary(input));
             }
+        }
+    }
+
+    pub fn mark_cancelled(&mut self, id: u64) {
+        let cancelled = self
+            .items
+            .iter()
+            .any(|i| i.id == id && run_was_cancelled(&i.status, &i.cancel_token));
+        if cancelled {
+            self.mark_complete(id, false, Some("Download cancelled".into()), None, None);
         }
     }
 
@@ -839,10 +993,13 @@ impl DownloadQueue {
             item.file_size_bytes = file_size_bytes;
             item.speed_bytes_per_sec = 0.0;
             item.torrent_id = torrent_id;
-            crate::core::recovery::remove(id);
+            item.finished_at_ms = Some(now_ms());
+            omniget_core::core::http_fetcher::clear_control(id);
+            enqueue_persist(PersistOp::RemoveRecovery(id));
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_progress(
         &mut self,
         id: u64,
@@ -875,6 +1032,12 @@ impl DownloadQueue {
 
     pub fn pause(&mut self, id: u64) -> bool {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            if item.status == QueueStatus::Seeding {
+                item.status = QueueStatus::Paused;
+                item.speed_bytes_per_sec = 0.0;
+                item.eta_seconds = None;
+                return true;
+            }
             if item.status == QueueStatus::Active {
                 if item.platform == "mcp_worker" {
                     item.cancel_token.cancel();
@@ -887,6 +1050,15 @@ impl DownloadQueue {
                 if item.platform != "magnet"
                     && !omniget_core::core::ytdlp::pause_download_process(id)
                 {
+                    if is_native_http_pausable(&item.platform) {
+                        item.pause_flag.store(true, Ordering::SeqCst);
+                        item.cancel_token.cancel();
+                        item.status = QueueStatus::Paused;
+                        item.phase = Some("paused".into());
+                        item.speed_bytes_per_sec = 0.0;
+                        item.eta_seconds = None;
+                        return true;
+                    }
                     return false;
                 }
                 item.status = QueueStatus::Paused;
@@ -904,12 +1076,18 @@ impl DownloadQueue {
                 if item.platform == "mcp_worker" {
                     return false;
                 }
+                if item.pause_flag.swap(false, Ordering::SeqCst) {
+                    item.cancel_token = CancellationToken::new();
+                    item.status = QueueStatus::Queued;
+                    item.phase = None;
+                    return true;
+                }
                 if item.platform != "magnet"
                     && !omniget_core::core::ytdlp::resume_download_process(id)
                 {
                     return false;
                 }
-                item.status = QueueStatus::Active;
+                item.status = status_after_resume(item);
                 return true;
             }
         }
@@ -919,10 +1097,24 @@ impl DownloadQueue {
     pub fn pause_all(&mut self) -> Vec<(u64, Option<usize>)> {
         let mut paused = Vec::new();
         for item in self.items.iter_mut() {
-            if item.status == QueueStatus::Active {
+            if item.status == QueueStatus::Seeding {
+                item.status = QueueStatus::Paused;
+                item.speed_bytes_per_sec = 0.0;
+                item.eta_seconds = None;
+                paused.push((item.id, item.torrent_id));
+            } else if item.status == QueueStatus::Active {
                 if item.platform != "magnet"
                     && !omniget_core::core::ytdlp::pause_download_process(item.id)
                 {
+                    if is_native_http_pausable(&item.platform) {
+                        item.pause_flag.store(true, Ordering::SeqCst);
+                        item.cancel_token.cancel();
+                        item.status = QueueStatus::Paused;
+                        item.phase = Some("paused".into());
+                        item.speed_bytes_per_sec = 0.0;
+                        item.eta_seconds = None;
+                        paused.push((item.id, item.torrent_id));
+                    }
                     continue;
                 }
                 item.status = QueueStatus::Paused;
@@ -939,12 +1131,19 @@ impl DownloadQueue {
         for item in self.items.iter_mut() {
             if item.status == QueueStatus::Paused {
                 let tid = item.torrent_id;
+                if item.pause_flag.swap(false, Ordering::SeqCst) {
+                    item.cancel_token = CancellationToken::new();
+                    item.status = QueueStatus::Queued;
+                    item.phase = None;
+                    resumed.push((item.id, tid));
+                    continue;
+                }
                 if item.platform != "magnet"
                     && !omniget_core::core::ytdlp::resume_download_process(item.id)
                 {
                     continue;
                 }
-                item.status = QueueStatus::Active;
+                item.status = status_after_resume(item);
                 resumed.push((item.id, tid));
             }
         }
@@ -1010,11 +1209,10 @@ impl DownloadQueue {
         true
     }
 
-    /// Cancel an item. Returns the torrent_id if the item needs torrent cleanup (caller should delete from session).
     pub fn cancel(&mut self, id: u64) -> (bool, Option<usize>) {
         let result = self.cancel_inner(id);
         if result.0 {
-            crate::core::recovery::remove(id);
+            enqueue_persist(PersistOp::RemoveRecovery(id));
             if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
                 settle_terminal_run_state(item, "cancelled");
             }
@@ -1032,6 +1230,8 @@ impl DownloadQueue {
                         retryable: false,
                     };
                     item.speed_bytes_per_sec = 0.0;
+                    item.finished_at_ms = Some(now_ms());
+                    omniget_core::core::http_fetcher::clear_control(id);
                     return (true, None);
                 }
                 QueueStatus::Seeding => {
@@ -1041,12 +1241,11 @@ impl DownloadQueue {
                         retryable: false,
                     };
                     item.speed_bytes_per_sec = 0.0;
+                    item.finished_at_ms = Some(now_ms());
+                    omniget_core::core::http_fetcher::clear_control(id);
                     return (true, tid);
                 }
                 QueueStatus::Paused => {
-                    // For magnet downloads, the cancel_token was not cancelled during pause,
-                    // so we must cancel it now to stop the background download loop.
-                    // Also return the torrent_id for session cleanup.
                     item.cancel_token.cancel();
                     let tid = if item.platform == "magnet" {
                         item.torrent_id
@@ -1058,6 +1257,8 @@ impl DownloadQueue {
                         retryable: false,
                     };
                     item.speed_bytes_per_sec = 0.0;
+                    item.finished_at_ms = Some(now_ms());
+                    omniget_core::core::http_fetcher::clear_control(id);
                     return (true, tid);
                 }
                 QueueStatus::Queued => {
@@ -1079,6 +1280,8 @@ impl DownloadQueue {
                         message: "Cancelled".to_string(),
                         retryable: false,
                     };
+                    item.finished_at_ms = Some(now_ms());
+                    omniget_core::core::http_fetcher::clear_control(id);
                     return (true, None);
                 }
                 _ => {}
@@ -1087,9 +1290,6 @@ impl DownloadQueue {
         (false, None)
     }
 
-    /// Re-queues a failed item. An item whose URL is the redacted display
-    /// form (reloaded from history/recovery) fails for good with
-    /// [`LINK_EXPIRED_MESSAGE`] instead of sending `[REDACTED]` to a server.
     pub fn retry(&mut self, id: u64) -> Result<(), String> {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
             if item.platform == "mcp_worker" {
@@ -1115,9 +1315,6 @@ impl DownloadQueue {
         Err("Download cannot be retried".into())
     }
 
-    /// Re-enfileira com o comando escrito pelo usuário. Só faz sentido para
-    /// item que já rodou o yt-dlp (tem `CommandRecord`); para os outros o
-    /// override é ignorado pela plataforma, então recusamos aqui.
     pub fn retry_with_command(&mut self, id: u64, argv: Vec<String>) -> Result<(), String> {
         let item = self
             .items
@@ -1133,16 +1330,12 @@ impl DownloadQueue {
         ) {
             return Err("Download is still running".to_string());
         }
-        // A completed history entry stays completed; only a failure is
-        // settled as expired.
         if crate::core::flight_recorder::is_redacted_url(&item.url) {
             if matches!(item.status, QueueStatus::Error { .. }) {
                 expire_redacted_link(item);
             }
             return Err(LINK_EXPIRED_MESSAGE.into());
         }
-        // The command shown for editing is redacted; a `[REDACTED]` left in
-        // the edited argv would reach the server as a literal.
         if argv.iter().any(|a| a.contains("[REDACTED]")) {
             return Err(LINK_EXPIRED_MESSAGE.into());
         }
@@ -1165,13 +1358,13 @@ impl DownloadQueue {
         Ok(())
     }
 
-    /// Remove an item. Returns the torrent_id if the item needs torrent cleanup (caller should delete from session).
     pub fn remove(&mut self, id: u64) -> Option<Option<usize>> {
         let result = self.remove_inner(id);
         if result.is_some() {
-            crate::core::recovery::remove(id);
-            crate::core::queue_history::remove(id);
+            enqueue_persist(PersistOp::RemoveRecoveryAndHistory(id));
             omniget_core::core::ytdlp::clear_command(id);
+            omniget_core::core::ytdlp::leftovers::forget_task_destinations(id);
+            omniget_core::core::http_fetcher::clear_control(id);
         }
         result
     }
@@ -1179,11 +1372,7 @@ impl DownloadQueue {
     fn remove_inner(&mut self, id: u64) -> Option<Option<usize>> {
         if let Some(pos) = self.items.iter().position(|i| i.id == id) {
             let item = &self.items[pos];
-            if item.status == QueueStatus::Active {
-                item.cancel_token.cancel();
-            }
-            // For paused magnet items, the cancel_token was not cancelled during pause
-            if item.status == QueueStatus::Paused && item.platform == "magnet" {
+            if item.status == QueueStatus::Active || item.status == QueueStatus::Paused {
                 item.cancel_token.cancel();
             }
             let torrent_id = if item.status == QueueStatus::Seeding
@@ -1199,19 +1388,61 @@ impl DownloadQueue {
         None
     }
 
-    pub fn clear_finished(&mut self) {
+    pub fn clear_finished(&mut self) -> Vec<u64> {
         let to_remove: Vec<u64> = self
             .items
             .iter()
-            .filter(|i| matches!(i.status, QueueStatus::Complete { .. }))
+            .filter(|i| {
+                matches!(
+                    i.status,
+                    QueueStatus::Complete { .. } | QueueStatus::Error { .. }
+                )
+            })
             .map(|i| i.id)
             .collect();
-        for id in &to_remove {
-            crate::core::recovery::remove(*id);
-            crate::core::queue_history::remove(*id);
+        if !to_remove.is_empty() {
+            for &id in &to_remove {
+                omniget_core::core::ytdlp::clear_command(id);
+                omniget_core::core::ytdlp::leftovers::forget_task_destinations(id);
+            }
+            enqueue_persist(PersistOp::RemoveManyRecoveryAndHistory(to_remove.clone()));
         }
-        self.items
-            .retain(|i| !matches!(i.status, QueueStatus::Complete { .. }));
+        self.items.retain(|i| {
+            !matches!(
+                i.status,
+                QueueStatus::Complete { .. } | QueueStatus::Error { .. }
+            )
+        });
+        to_remove
+    }
+
+    pub fn clear_all(&mut self) -> (Vec<u64>, Vec<usize>) {
+        let mut removed_ids = Vec::with_capacity(self.items.len());
+        let mut torrent_ids = Vec::new();
+        for item in &self.items {
+            if matches!(
+                item.status,
+                QueueStatus::Active | QueueStatus::Paused | QueueStatus::Queued
+            ) {
+                item.cancel_token.cancel();
+            }
+            if let Some(tid) = item.torrent_id {
+                if item.status == QueueStatus::Seeding
+                    || (item.platform == "magnet"
+                        && matches!(item.status, QueueStatus::Active | QueueStatus::Paused))
+                {
+                    torrent_ids.push(tid);
+                }
+            }
+            omniget_core::core::ytdlp::clear_command(item.id);
+            omniget_core::core::ytdlp::leftovers::forget_task_destinations(item.id);
+            removed_ids.push(item.id);
+        }
+        if !removed_ids.is_empty() {
+            enqueue_persist(PersistOp::RemoveManyRecoveryAndHistory(removed_ids.clone()));
+        }
+        self.items.clear();
+        (removed_ids, torrent_ids)
     }
 
     pub fn get_state(&self) -> Vec<QueueItemInfo> {
@@ -1219,16 +1450,121 @@ impl DownloadQueue {
     }
 
     pub fn has_url(&self, url: &str) -> bool {
-        self.items.iter().any(|i| {
-            i.url == url
-                && matches!(
-                    i.status,
-                    QueueStatus::Queued
-                        | QueueStatus::Active
-                        | QueueStatus::Paused
-                        | QueueStatus::Seeding
-                )
+        self.active_id_for_url(url).is_some()
+    }
+
+    pub(crate) fn active_id_for_url(&self, url: &str) -> Option<u64> {
+        let needle = canonicalize_url_for_dedup(url);
+        self.items
+            .iter()
+            .find(|i| {
+                canonicalize_url_for_dedup(&i.url) == needle
+                    && matches!(
+                        i.status,
+                        QueueStatus::Queued
+                            | QueueStatus::Active
+                            | QueueStatus::Paused
+                            | QueueStatus::Seeding
+                    )
+            })
+            .map(|item| item.id)
+    }
+}
+
+pub fn canonicalize_url_for_dedup(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Ok(mut parsed) = url::Url::parse(trimmed) else {
+        return trimmed.to_string();
+    };
+    parsed.set_fragment(None);
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if host == "youtu.be" {
+        if let Some(id) = parsed.path().trim_matches('/').split('/').next() {
+            if !id.is_empty() {
+                return format!("https://www.youtube.com/watch?v={id}");
+            }
+        }
+    }
+    if matches!(
+        host.as_str(),
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com"
+    ) {
+        let path = parsed.path().trim_end_matches('/');
+        if let Some(id) = path
+            .strip_prefix("/shorts/")
+            .filter(|s| !s.is_empty() && !s.contains('/'))
+        {
+            return format!("https://www.youtube.com/watch?v={id}");
+        }
+        if path == "/watch" {
+            let v = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "v")
+                .map(|(_, v)| v.into_owned());
+            let list = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "list")
+                .map(|(_, v)| v.into_owned());
+            if let Some(vid) = v {
+                return match list {
+                    Some(l) if !l.is_empty() => {
+                        format!("https://www.youtube.com/watch?v={vid}&list={l}")
+                    }
+                    _ => format!("https://www.youtube.com/watch?v={vid}"),
+                };
+            }
+        }
+    }
+    let kept_pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(k, _)| {
+            let kl = k.to_ascii_lowercase();
+            !(kl.starts_with("utm_")
+                || matches!(
+                    kl.as_str(),
+                    "si" | "fbclid" | "igshid" | "ref" | "feature" | "pp" | "gclid"
+                ))
         })
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if kept_pairs.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut qp = parsed.query_pairs_mut();
+        qp.clear();
+        for (k, v) in kept_pairs {
+            qp.append_pair(&k, &v);
+        }
+    }
+    let mut out = parsed.to_string();
+    if out.ends_with('/') && parsed.path().len() > 1 {
+        out.pop();
+    }
+    out
+}
+
+#[cfg(test)]
+mod dedup_tests {
+    use super::canonicalize_url_for_dedup;
+
+    #[test]
+    fn normalizes_youtube_variants_and_strips_tracking_params() {
+        assert_eq!(
+            canonicalize_url_for_dedup("https://youtu.be/dQw4w9WgXcQ?si=abc123"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            canonicalize_url_for_dedup("https://m.youtube.com/watch?v=dQw4w9WgXcQ&feature=share"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            canonicalize_url_for_dedup("https://www.youtube.com/shorts/dQw4w9WgXcQ?si=xyz"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            canonicalize_url_for_dedup("https://example.org/book.epub?utm_source=x&fbclid=1#top"),
+            "https://example.org/book.epub"
+        );
     }
 }
 
@@ -1256,8 +1592,6 @@ impl ProgressThrottle {
     }
 }
 
-/// Progress events reach the webview and its listeners: a URL inside a title
-/// goes out redacted whatever built the event (N-3).
 fn serialize_display_title<S: serde::Serializer>(title: &str, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(&crate::core::flight_recorder::redact_urls(title))
 }
@@ -1283,17 +1617,23 @@ pub struct QueueItemProgress {
     pub fragment_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_formats: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<SegmentProgress>>,
 }
 
-/// Queue snapshot for anything outside the process (webview event, extension
-/// bridge): URLs by allowlist redaction. The executable URL stays on the
-/// in-memory `QueueItem`, which is what the download actually uses.
+pub fn openable_source_url(url: &str) -> Result<String, String> {
+    if crate::core::flight_recorder::is_redacted_url(url) {
+        return Err(LINK_EXPIRED_MESSAGE.to_string());
+    }
+    Ok(url.to_string())
+}
+
 pub fn redacted_for_display(mut state: Vec<QueueItemInfo>) -> Vec<QueueItemInfo> {
     use crate::core::flight_recorder::{redact_url, redact_urls};
     for item in &mut state {
         item.url = redact_url(&item.url);
-        // The title is the URL until metadata arrives, and stays the URL
-        // when extraction fails (N-3).
         item.title = redact_urls(&item.title);
         if let Some(t) = item.thumbnail_url.as_mut() {
             *t = redact_url(t);
@@ -1311,13 +1651,55 @@ pub fn redacted_for_display(mut state: Vec<QueueItemInfo>) -> Vec<QueueItemInfo>
     state
 }
 
-pub fn emit_queue_state_from_state(app: &tauri::AppHandle, state: Vec<QueueItemInfo>) {
+struct EmitThrottleState {
+    last_emit: Option<std::time::Instant>,
+    last_sig: (usize, usize, usize, usize),
+    pending: Option<(tauri::AppHandle, Vec<QueueItemInfo>)>,
+    timer_armed: bool,
+    last_title: String,
+}
+
+static EMIT_THROTTLE: OnceLock<std::sync::Mutex<EmitThrottleState>> = OnceLock::new();
+
+fn emit_throttle() -> &'static std::sync::Mutex<EmitThrottleState> {
+    EMIT_THROTTLE.get_or_init(|| {
+        std::sync::Mutex::new(EmitThrottleState {
+            last_emit: None,
+            last_sig: (0, 0, 0, 0),
+            pending: None,
+            timer_armed: false,
+            last_title: String::new(),
+        })
+    })
+}
+
+fn queue_emit_signature(state: &[QueueItemInfo]) -> (usize, usize, usize, usize) {
+    let mut active = 0usize;
+    let mut paused = 0usize;
+    let mut terminal = 0usize;
+    for item in state {
+        match item.status {
+            QueueStatus::Active => active += 1,
+            QueueStatus::Paused => paused += 1,
+            QueueStatus::Complete { .. } | QueueStatus::Error { .. } | QueueStatus::Seeding => {
+                terminal += 1;
+            }
+            QueueStatus::Queued => {}
+        }
+    }
+    (state.len(), active, paused, terminal)
+}
+
+fn flush_queue_state_now(app: &tauri::AppHandle, state: Vec<QueueItemInfo>) {
     let state = redacted_for_display(state);
     let n = EMIT_COUNT.fetch_add(1, Ordering::Relaxed);
     if n.is_multiple_of(10) {
         tracing::debug!("[perf] emit_queue_state called {} times", n);
     }
     let _ = app.emit("queue-state-update", &state);
+    if let Ok(json) = serde_json::to_string(&state) {
+        let _ = queue_broadcast().send(json);
+    }
     let total = crate::tray::compute_total_active(app);
     crate::tray::update_active_count(app, total);
     crate::core::awake::sync(total > 0);
@@ -1326,8 +1708,14 @@ pub fn emit_queue_state_from_state(app: &tauri::AppHandle, state: Vec<QueueItemI
         .iter()
         .filter(|i| i.status == QueueStatus::Active)
         .collect();
-    // Items with an unknown total have no percent; they do not pull the
-    // average toward a made-up number.
+    let paused_count = state
+        .iter()
+        .filter(|i| i.status == QueueStatus::Paused)
+        .count() as u32;
+    let error_count = state
+        .iter()
+        .filter(|i| matches!(i.status, QueueStatus::Error { .. }))
+        .count() as u32;
     let known: Vec<f64> = active_items.iter().filter_map(|i| i.percent).collect();
     let avg_percent = if !known.is_empty() {
         let sum: f64 = known.iter().sum();
@@ -1337,15 +1725,79 @@ pub fn emit_queue_state_from_state(app: &tauri::AppHandle, state: Vec<QueueItemI
     };
     let total_speed: f64 = active_items.iter().map(|i| i.speed_bytes_per_sec).sum();
     crate::tray::update_speed_tooltip(app, total, total_speed);
-    crate::tray::update_taskbar_badge(app, total, avg_percent);
+    crate::tray::update_taskbar_progress(
+        app,
+        total,
+        paused_count,
+        error_count,
+        avg_percent,
+        !known.is_empty(),
+    );
 
-    if let Some(window) = app.get_webview_window("main") {
-        let title = if total > 0 {
-            format!("({}) omniget", total)
+    let title = if total > 0 {
+        format!("({}) omniget", total)
+    } else {
+        "omniget".into()
+    };
+    let title_changed = {
+        let mut guard = emit_throttle().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.last_title != title {
+            guard.last_title = title.clone();
+            true
         } else {
-            "omniget".into()
-        };
-        let _ = window.set_title(&title);
+            false
+        }
+    };
+    if title_changed {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_title(&title);
+        }
+    }
+}
+
+pub fn emit_queue_state_from_state(app: &tauri::AppHandle, state: Vec<QueueItemInfo>) {
+    const BURST_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
+    let sig = queue_emit_signature(&state);
+    let (emit_now, wait_delay) = {
+        let mut guard = emit_throttle().lock().unwrap_or_else(|e| e.into_inner());
+        let elapsed = guard.last_emit.map(|t| t.elapsed()).unwrap_or(BURST_WINDOW);
+        let state_transition = sig != guard.last_sig;
+        if state_transition || elapsed >= BURST_WINDOW {
+            guard.last_emit = Some(std::time::Instant::now());
+            guard.last_sig = sig;
+            guard.pending = None;
+            (true, None)
+        } else {
+            guard.pending = Some((app.clone(), state.clone()));
+            if !guard.timer_armed {
+                guard.timer_armed = true;
+                (false, Some(BURST_WINDOW.saturating_sub(elapsed)))
+            } else {
+                (false, None)
+            }
+        }
+    };
+
+    if emit_now {
+        flush_queue_state_now(app, state);
+    } else if let Some(delay) = wait_delay {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let flushed = {
+                let mut guard = emit_throttle().lock().unwrap_or_else(|e| e.into_inner());
+                guard.timer_armed = false;
+                if let Some((a, s)) = guard.pending.take() {
+                    guard.last_emit = Some(std::time::Instant::now());
+                    guard.last_sig = queue_emit_signature(&s);
+                    Some((a, s))
+                } else {
+                    None
+                }
+            };
+            if let Some((a, s)) = flushed {
+                flush_queue_state_now(&a, s);
+            }
+        });
     }
 }
 
@@ -1354,15 +1806,6 @@ pub fn emit_queue_state(app: &tauri::AppHandle, queue: &DownloadQueue) {
     emit_queue_state_from_state(app, state);
 }
 
-/// RAII guard that ensures an Active queue item never leaks a slot.
-///
-/// If the download future panics or is dropped before reaching `mark_complete`
-/// / `mark_seeding`, the Drop impl spawns a task that transitions the item to
-/// Error("Download interrupted") and calls `try_start_next`, unblocking the
-/// queue.
-///
-/// When the download reaches a terminal state through the normal paths, the
-/// guard sees the item is no longer Active and does nothing (idempotent).
 struct ActiveJobSlot {
     app: tauri::AppHandle,
     queue: Arc<tokio::sync::Mutex<DownloadQueue>>,
@@ -1436,6 +1879,7 @@ pub fn spawn_download(
     Box::pin(async move {
         let _timer_start = std::time::Instant::now();
         let slot = ActiveJobSlot::new(app.clone(), queue.clone(), item_id);
+        let _power_hold = omniget_washmybelly::power::auto_hold_begin("download");
         let external_attempt = {
             let q = queue.lock().await;
             q.items
@@ -1468,8 +1912,6 @@ pub fn spawn_download(
                     )
             });
             drop(q);
-            // Worker teardown is acknowledged and the attempt is durably
-            // terminal: remove its leftovers from the job's exclusive folder.
             if settled.is_ok() && failed {
                 match tokio::task::spawn_blocking(move || {
                     crate::mcp::download_intents::cleanup_failed_attempt(item_id)
@@ -1508,6 +1950,21 @@ pub fn spawn_download(
     })
 }
 
+async fn host_slot_unless_cancelled(
+    host_key: &str,
+    cancel_token: &CancellationToken,
+) -> Option<crate::core::host_limiter::HostLease> {
+    tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => None,
+        lease = crate::core::host_limiter::acquire(host_key) => Some(lease),
+    }
+}
+
+fn needs_history_downloader(downloader: &dyn PlatformDownloader, platform: &str) -> bool {
+    downloader.name() == "external" && platform != "mcp_worker"
+}
+
 async fn spawn_download_inner(
     app: tauri::AppHandle,
     queue: Arc<tokio::sync::Mutex<DownloadQueue>>,
@@ -1531,33 +1988,24 @@ async fn spawn_download_inner(
         },
     );
 
-    let host_key = {
-        let q = queue.lock().await;
-        q.items
-            .iter()
-            .find(|i| i.id == item_id)
-            .map(|i| crate::core::host_limiter::host_key_for_url(&i.url))
-    };
-    let _host_lease = match host_key {
-        Some(key) => Some(crate::core::host_limiter::acquire(&key).await),
-        None => None,
-    };
-
     let (
         url,
-        output_dir,
+        mut output_dir,
         download_mode,
         quality,
         format_id,
         referer,
         extra_headers,
+        audio_url,
+        audio_headers,
         page_url,
         user_agent,
         cancel_token,
+        pause_flag,
         media_info,
-        platform_name,
-        downloader,
-        ytdlp_path,
+        mut platform_name,
+        mut downloader,
+        mut ytdlp_path,
         from_hotkey,
         cookie_slug,
         custom_ytdlp_args,
@@ -1577,9 +2025,12 @@ async fn spawn_download_inner(
             item.format_id.clone(),
             item.referer.clone(),
             item.extra_headers.clone(),
+            item.audio_url.clone(),
+            item.audio_headers.clone(),
             item.page_url.clone(),
             item.user_agent.clone(),
             item.cancel_token.clone(),
+            item.pause_flag.clone(),
             item.media_info.clone(),
             item.platform.clone(),
             item.downloader.clone(),
@@ -1590,6 +2041,64 @@ async fn spawn_download_inner(
             item.torrent_files.clone(),
             item.ytdlp_argv_override.clone(),
         )
+    };
+
+    if needs_history_downloader(&*downloader, &platform_name) {
+        let app_state = app.state::<crate::AppState>();
+        match crate::core::url_resolver::resolve_downloader(&app_state.registry, &url).await {
+            Some(resolved) => {
+                downloader = resolved.downloader;
+                platform_name = resolved.platform_name;
+                if output_dir.trim().is_empty() {
+                    let settings = crate::storage::config::load_settings(&app);
+                    output_dir = settings
+                        .download
+                        .default_output_dir
+                        .to_string_lossy()
+                        .to_string();
+                }
+                if ytdlp_path.is_none() {
+                    ytdlp_path = omniget_core::core::ytdlp::find_ytdlp_cached().await;
+                }
+                let mut q = queue.lock().await;
+                if let Some(item) = q.items.iter_mut().find(|i| i.id == item_id) {
+                    item.downloader = downloader.clone();
+                    item.platform = platform_name.clone();
+                    item.output_dir = output_dir.clone();
+                    item.ytdlp_path = ytdlp_path.clone();
+                }
+            }
+            None => {
+                let snapshot = {
+                    let mut q = queue.lock().await;
+                    q.mark_complete(
+                        item_id,
+                        false,
+                        Some("No supported downloader found for this URL".to_string()),
+                        None,
+                        None,
+                    );
+                    q.get_state()
+                };
+                emit_queue_state_from_state(&app, snapshot);
+                try_start_next(app, queue).await;
+                return;
+            }
+        }
+    }
+
+    let host_key = crate::core::host_limiter::host_key_for_url(&url);
+    let Some(_host_lease) = host_slot_unless_cancelled(&host_key, &cancel_token).await else {
+        if platform_name != "mcp_worker" {
+            let state = {
+                let mut q = queue.lock().await;
+                q.mark_cancelled(item_id);
+                q.get_state()
+            };
+            emit_queue_state_from_state(&app, state);
+            try_start_next(app, queue).await;
+        }
+        return;
     };
 
     let external_intent = if platform_name == "mcp_worker" {
@@ -1607,8 +2116,6 @@ async fn spawn_download_inner(
                         _=cancel_token.cancelled()=>return,
                         _=tokio::time::sleep(std::time::Duration::from_millis(wait))=>{},
                     }
-                    // Re-read authority and the durable host deadline before
-                    // any effect; another job may have extended Retry-After.
                 }
                 result => {
                     let error = result
@@ -1734,7 +2241,7 @@ async fn spawn_download_inner(
                     result=&mut worker_future=>Ok(result),
                     _=tokio::time::sleep(std::time::Duration::from_secs(info_timeout_secs))=>{
                         cancel_token.cancel();
-                        let cleanup=worker_future.await; // teardown acknowledgement, never drop-and-retry
+                        let cleanup=worker_future.await;
                         if cleanup.as_ref().err().is_some_and(|e|e.to_string().contains("WORKER_TERMINATION_UNCONFIRMED")) {let _=crate::mcp::download_intents::unknown(item_id);}
                         Err(())
                     }
@@ -1742,10 +2249,13 @@ async fn spawn_download_inner(
             } else {
                 tokio::select! {
                     biased;
-                    // Dropping metadata extraction also drops the confined worker's
-                    // process guard. Preserve the pause/cancel state set by the
-                    // queue instead of turning it into an extraction failure.
                     _ = cancel_token.cancelled() => {
+                        let state = {
+                            let mut q = queue.lock().await;
+                            q.mark_cancelled(item_id);
+                            q.get_state()
+                        };
+                        emit_queue_state_from_state(&app, state);
                         try_start_next(app, queue).await;
                         return;
                     }
@@ -1883,7 +2393,7 @@ async fn spawn_download_inner(
         final_output_dir = final_output_dir.join(&platform_name);
     }
     let torrent_id_slot = Arc::new(tokio::sync::Mutex::new(None));
-    let audio_format = if download_mode.as_deref() == Some("audio") {
+    let audio_format = if matches!(download_mode.as_deref(), Some("audio" | "audio_only")) {
         Some(settings.download.music_audio_format.clone())
     } else {
         None
@@ -1928,13 +2438,73 @@ async fn spawn_download_inner(
         torrent_files: torrent_files.clone(),
         torrent_auto_trackers: settings.advanced.torrent_auto_trackers,
         torrent_upnp: settings.advanced.torrent_upnp,
+        torrent_stop_seeding: settings.advanced.torrent_stop_seeding,
+        playlist_number_files: settings.download.playlist_number_files,
+        pause_flag: Some(pause_flag.clone()),
+        conflict_policy: Some(
+            omniget_core::core::conflict::ConflictPolicy::from_str_lossy(
+                &settings.download.conflict_policy,
+            ),
+        ),
+        preserve_last_modified: settings.download.preserve_last_modified,
+        torrent_seed_ratio_limit: settings.advanced.torrent_seed_ratio_limit,
+        torrent_seed_time_limit_minutes: settings.advanced.torrent_seed_time_limit_minutes,
     };
+
+    if platform_name != "mcp_worker" {
+        if let Some(required) = info.file_size_bytes.filter(|b| *b > 0) {
+            let check_dir = if opts.output_dir.exists() {
+                opts.output_dir.clone()
+            } else {
+                opts.output_dir
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_else(|| opts.output_dir.clone())
+            };
+            if let Some(free) = crate::core::preflight::available_space(&check_dir) {
+                if required > free {
+                    let msg = format!(
+                        "INSUFFICIENT_DISK_SPACE: need {} bytes, only {} bytes available",
+                        required, free
+                    );
+                    append_download_log(&app, item_id, format!("[omniget] {msg}"));
+                    let state = {
+                        let mut q = queue.lock().await;
+                        q.mark_complete(item_id, false, Some(msg), None, None);
+                        q.get_state()
+                    };
+                    emit_queue_state_from_state(&app, state);
+                    try_start_next(app, queue).await;
+                    return;
+                }
+            }
+        }
+    }
 
     if let Some(intent) = external_intent.as_ref() {
         opts.output_dir = intent.destination.clone().into();
         opts.quality = intent.options.quality.clone();
         opts.download_mode = intent.options.mode.clone();
-        opts.format_id = intent.options.format_id.clone();
+        let compatible_video = settings.download.video_compatibility == "compatible";
+        opts.format_id = crate::mcp::download_intents::execution_format_id(
+            intent.options.format_id.as_deref(),
+            intent.options.format_generated,
+            compatible_video,
+        );
+        if let Some(code) = intent.options.audio_language.as_deref() {
+            opts.format_id = omniget_core::core::ytdlp::audio_language_format(
+                opts.format_id.as_deref(),
+                intent
+                    .options
+                    .quality
+                    .as_deref()
+                    .and_then(|q| q.trim_end_matches('p').parse::<u32>().ok()),
+                intent.options.mode.as_deref().unwrap_or("video"),
+                compatible_video,
+                omniget_core::core::ffmpeg::is_ffmpeg_available().await,
+                code,
+            );
+        }
         opts.audio_format = intent.options.audio_format.clone();
         opts.download_subtitles = intent.options.subtitles;
         opts.include_auto_subtitles = intent.options.auto_subtitles;
@@ -2006,8 +2576,6 @@ async fn spawn_download_inner(
 
             let now = std::time::Instant::now();
             let resolved_total = update.total_bytes.or(total_bytes);
-            // Unknown total (D-04): no number is invented. The byte count
-            // against a total known from inspect is still a real percent.
             let reported = resolve_percent(&update, resolved_total);
             let known = reported.is_some();
             let percent = reported.unwrap_or(0.0);
@@ -2032,7 +2600,7 @@ async fn spawn_download_inner(
             }
 
             let mut clamped = percent.clamp(0.0, 100.0);
-            if percent >= 0.0 && percent < 100.0 {
+            if (0.0..100.0).contains(&percent) {
                 if clamped < last_percent {
                     clamped = last_percent;
                 }
@@ -2094,7 +2662,6 @@ async fn spawn_download_inner(
             let phase_value = if percent < 0.0 {
                 percent
             } else if !known && downloaded_bytes > 0 {
-                // Bytes are moving: downloading, whatever the percent.
                 50.0
             } else {
                 clamped
@@ -2149,6 +2716,9 @@ async fn spawn_download_inner(
                     current_fragment,
                     update.planned_formats.as_ref(),
                 );
+                if update.segments.is_some() {
+                    q.update_segments(item_id, update.segments.clone());
+                }
             }
 
             let _ = app_progress.emit(
@@ -2167,6 +2737,8 @@ async fn spawn_download_inner(
                     fragment_index: current_fragment.map(|f| f.0),
                     fragment_count: current_fragment.map(|f| f.1),
                     planned_formats: update.planned_formats.clone(),
+                    peers: update.peers,
+                    segments: update.segments.clone(),
                 },
             );
         }
@@ -2196,7 +2768,7 @@ async fn spawn_download_inner(
             tokio::select! {
                 r = downloader.download(&info, &opts, tx) => r,
                 _ = cancel_token.cancelled() => {
-                    Err(anyhow::anyhow!("Download cancelado"))
+                    Err(anyhow::anyhow!("Download cancelled"))
                 }
             }
         }
@@ -2237,11 +2809,23 @@ async fn spawn_download_inner(
             .find(|i| i.id == item_id)
             .map(|i| i.status == QueueStatus::Paused)
             .unwrap_or(false)
-    };
+    } || pause_flag.load(Ordering::SeqCst)
+        || result
+            .as_ref()
+            .err()
+            .is_some_and(omniget_core::core::http_fetcher::is_paused_error);
 
     if was_paused {
         let state = {
-            let q = queue.lock().await;
+            let mut q = queue.lock().await;
+            if let Some(item) = q.items.iter_mut().find(|i| i.id == item_id) {
+                if item.status == QueueStatus::Active {
+                    item.status = QueueStatus::Paused;
+                    item.phase = Some("paused".into());
+                    item.speed_bytes_per_sec = 0.0;
+                    item.eta_seconds = None;
+                }
+            }
             q.get_state()
         };
         emit_queue_state_from_state(&app, state);
@@ -2258,7 +2842,37 @@ async fn spawn_download_inner(
         let _ = crate::mcp::download_intents::unknown(item_id);
     }
     match result {
-        Ok(dl) => {
+        Ok(mut dl) => {
+            if let Some(ref a_url) = audio_url {
+                if dl.file_path.is_file() && platform_name != "mcp_worker" {
+                    append_download_log(
+                        &app,
+                        item_id,
+                        format!("[omniget] downloading paired audio track for merge: {a_url}"),
+                    );
+                    if let Ok(merged) = merge_paired_audio_track(
+                        &dl.file_path,
+                        a_url,
+                        audio_headers.as_ref().or(opts.extra_headers.as_ref()),
+                        opts.referer.as_deref(),
+                        opts.user_agent.as_deref(),
+                        &cancel_token,
+                    )
+                    .await
+                    {
+                        dl.file_path = merged;
+                        if let Ok(m) = tokio::fs::metadata(&dl.file_path).await {
+                            dl.file_size_bytes = m.len();
+                        }
+                    } else {
+                        append_download_log(
+                            &app,
+                            item_id,
+                            "[omniget] paired audio merge failed; keeping primary track",
+                        );
+                    }
+                }
+            }
             append_download_log(
                 &app,
                 item_id,
@@ -2295,11 +2909,28 @@ async fn spawn_download_inner(
                 }
             }
 
+            let thumbnails_only = opts
+                .custom_ytdlp_args
+                .as_deref()
+                .is_some_and(|args| args.iter().any(|a| a == "--skip-download"));
+            let ytdlp_already_embedded = omniget_core::core::ytdlp::get_command(item_id)
+                .is_some_and(|rec| rec.args.iter().any(|a| a == "--embed-metadata"));
             if settings.download.embed_metadata
+                && !thumbnails_only
+                && !ytdlp_already_embedded
+                && dl.file_path.is_file()
                 && platform_name != "mcp_worker"
                 && platform_name != "magnet"
                 && ffmpeg::is_ffmpeg_available().await
             {
+                let state = {
+                    let mut q = queue.lock().await;
+                    if let Some(item) = q.items.iter_mut().find(|i| i.id == item_id) {
+                        item.phase = Some("postprocessing".into());
+                    }
+                    q.get_state()
+                };
+                emit_queue_state_from_state(&app, state);
                 let metadata = MetadataEmbed {
                     title: Some(info.title.clone()),
                     artist: Some(info.author.clone()),
@@ -2318,16 +2949,58 @@ async fn spawn_download_inner(
                 }
             }
 
-            // Explicit MCP ceilings must also hold for native engines, which
-            // may return an original format rather than use yt-dlp's selector.
-            let ceiling = opts
-                .format_id
-                .as_deref()
+            if !is_seeding && dl.file_path.is_file() {
+                if let Some(ext) = dl.file_path.extension().and_then(|e| e.to_str()) {
+                    if matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "epub"
+                            | "kepub"
+                            | "pdf"
+                            | "cbz"
+                            | "cbr"
+                            | "cb7"
+                            | "cbt"
+                            | "mobi"
+                            | "azw3"
+                            | "fb2"
+                            | "fbz"
+                            | "djvu"
+                    ) {
+                        let book_path = dl.file_path.clone();
+                        let book_url = url.clone();
+                        let app_read = app.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                let opts = crate::commands::read::scan::IndexOpts {
+                                    source: "download".into(),
+                                    source_url: book_url,
+                                    ..Default::default()
+                                };
+                                crate::commands::read::scan::index_file(&book_path, &opts)
+                            })
+                            .await;
+                            if let Ok(Ok(_)) = res {
+                                let _ = app_read.emit("read-library-changed", ());
+                            }
+                        });
+                    }
+                }
+            }
+
+            let ceiling = external_intent
+                .as_ref()
+                .and_then(|intent| intent.options.format_id.as_deref())
+                .or(opts.format_id.as_deref())
                 .and_then(|f| f.strip_prefix("bv*[height<="))
                 .and_then(|f| f.split(']').next())
                 .and_then(|h| h.parse::<u64>().ok());
-            let audio_only = opts.download_mode.as_deref() == Some("audio");
-            if ceiling.is_some() || audio_only || external_intent.is_some() {
+            let audio_only = matches!(opts.download_mode.as_deref(), Some("audio" | "audio_only"))
+                && dl.file_path.is_file();
+            let instagram_carousel = platform_name == "instagram"
+                && info.media_type == crate::models::media::MediaType::Carousel
+                && info.available_qualities.len() > 1;
+            if (ceiling.is_some() && !instagram_carousel) || audio_only || external_intent.is_some()
+            {
                 let probe = if let Some(intent) = external_intent.as_ref() {
                     match intent.destination_identity.as_ref() {
                         Some(identity) => {
@@ -2352,6 +3025,19 @@ async fn spawn_download_inner(
                         } else {
                             Ok(())
                         }
+                    }
+                    Err(error)
+                        if super::artifact_validation::check_can_be_skipped(
+                            external_intent.is_some(),
+                            &error,
+                        ) =>
+                    {
+                        append_download_log(
+                            &app,
+                            item_id,
+                            "[omniget] ffprobe was not found, so the saved file was not checked",
+                        );
+                        Ok(())
                     }
                     Err(error) => Err(error),
                 };
@@ -2402,12 +3088,23 @@ async fn spawn_download_inner(
                 }
             }
 
-            let final_size = tokio::fs::metadata(&dl.file_path)
-                .await
-                .map(|m| m.len())
-                .unwrap_or(dl.file_size_bytes);
+            let final_size = if instagram_carousel {
+                dl.file_size_bytes
+            } else {
+                tokio::fs::metadata(&dl.file_path)
+                    .await
+                    .map(|m| m.len())
+                    .unwrap_or(dl.file_size_bytes)
+            };
             let state = {
                 let mut q = queue.lock().await;
+                if instagram_carousel {
+                    if let Some(item) = q.items.iter_mut().find(|i| i.id == item_id) {
+                        item.kind = Some(QueueKind::Generic);
+                        item.downloaded_bytes = final_size;
+                        item.total_bytes = Some(final_size);
+                    }
+                }
                 if platform_name == "magnet" && dl.torrent_id.is_some() {
                     q.mark_seeding(
                         item_id,
@@ -2436,12 +3133,11 @@ async fn spawn_download_inner(
                 format!("[omniget] download failed: {}", raw_err),
             );
             let (category, hint) = omniget_core::core::errors::classify_download_error(&raw_err);
-            // Worker failures are fixed machine labels already classified in
-            // the worker; wrapping them in a desktop hint mislabels them
-            // ("FORMAT_UNAVAILABLE" read as "Content not found").
             let user_msg = if platform_name == "mcp_worker" {
                 raw_err.clone()
-            } else if category != "unknown" {
+            } else if category != "unknown"
+                && !raw_err.starts_with("Post-processing failed at the ")
+            {
                 format!("{} ({})", hint, raw_err)
             } else {
                 raw_err.clone()
@@ -2456,10 +3152,6 @@ async fn spawn_download_inner(
             let retry_decision = {
                 let mut q = queue.lock().await;
                 if let Some(item) = q.items.iter_mut().find(|i| i.id == item_id) {
-                    // `cancel()` changes the queue status and cancels the token
-                    // before the downloader future returns. Treat that terminal
-                    // state as authoritative: a cancellation must never flow
-                    // through the generic error retry path and start again.
                     if !can_auto_retry_item(&item.status, &item.cancel_token, category) {
                         None
                     } else {
@@ -2491,6 +3183,8 @@ async fn spawn_download_inner(
                     let mut q = queue.lock().await;
                     if let Some(item) = q.items.iter_mut().find(|i| i.id == item_id) {
                         item.status = QueueStatus::Queued;
+                        item.scheduled_at_ms = Some(now_ms().saturating_add(delay_secs * 1000));
+                        notify_scheduler();
                         item.cancel_token = CancellationToken::new();
                         item.percent = Some(0.0);
                         item.speed_bytes_per_sec = 0.0;
@@ -2537,6 +3231,102 @@ fn can_auto_retry_item(
 const OUTPUT_MISSING_ERROR: &str =
     "Download reported success but the file is missing or empty. Check disk space and antivirus exclusions, then retry.";
 
+async fn merge_paired_audio_track(
+    video_path: &std::path::Path,
+    audio_url: &str,
+    headers: Option<&HashMap<String, String>>,
+    referer: Option<&str>,
+    user_agent: Option<&str>,
+    cancel_token: &CancellationToken,
+) -> anyhow::Result<PathBuf> {
+    let ffmpeg_bin = crate::core::dependencies::find_tool("ffmpeg")
+        .await
+        .ok_or_else(|| anyhow::anyhow!("ffmpeg unavailable"))?;
+    let mut builder = crate::core::http_client::apply_global_proxy(reqwest::Client::builder())
+        .connect_timeout(std::time::Duration::from_secs(20));
+    if let Some(ua) = user_agent {
+        builder = builder.user_agent(ua);
+    }
+    let mut header_map = reqwest::header::HeaderMap::new();
+    if let Some(r) = referer {
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(r) {
+            header_map.insert(reqwest::header::REFERER, val);
+        }
+    }
+    if let Some(hdrs) = headers {
+        for (k, v) in hdrs {
+            if let (Ok(name), Ok(val)) = (
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                reqwest::header::HeaderValue::from_str(v),
+            ) {
+                header_map.insert(name, val);
+            }
+        }
+    }
+    if !header_map.is_empty() {
+        builder = builder.default_headers(header_map);
+    }
+    let client = builder.build()?;
+
+    let parent = video_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let stem = video_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let ext = video_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mp4");
+    let pid = std::process::id();
+    let audio_tmp = parent.join(format!(".{stem}.omniget_audio_{pid}.tmp"));
+    let merged_tmp = parent.join(format!(".{stem}.omniget_merged_{pid}.{ext}"));
+
+    let (dummy_tx, _dummy_rx) = mpsc::channel(4);
+    let dl_res = omniget_core::core::direct_downloader::download_direct_with_options(
+        &client,
+        audio_url,
+        &audio_tmp,
+        dummy_tx,
+        None,
+        Some(cancel_token),
+        None,
+        false,
+    )
+    .await;
+    if let Err(e) = dl_res {
+        let _ = tokio::fs::remove_file(&audio_tmp).await;
+        return Err(e);
+    }
+
+    let mut cmd = tokio::process::Command::new(&ffmpeg_bin);
+    cmd.args(["-y", "-i"])
+        .arg(video_path)
+        .arg("-i")
+        .arg(&audio_tmp)
+        .args(["-c", "copy", "-map", "0:v:0", "-map", "1:a:0"])
+        .arg(&merged_tmp)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
+    let status = cmd.status().await;
+    let _ = tokio::fs::remove_file(&audio_tmp).await;
+    match status {
+        Ok(s) if s.success() => {
+            tokio::fs::rename(&merged_tmp, video_path).await?;
+            Ok(video_path.to_path_buf())
+        }
+        _ => {
+            let _ = tokio::fs::remove_file(&merged_tmp).await;
+            anyhow::bail!("ffmpeg mux failed")
+        }
+    }
+}
+
 async fn validate_download_output(path: &std::path::Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err(OUTPUT_MISSING_ERROR.to_string());
@@ -2567,9 +3357,6 @@ async fn fetch_and_cache_info(
     platform: &str,
     ytdlp_path: Option<&std::path::Path>,
 ) -> anyhow::Result<MediaInfo> {
-    // A private cached URL may have been authenticated by another principal.
-    // Confined executors must resolve in their own worker, without this cache
-    // or the desktop's special direct yt-dlp optimization.
     if downloader.name() == "mcp_worker" {
         return downloader.get_media_info(url).await;
     }
@@ -2585,9 +3372,14 @@ async fn fetch_and_cache_info(
 
     let url_lock = {
         let mut map = in_flight_map().lock().await;
-        map.entry(url.to_string())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
+        map.retain(|_, w| w.strong_count() > 0);
+        if let Some(existing) = map.get(url).and_then(|w| w.upgrade()) {
+            existing
+        } else {
+            let created = Arc::new(tokio::sync::Mutex::new(()));
+            map.insert(url.to_string(), Arc::downgrade(&created));
+            created
+        }
     };
     let _guard = url_lock.lock().await;
 
@@ -2611,11 +3403,11 @@ async fn fetch_and_cache_info(
                 omniget_core::platforms::YouTubeDownloader::fetch_with_ytdlp(url, ytdlp).await?
             }
             "generic" => {
-                if crate::platforms::generic_ytdlp::is_direct_media_url(url).is_some() {
+                if omniget_core::platforms::generic_ytdlp::is_direct_media_url(url).is_some() {
                     downloader.get_media_info(url).await?
                 } else {
                     let json = crate::core::ytdlp::get_video_info(ytdlp, url, &[]).await?;
-                    crate::platforms::generic_ytdlp::GenericYtdlpDownloader::parse_video_info(
+                    omniget_core::platforms::generic_ytdlp::GenericYtdlpDownloader::parse_video_info(
                         &json,
                     )?
                 }
@@ -2657,11 +3449,6 @@ pub async fn prefetch_info(
     prefetch_info_with_emit(url, downloader, platform, ytdlp_path, None).await;
 }
 
-/// Pré-buscas de info ao mesmo tempo. Cada uma é um yt-dlp inteiro; colar
-/// uma lista de URLs disparava uma por linha e a tempestade de bootstrap
-/// (B1) derrubava o download que já estava rodando. Duas por vez; o resto
-/// espera na fila e ainda cabe no timeout, ou cai fora sem prejuízo — o
-/// download busca a info de novo quando começa.
 fn prefetch_slots() -> &'static tokio::sync::Semaphore {
     static SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
     SLOTS.get_or_init(|| tokio::sync::Semaphore::new(2))
@@ -2709,6 +3496,15 @@ pub async fn prefetch_info_with_emit(
                     duration_seconds: info.duration_seconds,
                 };
                 let _ = app.emit("media-info-preview", preview);
+            }
+            if let Some(thumb_url) = info.thumbnail_url.clone() {
+                tokio::spawn(async move {
+                    let _ = omniget_core::core::thumbnail_cache::get_or_fetch(
+                        shared_http_client(),
+                        &thumb_url,
+                    )
+                    .await;
+                });
             }
         }
         Ok(Err(e)) => tracing::warn!(
@@ -2771,6 +3567,8 @@ pub async fn try_start_next(app: tauri::AppHandle, queue: Arc<tokio::sync::Mutex
             };
             let delay_ms = if item_platform.as_deref() == Some("youtube") {
                 2000
+            } else if item_platform.as_deref() == Some("direct_file") {
+                0
             } else if batch_size > 3 {
                 stagger.max(1000)
             } else {
@@ -2789,16 +3587,13 @@ pub async fn try_start_next(app: tauri::AppHandle, queue: Arc<tokio::sync::Mutex
     tracing::debug!("[perf] try_start_next took {:?}", _timer_start.elapsed());
 }
 
-// Periodic tick so a future-scheduled download still starts when its time
-// arrives even if the queue is otherwise idle, and so a download with a
-// stop time is cancelled when that time passes.
 pub fn start_scheduler(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        let notify = scheduler_notify();
         loop {
             let state = app.state::<crate::AppState>();
             let queue = state.download_queue.clone();
-            let (has_due, stopped_any) = {
+            let (has_due, stopped_any, next_wait_ms) = {
                 let q = queue.lock().await;
                 let now = now_ms();
                 let mut stopped = false;
@@ -2816,12 +3611,36 @@ pub fn start_scheduler(app: tauri::AppHandle) {
                     i.status == QueueStatus::Queued
                         && i.scheduled_at_ms.map(|t| now >= t).unwrap_or(false)
                 });
-                (due, stopped)
+                let next_wait = if due || stopped {
+                    None
+                } else {
+                    compute_next_scheduler_deadline(&q.items, now)
+                };
+                (due, stopped, next_wait)
             };
             if has_due || stopped_any {
+                SCHEDULER_WAKEUPS.fetch_add(1, Ordering::Relaxed);
                 try_start_next(app.clone(), queue.clone()).await;
+                continue;
             }
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            match next_wait_ms {
+                None => {
+                    // Park with zero timers until an item with scheduled_at_ms or stop_at_ms is added.
+                    notify.notified().await;
+                }
+                Some(0) => {
+                    SCHEDULER_WAKEUPS.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Some(wait_ms) => {
+                    tokio::select! {
+                        () = notify.notified() => {}
+                        () = tokio::time::sleep(std::time::Duration::from_millis(wait_ms)) => {
+                            SCHEDULER_WAKEUPS.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
         }
     });
 }
@@ -2839,208 +3658,220 @@ fn is_generic_title(title: &str) -> bool {
 }
 
 #[cfg(test)]
-mod kind_tests {
-    use super::{
-        can_auto_retry_item, can_finish_active_item, kind_from_platform, QueueKind, QueueStatus,
-    };
-    use tokio_util::sync::CancellationToken;
+mod source_url_tests {
+    use super::*;
+    use crate::core::flight_recorder::{redact, redact_url};
+
+    const PRIVATE: &str =
+        "https://site.test/watch/a1b2c3d4e5f6a7b8c9d0e1f2a3b4?video=998877&token=abc123";
 
     #[test]
-    fn only_active_items_can_finish() {
-        assert!(can_finish_active_item(&QueueStatus::Active));
-        assert!(!can_finish_active_item(&QueueStatus::Queued));
-        assert!(!can_finish_active_item(&QueueStatus::Paused));
-        assert!(!can_finish_active_item(&QueueStatus::Error {
-            message: "Cancelled".to_string(),
-            retryable: false,
-        }));
+    fn the_browser_opens_the_exact_link_while_logs_hide_its_private_parts() {
+        assert_eq!(openable_source_url(PRIVATE).unwrap(), PRIVATE);
+        for shown in [redact_url(PRIVATE), redact(PRIVATE)] {
+            assert!(shown.contains("[REDACTED]"), "{shown}");
+            assert!(!shown.contains("998877"), "{shown}");
+            assert!(!shown.contains("abc123"), "{shown}");
+        }
     }
 
     #[test]
-    fn cancellation_is_never_eligible_for_automatic_retry() {
-        let token = CancellationToken::new();
-        assert!(can_auto_retry_item(&QueueStatus::Active, &token, "unknown"));
+    fn a_link_saved_redacted_is_reported_as_expired_not_opened() {
+        let err = openable_source_url(&redact_url(PRIVATE)).unwrap_err();
+        assert!(err.starts_with("LINK_EXPIRED"), "{err}");
+    }
+}
 
-        token.cancel();
-        assert!(!can_auto_retry_item(
-            &QueueStatus::Active,
-            &token,
-            "unknown"
+#[cfg(test)]
+mod history_retry_tests {
+    use super::*;
+    use crate::core::queue_history::HistoryEntry;
+    use omniget_core::core::registry::PlatformRegistry;
+
+    #[tokio::test]
+    async fn restored_retry_selects_the_registered_downloader() -> Result<(), String> {
+        let mut queue = DownloadQueue::new(1);
+        let entry = HistoryEntry {
+            id: 71,
+            url: "https://media.example.org/v2/playlist/example/playlist.json".into(),
+            title: "Example".into(),
+            platform: "generic".into(),
+            file_path: None,
+            file_size_bytes: None,
+            total_bytes: None,
+            success: false,
+            error: Some("NoopDownloader cannot fetch media info".into()),
+            completed_at: 1,
+            thumbnail_url: None,
+            kind: Some(QueueKind::Video),
+        };
+        assert!(queue.hydrate_entry(&entry, true));
+        queue.retry(entry.id)?;
+        let item = &queue.items[0];
+        assert_eq!(item.status, QueueStatus::Queued);
+        let mut registry = PlatformRegistry::new();
+        let generic: Arc<dyn PlatformDownloader> =
+            Arc::new(omniget_core::platforms::GenericYtdlpDownloader::new());
+        registry.register(generic.clone());
+        assert!(needs_history_downloader(&*item.downloader, &item.platform));
+        assert!(!needs_history_downloader(&*item.downloader, "mcp_worker"));
+        let selected = crate::core::url_resolver::resolve_downloader(&registry, &item.url)
+            .await
+            .ok_or("missing downloader for retry")?;
+        assert_eq!(selected.platform_name, "generic");
+        assert!(Arc::ptr_eq(&selected.downloader, &generic));
+        assert!(!needs_history_downloader(
+            &*selected.downloader,
+            &selected.platform_name
         ));
+        Ok(())
+    }
+}
 
-        let fresh_token = CancellationToken::new();
-        assert!(!can_auto_retry_item(
+#[cfg(test)]
+mod seeding_tests {
+    use super::*;
+
+    fn queue_with_torrent() -> DownloadQueue {
+        let mut queue = DownloadQueue::new(2);
+        let downloader = Arc::new(crate::platforms::magnet::MagnetDownloader::new(Arc::new(
+            tokio::sync::Mutex::new(None),
+        )));
+        queue.enqueue(
+            1,
+            "magnet:?xt=urn:btih:abc".to_string(),
+            "magnet".to_string(),
+            "t".to_string(),
+            "/tmp".to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            downloader,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        queue.mark_active(1);
+        queue
+    }
+
+    #[test]
+    fn pausing_a_seeding_torrent_stops_it_and_resuming_goes_back_to_seeding() {
+        let mut queue = queue_with_torrent();
+        queue.mark_seeding(1, Some("/tmp/t".to_string()), Some(10), Some(7));
+        assert!(queue.pause(1));
+        assert_eq!(queue.items[0].status, QueueStatus::Paused);
+        assert_eq!(queue.items[0].torrent_id, Some(7));
+        assert!(queue.resume(1));
+        assert_eq!(queue.items[0].status, QueueStatus::Seeding);
+    }
+
+    #[test]
+    fn pause_all_includes_seeding_torrents() {
+        let mut queue = queue_with_torrent();
+        queue.mark_seeding(1, None, None, Some(7));
+        assert_eq!(queue.pause_all(), vec![(1, Some(7))]);
+        assert_eq!(queue.resume_all(), vec![(1, Some(7))]);
+        assert_eq!(queue.items[0].status, QueueStatus::Seeding);
+    }
+
+    #[test]
+    fn a_torrent_paused_while_downloading_resumes_downloading() {
+        let mut queue = queue_with_torrent();
+        assert!(queue.pause(1));
+        assert!(queue.resume(1));
+        assert_eq!(queue.items[0].status, QueueStatus::Active);
+    }
+}
+
+#[cfg(test)]
+mod cancelled_run_tests {
+    use super::*;
+
+    #[test]
+    fn a_run_stopped_while_still_active_is_finished_as_cancelled() {
+        let token = CancellationToken::new();
+        token.cancel();
+        assert!(run_was_cancelled(&QueueStatus::Active, &token));
+    }
+
+    #[test]
+    fn a_retried_item_is_not_finished_by_the_run_that_was_cancelled() {
+        let fresh = CancellationToken::new();
+        assert!(!run_was_cancelled(&QueueStatus::Active, &fresh));
+    }
+
+    #[test]
+    fn an_item_the_user_already_cancelled_or_paused_is_left_alone() {
+        let token = CancellationToken::new();
+        token.cancel();
+        assert!(!run_was_cancelled(&QueueStatus::Paused, &token));
+        assert!(!run_was_cancelled(
             &QueueStatus::Error {
                 message: "Cancelled".to_string(),
                 retryable: false,
             },
-            &fresh_token,
-            "unknown",
+            &token
         ));
     }
 
-    #[test]
-    fn youtube_and_video_platforms_map_to_video() {
-        assert_eq!(kind_from_platform("youtube"), QueueKind::Video);
-        assert_eq!(kind_from_platform("vimeo"), QueueKind::Video);
-        assert_eq!(kind_from_platform("twitch"), QueueKind::Video);
-        assert_eq!(kind_from_platform("bilibili"), QueueKind::Video);
-        assert_eq!(kind_from_platform("tiktok"), QueueKind::Video);
-        assert_eq!(kind_from_platform("instagram"), QueueKind::Video);
-        assert_eq!(kind_from_platform("reddit"), QueueKind::Video);
-        assert_eq!(kind_from_platform("bluesky"), QueueKind::Video);
-        assert_eq!(kind_from_platform("generic_ytdlp"), QueueKind::Video);
+    #[tokio::test]
+    async fn a_cancelled_run_stops_waiting_for_a_busy_host() {
+        let host = "cancelled-run-tests.invalid";
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(crate::core::host_limiter::acquire(host).await);
+        }
+        let token = CancellationToken::new();
+        let waiter = tokio::spawn({
+            let token = token.clone();
+            async move { host_slot_unless_cancelled(host, &token).await.is_none() }
+        });
+        token.cancel();
+        let gave_up = tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+            .await
+            .expect("the cancelled run kept waiting for the host slot")
+            .expect("waiter task");
+        assert!(gave_up);
+        drop(held);
     }
 
-    #[test]
-    fn audio_platforms() {
-        assert_eq!(kind_from_platform("soundcloud"), QueueKind::Audio);
-        assert_eq!(kind_from_platform("spotify"), QueueKind::Audio);
-    }
-
-    #[test]
-    fn pinterest_is_image() {
-        assert_eq!(kind_from_platform("pinterest"), QueueKind::Image);
-    }
-
-    #[test]
-    fn pdf_kind() {
-        assert_eq!(kind_from_platform("pdf"), QueueKind::Pdf);
-    }
-
-    #[test]
-    fn book_platforms() {
-        assert_eq!(kind_from_platform("annas_archive"), QueueKind::Book);
-        assert_eq!(kind_from_platform("libgen"), QueueKind::Book);
-        assert_eq!(kind_from_platform("gutendex"), QueueKind::Book);
-        assert_eq!(kind_from_platform("book"), QueueKind::Book);
-    }
-
-    #[test]
-    fn webpage_kind() {
-        assert_eq!(kind_from_platform("webpage"), QueueKind::Webpage);
-        assert_eq!(kind_from_platform("embed"), QueueKind::Webpage);
-    }
-
-    #[test]
-    fn telegram_kind() {
-        assert_eq!(kind_from_platform("telegram"), QueueKind::TelegramMedia);
-        assert_eq!(
-            kind_from_platform("telegram_media"),
-            QueueKind::TelegramMedia
+    #[tokio::test]
+    async fn a_live_run_gets_the_host_slot() {
+        let token = CancellationToken::new();
+        assert!(
+            host_slot_unless_cancelled("cancelled-run-free.invalid", &token)
+                .await
+                .is_some()
         );
-    }
-
-    #[test]
-    fn course_lesson_kind() {
-        assert_eq!(kind_from_platform("courses"), QueueKind::CourseLesson);
-        assert_eq!(kind_from_platform("course_lesson"), QueueKind::CourseLesson);
-    }
-
-    #[test]
-    fn generic_for_torrents_and_p2p() {
-        assert_eq!(kind_from_platform("magnet"), QueueKind::Generic);
-        assert_eq!(kind_from_platform("p2p"), QueueKind::Generic);
-        assert_eq!(kind_from_platform("torrent"), QueueKind::Generic);
-    }
-
-    #[test]
-    fn unknown_platform_falls_back_to_generic() {
-        assert_eq!(kind_from_platform(""), QueueKind::Generic);
-        assert_eq!(kind_from_platform("totally-unknown"), QueueKind::Generic);
-        assert_eq!(kind_from_platform("xyz123"), QueueKind::Generic);
-    }
-
-    #[test]
-    fn case_insensitive() {
-        assert_eq!(kind_from_platform("YouTube"), QueueKind::Video);
-        assert_eq!(kind_from_platform("TELEGRAM"), QueueKind::TelegramMedia);
     }
 }
 
 #[cfg(test)]
-mod inspect_failure_tests {
-    use super::{inspect_failure_message, is_retryable_error_message};
+mod clear_queue_tests {
+    use super::*;
 
-    #[test]
-    fn d16_inspect_failure_carries_the_platform_block_class() {
-        let raw = "ERROR: [TikTok] 6748451240264420610: Your IP address is blocked from accessing this post";
-        let m = inspect_failure_message("tiktok", raw);
-        assert!(m.starts_with("The platform blocked access"), "{m}");
-        assert!(m.contains("IP address is blocked"));
-        // Retryable only after a cooldown, never a terminal unknown.
-        assert!(is_retryable_error_message(&m));
-        assert_eq!(
-            crate::core::root_cause::machine_diagnose(&m).code,
-            "BLOCKED_BY_PLATFORM"
-        );
-        // Worker failures are already fixed codes and pass through.
-        assert_eq!(
-            inspect_failure_message("mcp_worker", "BLOCKED_BY_PLATFORM: x"),
-            "BLOCKED_BY_PLATFORM: x"
-        );
-        // An unrecognized cause stays the raw line.
-        assert_eq!(
-            inspect_failure_message("generic", "something odd"),
-            "something odd"
-        );
-    }
-
-    #[test]
-    fn d05_server_errors_retry_and_d09_401_does_not() {
-        assert!(is_retryable_error_message(
-            "HTTP 503 Service Unavailable downloading x"
-        ));
-        assert!(!is_retryable_error_message(
-            "HTTP 401 Unauthorized downloading x"
-        ));
-    }
-}
-
-#[cfg(test)]
-mod id_tests {
-    use super::DownloadQueue;
-
-    // Regressao do lote: duas chamadas seguidas dentro do mesmo milissegundo
-    // pediam o mesmo `preferred` e recebiam o mesmo id, porque a fila ainda
-    // estava vazia nas duas consultas. O id precisa avancar mesmo assim.
-    #[test]
-    fn ids_never_repeat_for_the_same_preferred_value() {
-        let mut q = DownloadQueue::new(3);
-        let a = q.next_available_id(1_700_000_000_000);
-        let b = q.next_available_id(1_700_000_000_000);
-        let c = q.next_available_id(1_700_000_000_000);
-        assert_eq!(a, 1_700_000_000_000);
-        assert_eq!(b, a + 1);
-        assert_eq!(c, b + 1);
-    }
-
-    #[test]
-    fn a_later_timestamp_still_wins() {
-        let mut q = DownloadQueue::new(3);
-        let a = q.next_available_id(1_700_000_000_000);
-        let b = q.next_available_id(1_700_000_005_000);
-        assert_eq!(a, 1_700_000_000_000);
-        assert_eq!(b, 1_700_000_005_000);
-    }
-}
-
-#[cfg(test)]
-mod terminal_state_tests {
-    use super::{
-        external_retryable, history_retryable, is_retryable_error_message, redacted_for_display,
-        resolve_percent, DownloadQueue, QueueStatus, LINK_EXPIRED_MESSAGE,
-    };
-    use std::sync::Arc;
-
-    fn queue_with_active_item(id: u64) -> DownloadQueue {
-        let mut q = DownloadQueue::new(3);
-        q.enqueue(
+    fn enqueue_sample(queue: &mut DownloadQueue, id: u64, platform: &str) {
+        let downloader = Arc::new(crate::platforms::magnet::MagnetDownloader::new(Arc::new(
+            tokio::sync::Mutex::new(None),
+        )));
+        queue.enqueue(
             id,
-            "https://example.com/v".into(),
-            "generic".into(),
-            "t".into(),
-            "/tmp".into(),
+            format!("https://example.com/video/{id}"),
+            platform.to_string(),
+            format!("Video {id}"),
+            "/tmp".to_string(),
             None,
             None,
             None,
@@ -3051,7 +3882,7 @@ mod terminal_state_tests {
             None,
             None,
             None,
-            Arc::new(crate::platforms::noop::NoopDownloader),
+            downloader,
             None,
             false,
             None,
@@ -3060,209 +3891,76 @@ mod terminal_state_tests {
             None,
             None,
         );
-        q.items[0].status = QueueStatus::Active;
-        q
     }
 
-    // Bench D6: after cancel the status was Error/Cancelled while phase stayed
-    // "running" with an ETA forever; a client polling phase never finished.
     #[test]
-    fn cancel_settles_phase_and_eta_and_late_progress_cannot_revive_it() {
-        let mut q = queue_with_active_item(7);
-        q.update_progress(7, Some(18.0), 1000.0, 10, Some(100), None, Some(6));
-        q.update_run_state(7, Some("running"), None, None, None);
-        assert_eq!(q.items[0].phase.as_deref(), Some("running"));
-        assert!(q.cancel(7).0);
-        let info = &q.get_state()[0];
-        assert!(matches!(info.status, QueueStatus::Error { .. }));
-        assert_eq!(info.phase.as_deref(), Some("cancelled"));
-        assert_eq!(info.eta_seconds, None);
-        assert_eq!(info.speed_bytes_per_sec, 0.0);
-        // A progress event already in flight when the worker was killed.
-        q.update_progress(7, Some(19.0), 1000.0, 11, Some(100), None, Some(5));
-        q.update_run_state(7, Some("running"), None, None, None);
-        let info = &q.get_state()[0];
-        assert_eq!(info.phase.as_deref(), Some("cancelled"));
-        assert_eq!(info.eta_seconds, None);
+    fn queue_receipts_only_reuse_the_current_download_id() {
+        let mut queue = DownloadQueue::new(2);
+        enqueue_sample(&mut queue, 14, "generic");
+        let url = "https://example.com/video/14#fragment";
+        assert_eq!(queue.active_id_for_url(url), Some(14));
+        queue.items[0].status = QueueStatus::Complete { success: true };
+        assert_eq!(queue.active_id_for_url(url), None);
+        enqueue_sample(&mut queue, 15, "generic");
+        queue.items[1].url = "https://example.com/video/14".to_string();
+        assert_eq!(queue.active_id_for_url(url), Some(15));
     }
 
-    fn failed(q: &mut DownloadQueue, message: &str) {
-        q.items[0].status = QueueStatus::Error {
-            message: message.into(),
+    #[test]
+    fn clear_finished_removes_both_complete_and_errored_items() {
+        let mut queue = DownloadQueue::new(3);
+        enqueue_sample(&mut queue, 1, "youtube");
+        enqueue_sample(&mut queue, 2, "youtube");
+        enqueue_sample(&mut queue, 3, "youtube");
+        enqueue_sample(&mut queue, 4, "youtube");
+        enqueue_sample(&mut queue, 5, "youtube");
+
+        queue.items[0].status = QueueStatus::Complete { success: true };
+        queue.items[1].status = QueueStatus::Error {
+            message: "HTTP 403".into(),
             retryable: true,
         };
-    }
+        queue.items[2].status = QueueStatus::Active;
+        queue.items[3].status = QueueStatus::Paused;
+        queue.items[4].status = QueueStatus::Queued;
 
-    // G06 follow-up: items reloaded from history/recovery hold the redacted
-    // URL; a retry must not send `[REDACTED]` to the server.
-    #[test]
-    fn retry_from_a_redacted_url_fails_as_link_expired_and_not_retryable() {
-        use crate::core::flight_recorder::redact_url;
-        let mut q = queue_with_active_item(8);
-        q.items[0].url = redact_url("https://cdn.example.com/v.mp4?token=SYNTHETIC_SECRET");
-        failed(&mut q, "HTTP Error 503: Service Unavailable");
-        assert_eq!(q.retry(8).unwrap_err(), LINK_EXPIRED_MESSAGE);
-        match &q.items[0].status {
-            QueueStatus::Error { message, retryable } => {
-                assert!(!retryable);
-                assert!(message.starts_with("LINK_EXPIRED"));
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(!is_retryable_error_message(LINK_EXPIRED_MESSAGE));
-        assert!(!external_retryable(LINK_EXPIRED_MESSAGE));
-        // Edit-and-retry refuses it too.
-        assert_eq!(
-            q.retry_with_command(8, vec!["yt-dlp".into()]).unwrap_err(),
-            LINK_EXPIRED_MESSAGE
-        );
-        // A completed history entry stays completed.
-        q.items[0].status = QueueStatus::Complete { success: true };
-        assert_eq!(
-            q.retry_with_command(8, vec!["yt-dlp".into()]).unwrap_err(),
-            LINK_EXPIRED_MESSAGE
-        );
-        assert!(matches!(
-            q.items[0].status,
-            QueueStatus::Complete { success: true }
-        ));
-        // History hydration marks such a failure not retryable.
-        assert!(!history_retryable(
-            "HTTP Error 503: Service Unavailable",
-            &q.items[0].url
-        ));
-        assert!(history_retryable(
-            "HTTP Error 503: Service Unavailable",
-            "https://example.com/v"
-        ));
+        let removed = queue.clear_finished();
+        assert_eq!(removed, vec![1, 2]);
+        let remaining_ids: Vec<u64> = queue.items.iter().map(|i| i.id).collect();
+        assert_eq!(remaining_ids, vec![3, 4, 5]);
     }
 
     #[test]
-    fn retry_from_an_executable_url_still_works() {
-        let mut q = queue_with_active_item(9);
-        failed(&mut q, "HTTP Error 503: Service Unavailable");
-        assert!(q.retry(9).is_ok());
-        assert_eq!(q.items[0].status, QueueStatus::Queued);
-        // A `[REDACTED]` left in an edited command is refused without
-        // touching the item (the plain retry stays possible).
-        failed(&mut q, "HTTP Error 503: Service Unavailable");
-        let argv = vec![
-            "yt-dlp".into(),
-            "https://example.com/v?token=[REDACTED]".into(),
-        ];
-        assert_eq!(
-            q.retry_with_command(9, argv).unwrap_err(),
-            LINK_EXPIRED_MESSAGE
-        );
-        assert!(matches!(
-            q.items[0].status,
-            QueueStatus::Error {
-                retryable: true,
-                ..
-            }
-        ));
-    }
+    fn clear_all_removes_every_status_and_cancels_active_tokens() {
+        let mut queue = DownloadQueue::new(3);
+        enqueue_sample(&mut queue, 10, "youtube");
+        enqueue_sample(&mut queue, 11, "youtube");
+        enqueue_sample(&mut queue, 12, "youtube");
+        enqueue_sample(&mut queue, 13, "youtube");
+        enqueue_sample(&mut queue, 14, "youtube");
+        enqueue_sample(&mut queue, 15, "magnet");
 
-    // D-04: an unknown total yields no percent instead of a fake asymptote.
-    #[test]
-    fn unknown_total_has_no_percent_end_to_end() {
-        use omniget_core::models::progress::ProgressUpdate;
-        let u = ProgressUpdate::rich(0.0, Some(2_400_000), None, None, None).indeterminate();
-        assert_eq!(resolve_percent(&u, None), None);
-        // The queue learned the total from inspect: bytes/total is real.
-        let p = resolve_percent(&u, Some(102_521_139)).unwrap();
-        assert!(p > 2.0 && p < 3.0, "{p}");
-        assert_eq!(
-            resolve_percent(&ProgressUpdate::percent(40.0), None),
-            Some(40.0)
-        );
-
-        let mut q = queue_with_active_item(11);
-        q.update_progress(11, None, 1000.0, 2_400_000, None, None, None);
-        let info = &q.get_state()[0];
-        assert_eq!(info.percent, None);
-        assert_eq!(info.downloaded_bytes, 2_400_000);
-        let json = serde_json::to_value(info).unwrap();
-        assert!(json["percent"].is_null());
-    }
-
-    #[test]
-    fn display_snapshot_never_carries_the_raw_signed_url() {
-        let mut q = queue_with_active_item(12);
-        q.items[0].url =
-            "https://cdn.example.com/v.mp4?X-Amz-Signature=SYNTHETIC_SECRET&igsh=SYNTHETIC_SECRET"
-                .into();
-        let shown = redacted_for_display(q.get_state());
-        let text = serde_json::to_string(&shown).unwrap();
-        assert!(!text.contains("SYNTHETIC_SECRET"), "{text}");
-        // The in-memory item keeps the executable URL for the download.
-        assert!(q.items[0].url.contains("SYNTHETIC_SECRET"));
-    }
-
-    // N-3: the title placeholder is the URL until metadata arrives (and for
-    // good when extraction fails); no copy of it may carry the secret.
-    #[test]
-    fn url_titles_never_carry_the_secret() {
-        let raw = "https://cdn.example.com/v.mp4?access_token=SYNTHETIC_SECRET&signature=SYNTHETIC_SECRET";
-        let mut q = DownloadQueue::new(3);
-        q.enqueue(
-            13,
-            raw.into(),
-            "generic".into(),
-            raw.into(),
-            "/tmp".into(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Arc::new(crate::platforms::noop::NoopDownloader),
-            None,
-            false,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
-        assert!(
-            !q.items[0].title.contains("SYNTHETIC_SECRET"),
-            "{}",
-            q.items[0].title
-        );
-        assert!(q.items[0]
-            .title
-            .starts_with("https://cdn.example.com/v.mp4?access_token="));
-        assert!(
-            q.items[0].url.contains("SYNTHETIC_SECRET"),
-            "the executable URL stays in memory"
-        );
-        // A title set behind the queue's back is still redacted on display.
-        q.items[0].title = format!("from {raw}");
-        let text = serde_json::to_string(&redacted_for_display(q.get_state())).unwrap();
-        assert!(!text.contains("SYNTHETIC_SECRET"), "{text}");
-        // Progress events redact whatever title they were built with.
-        let event = super::QueueItemProgress {
-            id: 13,
-            title: raw.into(),
-            ..Default::default()
+        queue.items[0].status = QueueStatus::Complete { success: true };
+        queue.items[1].status = QueueStatus::Error {
+            message: "Network failed".into(),
+            retryable: false,
         };
-        let text = serde_json::to_string(&event).unwrap();
-        assert!(!text.contains("SYNTHETIC_SECRET"), "{text}");
-        // A real title is left alone.
-        let event = super::QueueItemProgress {
-            id: 13,
-            title: "Cats: the movie".into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            serde_json::to_value(&event).unwrap()["title"],
-            "Cats: the movie"
-        );
+        queue.items[2].status = QueueStatus::Active;
+        queue.items[3].status = QueueStatus::Paused;
+        queue.items[4].status = QueueStatus::Queued;
+        queue.items[5].status = QueueStatus::Seeding;
+        queue.items[5].torrent_id = Some(99);
+
+        let active_token = queue.items[2].cancel_token.clone();
+        let paused_token = queue.items[3].cancel_token.clone();
+        let queued_token = queue.items[4].cancel_token.clone();
+
+        let (removed, torrents) = queue.clear_all();
+        assert_eq!(removed, vec![10, 11, 12, 13, 14, 15]);
+        assert_eq!(torrents, vec![99]);
+        assert!(queue.items.is_empty());
+        assert!(active_token.is_cancelled());
+        assert!(paused_token.is_cancelled());
+        assert!(queued_token.is_cancelled());
     }
 }

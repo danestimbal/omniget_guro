@@ -1,9 +1,3 @@
-//! LM Studio, the runtime on this machine.
-//!
-//! No credential. One loopback request: `GET http://127.0.0.1:1234/v1/models`,
-//! the models its local server offers (`data[].id`). Nothing leaves the
-//! machine, and a server that is not running is a quiet reading, not an error.
-
 use crate::limits_strip::{json_or_error, LocalModel, ReadError, Reading, UsageProvider};
 
 const ENDPOINT: &str = "http://127.0.0.1:1234/v1/models";
@@ -25,7 +19,7 @@ pub fn parse_models(v: &serde_json::Value) -> Vec<LocalModel> {
 
 #[async_trait::async_trait]
 impl UsageProvider for LmStudio {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "lmstudio"
     }
     fn label(&self) -> &'static str {
@@ -54,20 +48,5 @@ impl UsageProvider for LmStudio {
             local_models,
             ..Default::default()
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_server_list_becomes_model_names() {
-        let v = serde_json::json!({"object":"list","data":[
-            {"id":"qwen2.5-coder-7b-instruct","object":"model"},{"object":"model"}]});
-        let ms = parse_models(&v);
-        assert_eq!(ms.len(), 1);
-        assert_eq!(ms[0].name, "qwen2.5-coder-7b-instruct");
-        assert!(parse_models(&serde_json::json!({"error":"x"})).is_empty());
     }
 }

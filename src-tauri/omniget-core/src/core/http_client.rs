@@ -6,10 +6,27 @@ use crate::models::settings::ProxySettings;
 static GLOBAL_PROXY: LazyLock<RwLock<ProxySettings>> =
     LazyLock::new(|| RwLock::new(ProxySettings::default()));
 
+static PINNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CLIENT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn client_epoch() -> u64 {
+    CLIENT_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn init_proxy(proxy: ProxySettings) {
     if let Ok(mut guard) = GLOBAL_PROXY.write() {
         *guard = proxy;
+        CLIENT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
+}
+
+pub fn pin_proxy(proxy: ProxySettings) {
+    PINNED.store(true, std::sync::atomic::Ordering::SeqCst);
+    init_proxy(proxy);
+}
+
+pub fn pool_in_use() -> bool {
+    !PINNED.load(std::sync::atomic::Ordering::SeqCst) && crate::core::proxy_pool::active()
 }
 
 pub fn get_proxy_snapshot() -> ProxySettings {
@@ -17,6 +34,11 @@ pub fn get_proxy_snapshot() -> ProxySettings {
 }
 
 pub fn proxy_url() -> Option<String> {
+    if pool_in_use() {
+        if let Some(pooled) = crate::core::proxy_pool::pick() {
+            return Some(pooled);
+        }
+    }
     let proxy = get_proxy_snapshot();
     if !proxy.enabled || proxy.host.is_empty() {
         return None;
@@ -41,6 +63,9 @@ pub fn apply_proxy(
     proxy: &ProxySettings,
 ) -> reqwest::ClientBuilder {
     if !proxy.enabled || proxy.host.is_empty() {
+        if proxy.bypass_system_proxy {
+            return builder.no_proxy();
+        }
         return builder;
     }
     let scheme = match proxy.proxy_type.as_str() {
@@ -65,12 +90,48 @@ pub fn apply_proxy(
     }
 }
 
+pub(crate) struct PublicResolver;
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let public: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|a| crate::core::egress::is_public(a.ip()))
+                .collect();
+            if public.is_empty() {
+                return Err("the host resolves only to private addresses".into());
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+pub fn is_local_target(url: &reqwest::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => true,
+    }
+}
+
+fn pool_route(target: &reqwest::Url) -> Option<reqwest::Url> {
+    if is_local_target(target) {
+        return None;
+    }
+    crate::core::proxy_pool::pick().and_then(|proxy| reqwest::Url::parse(&proxy).ok())
+}
+
 pub fn apply_global_proxy(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    // Pin rustls (webpki roots). Workspace feature unification turns on
-    // reqwest's native-tls (librqbit default-tls, livekit), which silently
-    // becomes the default backend; under the worker's Seatbelt profile trustd
-    // is unreachable and every handshake fails with "bad certificate format".
-    let builder = builder.use_rustls_tls();
+    let builder = builder
+        .use_rustls_tls()
+        .tcp_nodelay(true)
+        .tcp_keepalive(Some(std::time::Duration::from_secs(30)));
+    if pool_in_use() {
+        return builder.proxy(reqwest::Proxy::custom(pool_route));
+    }
     let proxy = get_proxy_snapshot();
     apply_proxy(builder, &proxy)
 }
@@ -83,24 +144,10 @@ pub fn inject_ua_header(headers: &mut reqwest::header::HeaderMap, opts_ua: Optio
     }
 }
 
-pub fn ua_header_map(opts_ua: Option<&str>) -> Option<reqwest::header::HeaderMap> {
-    let ua = opts_ua?;
-    let value = reqwest::header::HeaderValue::from_str(ua).ok()?;
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(reqwest::header::USER_AGENT, value);
-    Some(headers)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The `-p omniget-core -p omniget` test binary has reqwest's native-tls
-    /// unified in, like the workspace-built worker (librqbit/livekit). A server
-    /// answering the ClientHello with plain HTTP makes each backend fail with
-    /// its own wording: rustls says "corrupt message", SecureTransport says
-    /// something else. Under the worker Seatbelt (no trustd) native-tls fails
-    /// every handshake with "bad certificate format" (benchmark 26/09).
     #[tokio::test]
     async fn global_builder_is_pinned_to_rustls() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -133,10 +180,26 @@ mod tests {
         assert!(chain.to_lowercase().contains("corrupt message"), "{chain}");
     }
 
-    /// Every reqwest builder the worker can reach through a platform must go
-    /// through apply_global_proxy (rustls pin); a bare builder falls back to
-    /// native-tls and dies under the worker Seatbelt ("bad certificate
-    /// format", bench 26/09 reddit-1). Scans the platform sources.
+    #[test]
+    fn the_pool_never_routes_requests_to_this_computer() {
+        for local in [
+            "http://127.0.0.1:47720/mcp",
+            "http://localhost:1420/",
+            "http://app.localhost/",
+            "http://[::1]:8080/",
+            "http://0.0.0.0:3000/",
+        ] {
+            assert!(is_local_target(&local.parse().unwrap()), "{local}");
+        }
+        for remote in [
+            "https://example.com/",
+            "http://192.168.0.10/",
+            "http://10.0.0.1/",
+        ] {
+            assert!(!is_local_target(&remote.parse().unwrap()), "{remote}");
+        }
+    }
+
     #[test]
     fn platform_builders_go_through_apply_global_proxy() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platforms");
@@ -156,7 +219,6 @@ mod tests {
             let src = src.split("#[cfg(test)]").next().unwrap_or("");
             let lines: Vec<&str> = src.lines().collect();
             for (i, line) in lines.iter().enumerate() {
-                // `Client::` itself, not a wrapper like `ApiClient::new()`.
                 let bare = ["Client::builder()", "Client::new()"].iter().any(|pat| {
                     line.match_indices(pat).any(|(at, _)| {
                         !line[..at]

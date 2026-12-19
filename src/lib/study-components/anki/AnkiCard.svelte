@@ -7,13 +7,13 @@
     interactive = false,
     children,
     onclick,
-  } = $props<{
+  }: {
     variant?: Variant;
     padding?: "s" | "m" | "l";
     interactive?: boolean;
     children?: any;
     onclick?: (e: MouseEvent) => void;
-  }>();
+  } = $props();
 </script>
 
 {#if onclick}

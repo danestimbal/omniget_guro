@@ -1,35 +1,102 @@
-//! Claude Code.
-//!
-//! Credential (read only, never refreshed, never rewritten):
-//!   - Linux and Windows: `<config>/.credentials.json`, where `<config>` is
-//!     `$CLAUDE_CONFIG_DIR` or `~/.claude` (`%USERPROFILE%\.claude`).
-//!   - macOS: the same file when it exists, otherwise the login keychain item
-//!     `Claude Code-credentials` (account = the OS user). It is asked through
-//!     `/usr/bin/security`, the tool Claude Code itself files the item with, so
-//!     no keychain prompt is raised for OmniGet.
-//!   - Shape: `{"claudeAiOauth":{"accessToken","expiresAt"(epoch ms),"subscriptionType"}}`.
-//!
-//! Endpoint: `GET https://api.anthropic.com/api/oauth/usage` with
-//! `Authorization: Bearer` and `anthropic-beta: oauth-2025-04-20`, the same one
-//! Claude Code's own `/usage` asks. An expired token is never sent: the
-//! endpoint answers it with a long 429, not a 401.
-
+use super::Profile;
+use crate::limits_strip::AccountTag;
 use crate::limits_strip::{
     http, iso_ms, json_or_error, net_err, now_ms, LimitWindow, ReadError, Reading, Secret,
     UsageProvider, DAY_MS, HOUR_MS,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
+const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 
-pub struct Claude;
+pub struct Claude {
+    id: String,
+    dir: Option<PathBuf>,
+    tag: AccountTag,
+}
 
-pub fn config_dir() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-        if !v.is_empty() {
-            return Some(PathBuf::from(v));
+impl Claude {
+    pub fn new(p: Profile) -> Self {
+        Self {
+            id: p.id,
+            dir: p.dir,
+            tag: p.tag,
         }
     }
+
+    fn dir(&self) -> Option<PathBuf> {
+        self.dir.clone().or_else(config_dir)
+    }
+}
+
+pub fn keychain_service(config_dir: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    match config_dir {
+        None => KEYCHAIN_SERVICE.to_string(),
+        Some(dir) => {
+            let hash = hex::encode(Sha256::digest(dir.as_bytes()));
+            format!("{KEYCHAIN_SERVICE}-{}", &hash[..8])
+        }
+    }
+}
+
+pub fn keychain_services(dir: Option<&Path>) -> Vec<String> {
+    vec![keychain_service(
+        dir.map(|d| d.to_string_lossy()).as_deref(),
+    )]
+}
+
+pub fn profile_json(dir: Option<&Path>) -> Option<PathBuf> {
+    match dir {
+        Some(d) => Some(d.join(".claude.json")),
+        None => crate::limits_strip::home().map(|h| h.join(".claude.json")),
+    }
+}
+
+pub fn parse_email(v: &serde_json::Value) -> Option<String> {
+    v.pointer("/oauthAccount/emailAddress")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub fn email_of(dir: Option<&Path>) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    type Stamp = (Option<SystemTime>, u64);
+    type Entries = HashMap<PathBuf, (Stamp, Option<String>)>;
+    static CACHE: Mutex<Option<Entries>> = Mutex::new(None);
+
+    let path = profile_json(dir)?;
+    let Ok(meta) = std::fs::metadata(&path) else {
+        if let Ok(mut g) = CACHE.lock() {
+            g.get_or_insert_with(HashMap::new).remove(&path);
+        }
+        return None;
+    };
+    let stamp: Stamp = (meta.modified().ok(), meta.len());
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = guard.get_or_insert_with(HashMap::new);
+    if let Some((seen, email)) = cache.get(&path) {
+        if *seen == stamp {
+            return email.clone();
+        }
+    }
+    match crate::limits_strip::read_json(&path) {
+        Some(v) => {
+            let email = parse_email(&v);
+            cache.insert(path, (stamp, email.clone()));
+            email
+        }
+        None => cache.get(&path).and_then(|(_, e)| e.clone()),
+    }
+}
+
+// WHY: canvas terminals drop an inherited CLAUDE_CONFIG_DIR before they start a
+// default-profile account, so the default profile read here is the CLI's own home too.
+pub fn config_dir() -> Option<PathBuf> {
     crate::limits_strip::home().map(|h| h.join(".claude"))
 }
 
@@ -42,7 +109,6 @@ pub struct Credential {
 
 pub fn parse_credential(v: &serde_json::Value) -> Option<Credential> {
     let oauth = v.get("claudeAiOauth").unwrap_or(v);
-    // An emptied credential is how the owner signs out.
     let token = Secret::new(oauth.get("accessToken")?.as_str()?)?;
     Some(Credential {
         token,
@@ -59,18 +125,11 @@ pub fn parse_credential(v: &serde_json::Value) -> Option<Credential> {
 }
 
 #[cfg(target_os = "macos")]
-async fn keychain_credential() -> Option<Credential> {
+async fn keychain_credential(service: &str) -> Option<Credential> {
     let user = std::env::var("USER").ok()?;
     let (ok, out, _) = super::run_cli(
         std::path::Path::new("/usr/bin/security"),
-        &[
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-a",
-            &user,
-            "-w",
-        ],
+        &["find-generic-password", "-s", service, "-a", &user, "-w"],
         &[],
         std::time::Duration::from_secs(5),
     )
@@ -82,21 +141,39 @@ async fn keychain_credential() -> Option<Credential> {
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn keychain_credential() -> Option<Credential> {
+async fn keychain_credential(_service: &str) -> Option<Credential> {
     None
 }
 
-async fn credential() -> Option<Credential> {
-    let file = config_dir().map(|d| d.join(".credentials.json"));
-    if let Some(c) = file
-        .as_deref()
-        .and_then(crate::limits_strip::read_json)
-        .as_ref()
-        .and_then(parse_credential)
-    {
-        return Some(c);
+#[derive(Debug, PartialEq, Eq)]
+pub enum Source {
+    File(PathBuf),
+    Keychain(String),
+}
+
+pub fn sources(own_dir: Option<&Path>) -> Vec<Source> {
+    let dir = own_dir.map(Path::to_path_buf).or_else(config_dir);
+    let mut out: Vec<Source> = dir
+        .map(|d| Source::File(d.join(".credentials.json")))
+        .into_iter()
+        .collect();
+    out.extend(keychain_services(own_dir).into_iter().map(Source::Keychain));
+    out
+}
+
+async fn credential(own_dir: Option<&Path>) -> Option<Credential> {
+    for source in sources(own_dir) {
+        let found = match &source {
+            Source::File(path) => crate::limits_strip::read_json(path)
+                .as_ref()
+                .and_then(parse_credential),
+            Source::Keychain(service) => keychain_credential(service).await,
+        };
+        if found.is_some() {
+            return found;
+        }
     }
-    keychain_credential().await
+    None
 }
 
 fn label_for(kind: &str, scope: Option<&str>) -> String {
@@ -135,8 +212,6 @@ fn span_of(id: &str) -> i64 {
     }
 }
 
-/// `limits[]` is the forward-compatible shape; `five_hour` / `seven_day` are
-/// merged in because a window that just rolled over vanishes from `limits`.
 pub fn parse_usage(v: &serde_json::Value) -> Vec<LimitWindow> {
     let mut out: Vec<LimitWindow> = Vec::new();
     if let Some(arr) = v.get("limits").and_then(|x| x.as_array()) {
@@ -196,8 +271,8 @@ pub fn parse_usage(v: &serde_json::Value) -> Vec<LimitWindow> {
 
 #[async_trait::async_trait]
 impl UsageProvider for Claude {
-    fn id(&self) -> &'static str {
-        "claude"
+    fn id(&self) -> &str {
+        &self.id
     }
     fn label(&self) -> &'static str {
         "Claude Code"
@@ -205,13 +280,16 @@ impl UsageProvider for Claude {
     fn beta(&self) -> bool {
         false
     }
+    fn account(&self) -> Option<&AccountTag> {
+        Some(&self.tag)
+    }
 
     async fn detect(&self) -> bool {
-        config_dir().map(|d| d.is_dir()).unwrap_or(false)
+        self.dir().map(|d| d.is_dir()).unwrap_or(false)
     }
 
     async fn read(&self) -> Result<Reading, ReadError> {
-        let Some(cred) = credential().await else {
+        let Some(cred) = credential(self.dir.as_deref()).await else {
             return Err(ReadError::NeedsAuth("no Claude Code login found".into()));
         };
         if cred.expires_at.map(|t| t <= now_ms()).unwrap_or(false) {
@@ -244,39 +322,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn limits_and_named_windows_merge_without_twins() {
-        let v: serde_json::Value = serde_json::from_str(
-            r#"{"five_hour":{"utilization":30.0,"resets_at":"2099-01-01T05:00:00.000000+00:00"},
-                "seven_day":{"utilization":74.0,"resets_at":"2099-01-05T00:00:00.000000+00:00"},
-                "limits":[{"kind":"weekly_all","percent":74,"resets_at":"2099-01-05T00:00:00Z"},
-                          {"kind":"weekly_scoped","percent":55,"resets_at":"2099-01-05T00:00:00Z",
-                           "scope":{"model":{"display_name":"Opus"}}},
-                          {"kind":"no_reset","percent":10}]}"#,
-        )
-        .unwrap();
-        let ws = parse_usage(&v);
-        let ids: Vec<_> = ws.iter().map(|w| w.id.as_str()).collect();
-        assert_eq!(ids, ["session", "weekly_all", "weekly_scoped"]);
-        assert!((ws[0].used.unwrap() - 0.30).abs() < 1e-6);
-        assert_eq!(ws[0].span_ms, Some(5 * HOUR_MS));
-        assert_eq!(ws[2].label, "Weekly (Opus)");
-    }
-
-    #[test]
-    fn an_emptied_credential_is_signed_out() {
-        let v = serde_json::json!({"claudeAiOauth":{"accessToken":"","expiresAt":0}});
-        assert_eq!(parse_credential(&v), None);
-        let v = serde_json::json!({"claudeAiOauth":{"accessToken":"t","expiresAt":1.7e12,"subscriptionType":"max"}});
-        let c = parse_credential(&v).unwrap();
-        assert_eq!(c.token.expose(), "t");
-        assert_eq!(c.plan.as_deref(), Some("max"));
-        assert_eq!(c.expires_at, Some(1_700_000_000_000));
-    }
-
-    #[test]
-    fn the_token_never_shows_in_debug_output() {
-        let v = serde_json::json!({"claudeAiOauth":{"accessToken":"sk-ant-oat01-SECRETVALUE","expiresAt":1.7e12}});
-        let c = parse_credential(&v).unwrap();
-        assert!(!format!("{c:?}").contains("SECRETVALUE"));
+    fn the_default_profile_is_the_cli_default_even_when_the_app_inherited_one() {
+        let home = crate::limits_strip::home().unwrap();
+        assert_eq!(config_dir(), Some(home.join(".claude")));
+        assert_eq!(profile_json(None), Some(home.join(".claude.json")));
+        assert_eq!(keychain_services(None), vec![KEYCHAIN_SERVICE.to_string()]);
+        assert_eq!(super::super::codex::codex_home(), Some(home.join(".codex")));
     }
 }

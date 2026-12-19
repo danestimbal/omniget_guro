@@ -1,5 +1,3 @@
-//! Persistent, bounded diagnostic journal. Only sanitized text crosses the
-//! worker boundary; a full channel is reported as an evidence gap.
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::path::Path;
@@ -9,7 +7,6 @@ use std::sync::{
 };
 
 const MAX_BYTES: i64 = 100 * 1024 * 1024;
-// Pending counters are deliberately bounded atomics: producers never wait on disk.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static TRUNCATED: AtomicU64 = AtomicU64::new(0);
 static WORKER: OnceLock<mpsc::SyncSender<Command>> = OnceLock::new();
@@ -18,6 +15,7 @@ enum Command {
     Begin(u64),
     Diagnose(u64, mpsc::Sender<Result<Page, String>>),
     Event(u64, String),
+    Flush(mpsc::Sender<()>),
     Read(u64, u64, usize, usize, mpsc::Sender<Result<Page, String>>),
 }
 #[derive(Debug, Serialize)]
@@ -41,7 +39,6 @@ pub struct Page {
     pub dropped: u64,
     pub oldest_available: Option<u64>,
     pub truncated: u64,
-    /// Counts are lower bounds after an uncheckpointed process termination.
     pub evidence_incomplete: bool,
     pub accounting_pending: bool,
     pub prior_session_gaps: u64,
@@ -49,19 +46,131 @@ pub struct Page {
 }
 
 fn open(path: &Path) -> Result<Connection, String> {
-    let db = Connection::open(path).map_err(|e| e.to_string())?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-      CREATE TABLE IF NOT EXISTS attempts(download INTEGER PRIMARY KEY, attempt TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL,
-        download INTEGER NOT NULL, attempt TEXT NOT NULL, phase TEXT NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS events_download ON events(download,id);
-      CREATE TABLE IF NOT EXISTS journal_health(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-        dropped INTEGER NOT NULL DEFAULT 0, truncated INTEGER NOT NULL DEFAULT 0,
-        prior_session_gaps INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0);
-      INSERT OR IGNORE INTO journal_health(singleton) VALUES(1);")
-      .map_err(|e| e.to_string())?;
-    Ok(db)
+    omniget_core::core::sqlite::open_connection(
+        path,
+        omniget_core::core::sqlite::OpenOptions {
+            durability: omniget_core::core::sqlite::Durability::Full,
+            private: true,
+            ..Default::default()
+        },
+        |db| {
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS attempts(download INTEGER PRIMARY KEY, attempt TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL,
+                   download INTEGER NOT NULL, attempt TEXT NOT NULL, phase TEXT NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);
+                 CREATE INDEX IF NOT EXISTS events_download ON events(download,id);
+                 CREATE TABLE IF NOT EXISTS journal_health(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                   dropped INTEGER NOT NULL DEFAULT 0, truncated INTEGER NOT NULL DEFAULT 0,
+                   prior_session_gaps INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0);
+                 INSERT OR IGNORE INTO journal_health(singleton) VALUES(1);",
+            )
+        },
+    )
+    .map_err(|e| e.to_string())
 }
+
+fn process_batch(
+    db: &mut Connection,
+    batch: Vec<Command>,
+    dropped: &AtomicU64,
+    truncated: &AtomicU64,
+    session_active: &mut bool,
+) {
+    let mut writes = Vec::new();
+    let mut deferred = Vec::new();
+    for cmd in batch {
+        match cmd {
+            Command::Begin(_) | Command::Event(_, _) => writes.push(cmd),
+            other => deferred.push(other),
+        }
+    }
+
+    if !writes.is_empty() {
+        let write_count = writes.len() as u64;
+        let mut applied_losses = 0u64;
+        let mut applied_cuts = 0u64;
+        let mut failed_in_tx = 0u64;
+        let mut rearmed = false;
+        let tx_res: Result<(), String> = (|| {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            if !*session_active {
+                tx.execute("UPDATE journal_health SET active=1 WHERE singleton=1", [])
+                    .map_err(|e| e.to_string())?;
+                rearmed = true;
+            }
+            for cmd in writes {
+                let res = match cmd {
+                    Command::Begin(id) => begin(&tx, id),
+                    Command::Event(id, line) => append(&tx, id, &line),
+                    _ => Ok(()),
+                };
+                if res.is_err() {
+                    failed_in_tx += 1;
+                }
+            }
+            let (losses, cuts) = stage_checkpoint(&tx, dropped, truncated, failed_in_tx)?;
+            applied_losses = losses;
+            applied_cuts = cuts;
+            tx.commit().map_err(|e| e.to_string())
+        })();
+        if tx_res.is_ok() {
+            if rearmed {
+                *session_active = true;
+            }
+            if applied_losses > 0 {
+                dropped.fetch_sub(applied_losses, Ordering::Relaxed);
+            }
+            if applied_cuts > 0 {
+                truncated.fetch_sub(applied_cuts, Ordering::Relaxed);
+            }
+        } else {
+            dropped.fetch_add(write_count, Ordering::Relaxed);
+        }
+    }
+
+    for cmd in deferred {
+        match cmd {
+            Command::Diagnose(id, reply) => {
+                let _ = checkpoint(db, dropped, truncated);
+                let _ = reply.send(latest(db, id));
+            }
+            Command::Read(id, cursor, limit, budget, reply) => {
+                let _ = checkpoint(db, dropped, truncated);
+                let _ = reply.send(read(db, id, cursor, limit, budget));
+            }
+            Command::Flush(reply) => {
+                let _ = checkpoint(db, dropped, truncated);
+                if end_session(db).is_ok() {
+                    *session_active = false;
+                }
+                let _ = reply.send(());
+            }
+            Command::Begin(_) | Command::Event(_, _) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn bench_burst(path: &Path, count: usize) -> Result<(), String> {
+    let mut db = open(path)?;
+    start_session(&db)?;
+    let mut batch = Vec::with_capacity(count + 1);
+    batch.push(Command::Begin(1));
+    for i in 0..count {
+        batch.push(Command::Event(
+            1,
+            format!("[download] progress line {i} at 12.3MiB/s"),
+        ));
+    }
+    let d = AtomicU64::new(0);
+    let t = AtomicU64::new(0);
+    let mut active = true;
+    process_batch(&mut db, batch, &d, &t, &mut active);
+    Ok(())
+}
+
 pub fn init() -> Result<(), String> {
     if WORKER.get().is_some() {
         return Ok(());
@@ -69,50 +178,58 @@ pub fn init() -> Result<(), String> {
     let dir = omniget_core::core::tools::tools_dir()
         .ok_or("no data directory")?
         .join("download-journal");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-    }
-    let db = open(&dir.join("events.sqlite3"))?;
-    // A durable marker precedes accepting events. Without a shutdown hook we
-    // conservatively retain it: the next run cannot prove its tail was flushed.
+    let mut db = open(&dir.join("events.sqlite3"))?;
     start_session(&db)?;
     let (tx, rx) = mpsc::sync_channel(2048);
     if WORKER.set(tx).is_err() {
         return Ok(());
     }
-    std::thread::spawn(move || {
-        loop {
-            // Flush even if the last event was rejected and no further traffic
-            // arrives. Failure leaves the counters in RAM, never silently reset.
-            let _ = checkpoint(&db, &DROPPED, &TRUNCATED);
-            let command = match rx.recv_timeout(std::time::Duration::from_millis(250)) {
-                Ok(command) => command,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            };
-            let result = match command {
-                Command::Begin(id) => begin(&db, id),
-                Command::Diagnose(id, reply) => {
-                    let result = latest(&db, id);
-                    let _ = reply.send(result);
-                    Ok(())
+    std::thread::Builder::new()
+        .name("download-journal".into())
+        .spawn(move || {
+            let mut session_active = true;
+            while let Ok(first) = rx.recv() {
+                let mut batch = Vec::with_capacity(64);
+                batch.push(first);
+                while batch.len() < 256 {
+                    match rx.try_recv() {
+                        Ok(cmd) => batch.push(cmd),
+                        Err(_) => break,
+                    }
                 }
-                Command::Event(id, line) => append(&db, id, &line),
-                Command::Read(id, cursor, limit, budget, reply) => {
-                    let _ = reply.send(read(&db, id, cursor, limit, budget));
-                    Ok(())
-                }
-            };
-            if result.is_err() {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
+                process_batch(&mut db, batch, &DROPPED, &TRUNCATED, &mut session_active);
             }
-        }
-    });
+            let _ = checkpoint(&db, &DROPPED, &TRUNCATED);
+            let _ = end_session(&db);
+        })
+        .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub fn flush_on_exit(timeout: std::time::Duration) {
+    let Some(tx) = WORKER.get() else { return };
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let deadline = std::time::Instant::now() + timeout;
+    let mut pending = Some(Command::Flush(reply_tx));
+    while let Some(cmd) = pending.take() {
+        match tx.try_send(cmd) {
+            Ok(()) => {
+                if let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+                {
+                    let _ = reply_rx.recv_timeout(remaining);
+                }
+                return;
+            }
+            Err(mpsc::TrySendError::Full(cmd)) => {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                pending = Some(cmd);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => return,
+        }
+    }
 }
 fn send(command: Command) {
     if WORKER.get().is_none_or(|tx| tx.try_send(command).is_err()) {
@@ -141,24 +258,48 @@ fn start_session(db: &Connection) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
-fn checkpoint(db: &Connection, dropped: &AtomicU64, truncated: &AtomicU64) -> Result<(), String> {
+fn end_session(db: &Connection) -> Result<(), String> {
+    db.execute("UPDATE journal_health SET active=0 WHERE singleton=1", [])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+fn stage_checkpoint(
+    db: &Connection,
+    dropped: &AtomicU64,
+    truncated: &AtomicU64,
+    extra_dropped: u64,
+) -> Result<(u64, u64), String> {
     let losses = dropped.load(Ordering::Relaxed);
     let cuts = truncated.load(Ordering::Relaxed);
-    if losses == 0 && cuts == 0 {
-        return Ok(());
+    let total_losses = losses.saturating_add(extra_dropped);
+    if total_losses == 0 && cuts == 0 {
+        return Ok((0, 0));
     }
-    // Single SQLite statement is atomic; counters are subtracted only after its
-    // durable commit. Concurrent producer increments remain for the next pass.
     db.execute(
         "UPDATE journal_health SET dropped=dropped+?1, truncated=truncated+?2 WHERE singleton=1",
-        params![losses, cuts],
+        params![total_losses, cuts],
     )
     .map_err(|e| e.to_string())?;
-    dropped.fetch_sub(losses, Ordering::Relaxed);
-    truncated.fetch_sub(cuts, Ordering::Relaxed);
+    Ok((losses, cuts))
+}
+fn checkpoint(db: &Connection, dropped: &AtomicU64, truncated: &AtomicU64) -> Result<(), String> {
+    let (losses, cuts) = stage_checkpoint(db, dropped, truncated, 0)?;
+    if losses > 0 {
+        dropped.fetch_sub(losses, Ordering::Relaxed);
+    }
+    if cuts > 0 {
+        truncated.fetch_sub(cuts, Ordering::Relaxed);
+    }
     Ok(())
 }
 fn health(db: &Connection) -> Result<(u64, u64, u64, bool), String> {
+    health_with(db, &DROPPED, &TRUNCATED)
+}
+fn health_with(
+    db: &Connection,
+    pending_dropped: &AtomicU64,
+    pending_truncated: &AtomicU64,
+) -> Result<(u64, u64, u64, bool), String> {
     let (dropped, truncated, gaps): (u64, u64, u64) = db
         .query_row(
             "SELECT dropped,truncated,prior_session_gaps FROM journal_health WHERE singleton=1",
@@ -166,8 +307,8 @@ fn health(db: &Connection) -> Result<(u64, u64, u64, bool), String> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|e| e.to_string())?;
-    let pending_dropped = DROPPED.load(Ordering::Relaxed);
-    let pending_truncated = TRUNCATED.load(Ordering::Relaxed);
+    let pending_dropped = pending_dropped.load(Ordering::Relaxed);
+    let pending_truncated = pending_truncated.load(Ordering::Relaxed);
     Ok((
         dropped.saturating_add(pending_dropped),
         truncated.saturating_add(pending_truncated),
@@ -216,11 +357,9 @@ fn append(db: &Connection, id: u64, line: &str) -> Result<(), String> {
         params![id, level, line, phase],
     )
     .map_err(|e| e.to_string())?;
-    // Sample progress is bounded at the source; amortize retention scans.
     if db.last_insert_rowid() % 128 != 0 {
         return Ok(());
     }
-    // Logical retention is enforced continuously; SQLite reuses deleted pages.
     db.execute(
         "DELETE FROM events WHERE timestamp < unixepoch()-1209600",
         [],
@@ -308,8 +447,6 @@ fn read(
     })
 }
 fn latest(db: &Connection, id: u64) -> Result<Page, String> {
-    // Preserve the first error even if thousands of progress lines follow it.
-    // The ordinary log endpoint remains chronological and fully pageable.
     let mut stmt = db.prepare("SELECT id,timestamp,download,attempt,phase,level,message FROM events WHERE download=?1 AND attempt=(SELECT attempt FROM attempts WHERE download=?1) ORDER BY CASE level WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id LIMIT 201").map_err(|e|e.to_string())?;
     let rows = stmt
         .query_map([id], |r| {
@@ -416,12 +553,13 @@ mod tests {
             assert_eq!(persisted, 0);
             db.execute_batch("DROP TRIGGER fault_full;").unwrap();
             checkpoint(&db, &dropped, &truncated).unwrap();
-            checkpoint(&db, &dropped, &truncated).unwrap(); // no double counting
+            checkpoint(&db, &dropped, &truncated).unwrap();
             assert_eq!(dropped.load(Ordering::Relaxed), 0);
         }
         let db = open(&path).unwrap();
         start_session(&db).unwrap();
-        let (losses, cuts, gaps, _) = health(&db).unwrap();
+        let (losses, cuts, gaps, _) =
+            health_with(&db, &AtomicU64::new(0), &AtomicU64::new(0)).unwrap();
         assert_eq!((losses, cuts, gaps), (3, 2, 1));
         assert!(read(&db, 7, 0, 10, 32768).unwrap().evidence_incomplete);
         drop(db);
@@ -431,9 +569,9 @@ mod tests {
     fn uncheckpointed_loss_is_reported_as_unknown_tail_after_restart() {
         let db = open(Path::new(":memory:")).unwrap();
         start_session(&db).unwrap();
-        // Simulate a crash with losses still in RAM: their exact count is gone.
         start_session(&db).unwrap();
-        let (losses, cuts, gaps, _) = health(&db).unwrap();
+        let (losses, cuts, gaps, _) =
+            health_with(&db, &AtomicU64::new(0), &AtomicU64::new(0)).unwrap();
         assert_eq!((losses, cuts, gaps), (0, 0, 1));
         assert!(read(&db, 7, 0, 10, 32768).unwrap().evidence_incomplete);
     }
@@ -507,5 +645,54 @@ mod tests {
         assert_eq!(page.events.len(), 1);
         assert!(page.next_cursor > 1);
         assert!(page.events[0].message.contains("truncated"));
+    }
+
+    #[test]
+    fn clean_exit_flush_reports_zero_prior_session_gaps_and_re_arms_on_later_write() {
+        let mut db = open(Path::new(":memory:")).unwrap();
+        start_session(&db).unwrap();
+        let dropped = AtomicU64::new(0);
+        let truncated = AtomicU64::new(0);
+        let mut active = true;
+        let (tx, rx) = mpsc::channel();
+        process_batch(
+            &mut db,
+            vec![
+                Command::Begin(9),
+                Command::Event(9, "ok".into()),
+                Command::Flush(tx),
+            ],
+            &dropped,
+            &truncated,
+            &mut active,
+        );
+        rx.recv().unwrap();
+        assert!(!active);
+
+        start_session(&db).unwrap();
+        let (_, _, gaps, _) = health_with(&db, &dropped, &truncated).unwrap();
+        assert_eq!(gaps, 0);
+
+        let (tx2, rx2) = mpsc::channel();
+        process_batch(
+            &mut db,
+            vec![Command::Flush(tx2)],
+            &dropped,
+            &truncated,
+            &mut active,
+        );
+        rx2.recv().unwrap();
+        assert!(!active);
+        process_batch(
+            &mut db,
+            vec![Command::Event(9, "after cancelled exit".into())],
+            &dropped,
+            &truncated,
+            &mut active,
+        );
+        assert!(active);
+        start_session(&db).unwrap();
+        let (_, _, gaps_after_crash, _) = health_with(&db, &dropped, &truncated).unwrap();
+        assert_eq!(gaps_after_crash, 1);
     }
 }

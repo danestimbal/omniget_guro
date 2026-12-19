@@ -36,7 +36,7 @@
           type="button"
           class="seg link"
           onclick={() => onSegmentClick(seg.path)}
-          title="Ir para {seg.path}"
+          title="Go to {seg.path}"
         >
           {seg.label}
         </button>

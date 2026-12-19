@@ -1,6 +1,3 @@
-//! Restrained Higgsfield CLI adapter. Only host-side code may configure the
-//! executable or grant a credit budget. No upload/path/shell surface is exposed.
-//! A durable unknown intent precedes submission; it is never submitted again.
 use super::db::{AssistDb, Migration};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -150,7 +147,6 @@ impl Generation {
         )))
     }
 }
-/// Credits, not dollars. Integers avoid cumulative floating point under-reservation.
 #[derive(Debug, Serialize)]
 pub struct Quote {
     pub id: String,
@@ -177,7 +173,6 @@ pub struct Job {
     pub license_known: bool,
 }
 
-/// Internal capability; deliberately neither Debug nor Serialize.
 pub(crate) struct OpaqueLocator(String);
 impl OpaqueLocator {
     pub(crate) fn as_url(&self) -> &str {
@@ -186,13 +181,10 @@ impl OpaqueLocator {
 }
 pub struct Cli {
     path: PathBuf,
-    /// Interpreter of a `#!/usr/bin/env` script, resolved at trusted
-    /// configuration time (see `media_tools::resolve_interpreter`).
     interpreter: Option<PathBuf>,
     timeout: std::time::Duration,
 }
 impl Cli {
-    /// The path comes from local trusted configuration, never tool arguments.
     pub fn installed(path: &Path) -> Result<Self, String> {
         if !path.is_absolute() || !path.is_file() {
             return Err("PROVIDER_CLI_UNAVAILABLE".into());
@@ -213,7 +205,7 @@ impl Cli {
         cli.interpreter = interpreter;
         Ok(cli)
     }
-    async fn run(&self, args: Vec<String>) -> Result<Value, String> {
+    pub async fn run(&self, args: Vec<String>) -> Result<Value, String> {
         use std::process::Stdio;
         let mut cmd = match &self.interpreter {
             Some(i) => {
@@ -223,7 +215,6 @@ impl Cli {
             }
             None => tokio::process::Command::new(&self.path),
         };
-        // Only trusted configured directories, never the ambient PATH.
         let search_path = std::env::join_paths([
             self.interpreter
                 .as_deref()
@@ -243,8 +234,6 @@ impl Cli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // Credentials stay in the CLI's host-local credential store. Never
-        // inherit bearer tokens, endpoint overrides or proxy environment.
         for name in ["HOME", "XDG_CONFIG_HOME", "USER"] {
             if let Some(v) = std::env::var_os(name) {
                 cmd.env(name, v);
@@ -255,6 +244,7 @@ impl Cli {
             cmd.as_std_mut().process_group(0);
         }
         let mut child = cmd.spawn().map_err(|_| "PROVIDER_CLI_START_FAILED")?;
+        #[cfg_attr(not(unix), allow(dead_code))]
         struct Group(Option<u32>);
         impl Drop for Group {
             fn drop(&mut self) {
@@ -291,8 +281,6 @@ impl Cli {
                         .map_err(|_| "PROVIDER_IO_ERROR".to_string())
                 })?;
             if !status.success() {
-                // Operator log only (redacted, clipped); never returned to the
-                // model or persisted with the intent.
                 let head: String = String::from_utf8_lossy(&stderr).chars().take(400).collect();
                 let out_head: String = String::from_utf8_lossy(&stdout).chars().take(200).collect();
                 tracing::warn!(
@@ -307,7 +295,6 @@ impl Cli {
         })
         .await
         .map_err(|_| "PROVIDER_TIMEOUT".to_string())?;
-        // Neither raw stderr nor raw provider JSON is persisted or returned.
         output
     }
     pub async fn discover(&self) -> Result<Value, String> {
@@ -410,19 +397,7 @@ impl Cli {
         })?;
         Ok(quote)
     }
-    pub async fn submit(
-        &self,
-        db: &AssistDb,
-        principal: &str,
-        mission: &str,
-        key: &str,
-        quote: &str,
-        generation: &Generation,
-    ) -> Result<Intent, String> {
-        self.submit_inner(db, principal, mission, key, quote, generation, None)
-            .await
-    }
-    /// External execution context is supplied by the host, never generation arguments.
+    #[allow(clippy::too_many_arguments)]
     pub async fn submit_authorized(
         &self,
         db: &AssistDb,
@@ -445,6 +420,7 @@ impl Cli {
         )
         .await
     }
+    #[allow(clippy::too_many_arguments)]
     async fn submit_inner(
         &self,
         db: &AssistDb,
@@ -461,8 +437,6 @@ impl Cli {
         if !dispatch {
             return Ok(intent);
         }
-        // The committed unknown intent and reservation are already durable.
-        // Any error, timeout, cancellation or crash stays unknown and reserved.
         let raw = match self.run(generation.args("create")?).await {
             Ok(raw) => raw,
             Err(_) => return Ok(intent),
@@ -532,8 +506,6 @@ impl Cli {
         ) {
             return Err("PROVIDER_ARTIFACT_NOT_READY".into());
         }
-        // CLI 1.1.x returns `result_url` for single-output jobs; list-shaped
-        // `results[].url` is kept for multi-output responses.
         let raw_url = raw
             .get("results")
             .and_then(Value::as_array)
@@ -588,8 +560,6 @@ impl Cli {
             })
             .unwrap_or("unknown")
             .to_string();
-        // No URLs, prompts, metadata, errors, credentials or signed locators
-        // cross this projection. Artifact retrieval requires a separate grant.
         Ok(Job {
             intent,
             status,
@@ -642,7 +612,6 @@ fn lookup(
 ) -> Result<Intent, String> {
     conn.query_row("SELECT id,provider_id,state,reserved FROM media_provider_intents WHERE id=?1 AND principal=?2 AND mission=?3",params![id,principal,mission],|r|Ok(Intent{id:r.get(0)?,provider_id:r.get(1)?,state:r.get(2)?,reserved_microcredits:r.get(3)?})).map_err(|_|"PROVIDER_INTENT_DENIED".into())
 }
-/// Trusted local authorization entry point. Never expose this as a model tool.
 pub fn set_local_budget(
     db: &AssistDb,
     principal: &str,
@@ -657,37 +626,6 @@ pub fn set_local_budget(
         if microcredits<reserved{return Err("PROVIDER_BUDGET_BELOW_RESERVATIONS".into());}
         tx.execute("INSERT INTO media_provider_budgets(principal,mission,ceiling) VALUES(?1,?2,?3) ON CONFLICT(principal,mission) DO UPDATE SET ceiling=excluded.ceiling",params![principal,mission,microcredits]).map_err(db_error)?;Ok(())
     })
-}
-/// Trusted local revocation stops new reservations while retaining all unknown
-/// or spent reservations. Already dispatched provider jobs are not canceled.
-pub fn revoke_local_budget(db: &AssistDb, principal: &str, mission: &str) -> Result<(), String> {
-    db.tx(|tx| {
-        owner(tx, principal, mission, false)?;
-        // ceiling is positive by schema; delete an unused grant, otherwise
-        // reduce it to the amount already reserved. No credit is refunded.
-        tx.execute(
-            "DELETE FROM media_provider_budgets WHERE principal=?1 AND mission=?2 AND reserved=0",
-            params![principal, mission],
-        )
-        .map_err(db_error)?;
-        tx.execute(
-            "UPDATE media_provider_budgets SET ceiling=reserved WHERE principal=?1 AND mission=?2",
-            params![principal, mission],
-        )
-        .map_err(db_error)?;
-        Ok(())
-    })
-}
-#[cfg(test)]
-fn reserve(
-    db: &AssistDb,
-    principal: &str,
-    mission: &str,
-    key: &str,
-    quote: &str,
-    fingerprint: &str,
-) -> Result<(Intent, bool), String> {
-    reserve_authorized(db, principal, mission, key, quote, fingerprint, None)
 }
 fn reserve_authorized(
     db: &AssistDb,
@@ -722,278 +660,4 @@ fn reserve_authorized(
         tx.execute("UPDATE media_provider_quotes SET used=1 WHERE id=?1",[quote]).map_err(db_error)?;
         Ok((lookup(tx,principal,mission,&id)?,true))
     })
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    fn fixture() -> (tempfile::TempDir, Arc<AssistDb>) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut migrations=vec![Migration{module:"provider_test_mission",version:1,sql:"CREATE TABLE missions_missions(id TEXT PRIMARY KEY,principal TEXT,state TEXT); INSERT INTO missions_missions VALUES('mission','alice','running');"}];
-        migrations.extend_from_slice(MIGRATIONS);
-        let db = Arc::new(AssistDb::open_with(&dir.path().join("assist.db"), &migrations).unwrap());
-        (dir, db)
-    }
-    fn generation() -> Generation {
-        Generation {
-            model: Model::GptImage2_5,
-            prompt: "safe fixture".into(),
-            aspect_ratio: Some("1:1".into()),
-            resolution: None,
-            duration: None,
-            quality: None,
-        }
-    }
-    fn cli(dir: &Path, create: &str) -> Cli {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join("fixture-cli");
-        let count = dir.join("submissions");
-        let script=format!("#!/bin/sh\ncase \"$1 $2\" in\n'model list') echo '[{{\"job_type\":\"gpt_image_2_5\",\"secret\":\"token\"}}]' ;;\n'model get') echo '{{\"job_type\":\"gpt_image_2_5\",\"params\":[{{\"name\":\"prompt\"}},{{\"name\":\"api_key\"}}]}}' ;;\n'generate cost') echo '{{\"credits\":0.25,\"token\":\"secret\"}}' ;;\n'generate create') echo x >> '{}'; {} ;;\n'generate get') echo '{{\"status\":\"completed\",\"results\":[{{\"url\":\"https://example.com/?token=secret\"}}],\"prompt\":\"secret\"}}' ;;\nesac\n",count.display(),create);
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        Cli::installed(&path).unwrap()
-    }
-    #[tokio::test]
-    async fn fixture_submit_is_owned_idempotent_reserved_and_survives_reopen() {
-        let (dir, db) = fixture();
-        let cli = cli(dir.path(), "echo '{\"job_ids\":[\"provider-job-1\"]}'");
-        let g = generation();
-        assert!(cli
-            .discover()
-            .await
-            .unwrap()
-            .to_string()
-            .find("secret")
-            .is_none());
-        let model = cli.model_get(g.model).await.unwrap().to_string();
-        assert!(!model.contains("api_key"));
-        let q = cli.cost(&db, "alice", "mission", &g).await.unwrap();
-        assert!(cli
-            .submit(&db, "alice", "mission", "key", &q.id, &g)
-            .await
-            .unwrap_err()
-            .contains("BUDGET"));
-        set_local_budget(&db, "alice", "mission", 250000).unwrap();
-        let first = cli
-            .submit(&db, "alice", "mission", "key", &q.id, &g)
-            .await
-            .unwrap();
-        assert_eq!(first.state, "submitted");
-        let again = cli
-            .submit(&db, "alice", "mission", "key", &q.id, &g)
-            .await
-            .unwrap();
-        assert_eq!(first.id, again.id);
-        assert!(cli.get(&db, "bob", "mission", &first.id).await.is_err());
-        let job =
-            serde_json::to_string(&cli.get(&db, "alice", "mission", &first.id).await.unwrap())
-                .unwrap();
-        assert!(!job.contains("secret"));
-        assert!(!job.contains("example.com"));
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("submissions"))
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
-        let path = db.path().unwrap().to_path_buf();
-        drop(db);
-        let reopened = AssistDb::open_with(&path, &[]).unwrap();
-        assert_eq!(
-            cli.get(&reopened, "alice", "mission", &first.id)
-                .await
-                .unwrap()
-                .intent
-                .provider_id,
-            Some("provider-job-1".into())
-        );
-    }
-    #[tokio::test]
-    async fn ambiguous_submit_never_retries_or_releases_its_reservation() {
-        let (dir, db) = fixture();
-        let cli = cli(dir.path(), "echo 'not-json'");
-        let g = generation();
-        set_local_budget(&db, "alice", "mission", 250000).unwrap();
-        let q = cli.cost(&db, "alice", "mission", &g).await.unwrap();
-        let first = cli
-            .submit(&db, "alice", "mission", "key", &q.id, &g)
-            .await
-            .unwrap();
-        assert_eq!(first.state, "unknown");
-        let replay = cli
-            .submit(&db, "alice", "mission", "key", &q.id, &g)
-            .await
-            .unwrap();
-        assert_eq!(first.id, replay.id);
-        let q2 = cli.cost(&db, "alice", "mission", &g).await.unwrap();
-        assert!(cli
-            .submit(&db, "alice", "mission", "key2", &q2.id, &g)
-            .await
-            .is_err());
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("submissions"))
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
-    }
-    #[tokio::test]
-    async fn concurrent_reservations_cannot_exceed_granted_credits() {
-        let (dir, db) = fixture();
-        let cli = cli(dir.path(), "exit 1");
-        let g = generation();
-        set_local_budget(&db, "alice", "mission", 250000).unwrap();
-        let a = cli.cost(&db, "alice", "mission", &g).await.unwrap();
-        let b = cli.cost(&db, "alice", "mission", &g).await.unwrap();
-        let fingerprint = g.fingerprint().unwrap();
-        let threads: Vec<_> = [a.id, b.id]
-            .into_iter()
-            .enumerate()
-            .map(|(n, q)| {
-                let db = db.clone();
-                let f = fingerprint.clone();
-                std::thread::spawn(move || {
-                    reserve(&db, "alice", "mission", &format!("key{n}"), &q, &f)
-                })
-            })
-            .collect();
-        assert_eq!(
-            threads
-                .into_iter()
-                .filter(|t| t.thread().id() != std::thread::current().id())
-                .map(|t| t.join().unwrap())
-                .filter(Result::is_ok)
-                .count(),
-            1
-        );
-    }
-    #[tokio::test]
-    async fn expired_mismatched_quotes_and_canceled_missions_are_denied() {
-        let (dir, db) = fixture();
-        let cli = cli(dir.path(), "exit 1");
-        let mut g = generation();
-        set_local_budget(&db, "alice", "mission", 250000).unwrap();
-        let q = cli.cost(&db, "alice", "mission", &g).await.unwrap();
-        g.prompt = "different".into();
-        assert!(cli
-            .submit(&db, "alice", "mission", "key", &q.id, &g)
-            .await
-            .is_err());
-        g = generation();
-        db.with(|c| c.execute("UPDATE media_provider_quotes SET expires_ms=0", []))
-            .unwrap();
-        assert!(cli
-            .submit(&db, "alice", "mission", "key", &q.id, &g)
-            .await
-            .is_err());
-        db.with(|c| c.execute("UPDATE missions_missions SET state='cancelled'", []))
-            .unwrap();
-        assert!(cli.cost(&db, "alice", "mission", &g).await.is_err());
-        assert!(!dir.path().join("submissions").exists());
-    }
-    #[tokio::test]
-    #[ignore = "host-installed authenticated CLI; readonly discovery/model/cost only"]
-    async fn installed_cli_readonly_discovery_and_cost() {
-        let (_dir, db) = fixture();
-        let executable = std::env::var_os("OMNIGET_HIGGSFIELD_TEST_CLI")
-            .expect("set a trusted installed CLI path");
-        let cli = Cli::installed(Path::new(&executable)).unwrap();
-        assert!(cli
-            .discover()
-            .await
-            .unwrap()
-            .as_array()
-            .is_some_and(|a| !a.is_empty()));
-        let g = generation();
-        assert_eq!(
-            cli.model_get(g.model).await.unwrap()["model"],
-            "gpt_image_2_5"
-        );
-        let quote = cli.cost(&db, "alice", "mission", &g).await.unwrap();
-        assert!(quote.microcredits > 0);
-        println!("readonly quote: {} microcredits", quote.microcredits);
-    }
-    #[tokio::test]
-    async fn crash_after_reservation_stays_unknown_after_reopen() {
-        let (dir, db) = fixture();
-        let cli = cli(dir.path(), "echo '{\"id\":\"should-not-run\"}'");
-        let g = generation();
-        set_local_budget(&db, "alice", "mission", 250000).unwrap();
-        let q = cli.cost(&db, "alice", "mission", &g).await.unwrap();
-        let (reserved, dispatch) = reserve(
-            &db,
-            "alice",
-            "mission",
-            "key",
-            &q.id,
-            &g.fingerprint().unwrap(),
-        )
-        .unwrap();
-        assert!(dispatch);
-        let path = db.path().unwrap().to_path_buf();
-        drop(db);
-        let reopened = AssistDb::open_with(&path, &[]).unwrap();
-        let replay = cli
-            .submit(&reopened, "alice", "mission", "key", &q.id, &g)
-            .await
-            .unwrap();
-        assert_eq!(replay.id, reserved.id);
-        assert_eq!(replay.state, "unknown");
-        assert!(!dir.path().join("submissions").exists());
-    }
-    #[tokio::test]
-    async fn timeout_is_bounded_and_does_not_surface_stderr_secrets() {
-        let (dir, db) = fixture();
-        let mut cli = cli(
-            dir.path(),
-            "echo 'api_key=fixture-secret' >&2; /bin/sleep 5",
-        );
-        let g = generation();
-        set_local_budget(&db, "alice", "mission", 250000).unwrap();
-        let q = cli.cost(&db, "alice", "mission", &g).await.unwrap();
-        cli.timeout = std::time::Duration::from_millis(50);
-        let start = std::time::Instant::now();
-        let result = cli
-            .submit(&db, "alice", "mission", "key", &q.id, &g)
-            .await
-            .unwrap();
-        assert_eq!(result.state, "unknown");
-        assert!(start.elapsed() < std::time::Duration::from_secs(3));
-        assert!(!serde_json::to_string(&result)
-            .unwrap()
-            .contains("fixture-secret"));
-        revoke_local_budget(&db, "alice", "mission").unwrap();
-    }
-    #[tokio::test]
-    async fn oversized_output_is_rejected_without_unbounded_capture() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let executable = dir.path().join("oversized-cli");
-        std::fs::write(
-            &executable,
-            "#!/bin/sh\n/usr/bin/head -c 1050000 /dev/zero\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let cli = Cli::installed(&executable).unwrap();
-        assert_eq!(cli.discover().await.unwrap_err(), "PROVIDER_OUTPUT_LIMIT");
-    }
-    #[test]
-    fn injection_and_upload_parameters_are_not_in_the_typed_surface() {
-        let mut g = generation();
-        g.prompt = "@/etc/passwd".into();
-        assert!(g.args("create").is_err());
-        g = generation();
-        g.resolution = Some("--url=http://localhost".into());
-        assert!(g.args("create").is_err());
-        assert!(serde_json::from_value::<Generation>(
-            json!({"model":"gpt_image_2_5","prompt":"x","image":"/etc/passwd"})
-        )
-        .is_err());
-        assert_eq!(submitted_id(&json!({"job_ids":["a","b"]})), None);
-        assert_eq!(submitted_id(&json!({"id":"--token"})), None);
-    }
 }

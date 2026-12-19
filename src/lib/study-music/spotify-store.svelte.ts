@@ -127,7 +127,7 @@ export function spotifyTrackToMusicTrack(track: SpotifyTrack): MusicTrack {
 
 async function resolveSpotifyToYoutube(track: MusicTrack): Promise<string> {
   if (!track.title || !track.artist) {
-    throw new Error("Track sem metadata pra resolver no YouTube");
+    throw new Error("This track has no metadata to find it on YouTube");
   }
   console.log("[spotify-yt] resolving:", {
     title: track.title,

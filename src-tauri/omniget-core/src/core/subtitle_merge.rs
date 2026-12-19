@@ -84,8 +84,15 @@ pub struct Cue {
     pub text: String,
 }
 
+fn to_ms(h: u64, m: u64, sec: u64, frac_ms: u64) -> Option<u64> {
+    h.checked_mul(3600)?
+        .checked_add(m.checked_mul(60)?)?
+        .checked_add(sec)?
+        .checked_mul(1000)?
+        .checked_add(frac_ms)
+}
+
 fn parse_ts(s: &str) -> Option<u64> {
-    // Accepts HH:MM:SS,mmm / HH:MM:SS.mmm / MM:SS.mmm
     let s = s.trim();
     let (hms, ms_part) = if let Some((a, b)) = s.split_once(',') {
         (a, b)
@@ -116,7 +123,7 @@ fn parse_ts(s: &str) -> Option<u64> {
         ),
         _ => return None,
     };
-    Some(((h * 3600 + m * 60 + sec) * 1000) + ms)
+    to_ms(h, m, sec, ms)
 }
 
 fn fmt_ts(ms: u64) -> String {
@@ -128,7 +135,6 @@ fn fmt_ts(ms: u64) -> String {
 }
 
 fn parse_ass_ts(s: &str) -> Option<u64> {
-    // ASS uses H:MM:SS.cc (centiseconds, 2 digits).
     let s = s.trim();
     let (hms, cc) = s.rsplit_once('.')?;
     let centis: u64 = cc.chars().take(2).collect::<String>().parse().ok()?;
@@ -142,7 +148,7 @@ fn parse_ass_ts(s: &str) -> Option<u64> {
         [m, s] => (0, m.trim().parse().ok()?, s.trim().parse().ok()?),
         _ => return None,
     };
-    Some(((h * 3600 + m * 60 + sec) * 1000) + centis * 10)
+    to_ms(h, m, sec, centis * 10)
 }
 
 fn fmt_ass_ts(ms: u64) -> String {
@@ -304,48 +310,26 @@ pub fn cues_to_vtt(cues: &[Cue]) -> String {
     out
 }
 
-fn strip_tags(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for c in s.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    out
-}
-
-// Flattens an SRT/VTT subtitle into plain transcript text. yt-dlp auto-subs
-// roll up and repeat lines heavily, so consecutive duplicate lines are
-// collapsed. Used to feed transcripts to the AI summarizer.
-pub fn extract_transcript(content: &str) -> String {
-    let blocks = if content.trim_start().starts_with("WEBVTT") {
-        parse_vtt(content)
-    } else {
-        parse_srt(content)
-    };
-    let mut lines: Vec<String> = Vec::new();
-    for b in blocks {
-        for raw in b.text.split('\n') {
-            let line = strip_tags(raw).trim().to_string();
-            if line.is_empty() {
-                continue;
-            }
-            if lines.last().map(|l| l == &line).unwrap_or(false) {
-                continue;
-            }
-            lines.push(line);
-        }
-    }
-    lines.join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_too_large_for_milliseconds_drops_the_cue() {
+        let srt = "1\n00:44444444444444444444:01,000 --> 00:00:02,000\ngone\n\n\
+                   2\n4444444444444444:44444444444444:01,000 --> 00:00:02,000\ngone\n\n\
+                   3\n00:00:03,000 --> 00:00:04,000\nkept";
+        let cues = parse_cues(srt);
+        assert_eq!(cues.len(), 1);
+        assert_eq!((cues[0].start_ms, cues[0].text.as_str()), (3000, "kept"));
+
+        let ass = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+                   Dialogue: 0,4444444444444444:00:01.00,0:00:02.00,Default,,0,0,0,,gone\n\
+                   Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,kept";
+        let cues = parse_cues_ass(ass);
+        assert_eq!(cues.len(), 1);
+        assert_eq!((cues[0].start_ms, cues[0].text.as_str()), (3000, "kept"));
+    }
 
     #[test]
     fn srt_blocks_parsed_index_aligned() {
@@ -381,20 +365,6 @@ mod tests {
     fn empty_inputs_are_safe() {
         assert_eq!(merge_bilingual_srt("", ""), "");
         assert_eq!(merge_bilingual_vtt("", ""), "WEBVTT\r\n");
-    }
-
-    #[test]
-    fn transcript_strips_tags_and_dedupes() {
-        let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<c>Hello</c> world\n\n00:00:02.000 --> 00:00:03.000\nHello world\n\n00:00:03.000 --> 00:00:04.000\nNext line";
-        let t = extract_transcript(vtt);
-        assert_eq!(t, "Hello world Next line");
-    }
-
-    #[test]
-    fn transcript_srt_plain() {
-        let srt =
-            "1\n00:00:01,000 --> 00:00:02,000\nFirst\n\n2\n00:00:03,000 --> 00:00:04,000\nSecond";
-        assert_eq!(extract_transcript(srt), "First Second");
     }
 
     #[test]
@@ -440,7 +410,6 @@ mod tests {
         let ass = cues_to_ass(&cues);
         assert!(ass.contains("[Events]"));
         assert!(ass.contains("Dialogue: 0,0:00:01.50,0:00:02.25,Default,,0,0,0,,Hello"));
-        // parse_cues must auto-detect ASS and restore \N as newline.
         let back = parse_cues(&ass);
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].start_ms, 1500);

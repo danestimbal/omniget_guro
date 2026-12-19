@@ -325,10 +325,10 @@
     {/if}
 
     {#if loading}
-      <div class="state">Carregando…</div>
+      <div class="state">Loading…</div>
     {:else if !selected}
       <div class="state empty-state">
-        <h2>Selecione uma playlist</h2>
+        <h2>Select a playlist</h2>
         <p>Or create a new one with the button on the left.</p>
       </div>
     {:else}
@@ -348,7 +348,7 @@
             <p class="desc">{selected.description}</p>
           {/if}
           <p class="meta">
-            {entries.length} cursos · atualizada em {fmtDate(selected.updated_at)}
+            {entries.length} courses · atualizada em {fmtDate(selected.updated_at)}
           </p>
         </div>
         <div class="head-actions">
@@ -408,7 +408,7 @@
           {/each}
         </ol>
         <p class="reorder-hint">
-          Arraste pelo <code>⋮⋮</code> para reordenar.
+          Drag by <code>⋮⋮</code> to reorder.
         </p>
       {/if}
     {/if}

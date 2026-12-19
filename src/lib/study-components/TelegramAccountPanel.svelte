@@ -14,7 +14,7 @@
     type TelegramSelf,
   } from "$lib/study-telegram-bridge";
 
-  let { open = $bindable(false), sessionPhone } = $props<{ open: boolean; sessionPhone: string }>();
+  let { open = $bindable(false), sessionPhone }: { open: boolean; sessionPhone: string } = $props();
 
   let loading = $state(false);
   let error = $state("");
@@ -51,7 +51,7 @@
       profiles = list;
       backups = bks;
     } catch (e: any) {
-      error = typeof e === "string" ? e : (e?.message ?? "Erro");
+      error = typeof e === "string" ? e : (e?.message ?? "Error");
     } finally {
       loading = false;
     }
@@ -81,7 +81,7 @@
       saveLabel = "";
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       saveBusy = false;
     }
@@ -101,7 +101,7 @@
       renameLabel = "";
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       renameBusy = false;
     }
@@ -119,7 +119,7 @@
       confirmRestoreId = null;
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       actionBusy = false;
     }
@@ -134,7 +134,7 @@
       confirmDeleteId = null;
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       actionBusy = false;
     }
@@ -147,7 +147,7 @@
       showToast("info", `Backup criado: ${r.name}`);
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       actionBusy = false;
     }
@@ -299,7 +299,7 @@
             <div class="section-row">
               <span class="section-label">{$t("study.telegram.account.backups")}</span>
               <button type="button" class="ghost-btn" onclick={backupNow} disabled={actionBusy || (!sessionPhone && !me)}>
-                Criar backup agora
+                Back up now
               </button>
             </div>
             {#if backups.length === 0}

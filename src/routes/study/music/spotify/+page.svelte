@@ -197,7 +197,7 @@
       {/if}
     </div>
   {:else if spotifyStore.loadingLibrary && spotifyStore.savedTracks.length === 0}
-    <p class="muted">Carregando biblioteca…</p>
+    <p class="muted">Loading library…</p>
   {:else}
     {#if spotifyStore.isPremium && spotifyStore.widevineSupported}
       <div class="status-banner sdk">
@@ -218,7 +218,7 @@
     {#if spotifyStore.recentlyPlayed.length > 0}
       <section class="block">
         <header class="block-head">
-          <h2>Tocadas recentemente</h2>
+          <h2>Recently played</h2>
         </header>
         <div class="album-pills-grid">
           {#each spotifyStore.recentlyPlayed.slice(0, 8) as track (track.id + (track.played_at ?? ""))}
@@ -250,7 +250,7 @@
     {#if spotifyStore.playlists.length > 0}
       <section class="block">
         <header class="block-head">
-          <h2>Suas playlists</h2>
+          <h2>Your playlists</h2>
           <div class="scroll-arrows">
             <button type="button" class="arrow" onclick={() => scrollContainer("sp-playlists", -1)} aria-label={$t("study.music.spotify_prev_aria") as string}>
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
@@ -289,7 +289,7 @@
     {#if spotifyStore.topArtists.length > 0}
       <section class="block">
         <header class="block-head">
-          <h2>Seus artistas</h2>
+          <h2>Your artists</h2>
           <div class="scroll-arrows">
             <button type="button" class="arrow" onclick={() => scrollContainer("sp-artists", -1)} aria-label={$t("study.music.spotify_prev_aria") as string}>
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>

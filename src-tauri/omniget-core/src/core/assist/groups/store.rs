@@ -1,18 +1,12 @@
-//! Tables of the groups module: conversation context, rooms, members,
-//! messages with typed authorship, shares. Every function takes the database
-//! explicitly so tests use their own file; the app passes `db::global()`.
-
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-use super::super::ctx::{ContextKind, Scope};
+use super::super::ctx::ContextKind;
 use super::super::db::AssistDb;
 use super::super::{new_id, now_ms};
 use super::{RoomLimits, ERR_GROUP, ERR_GROUP_NOT_FOUND, ROOM_PREFIX};
-
-// ── conversation context (A04, A05) ──────────────────────────────────────
 
 fn kind_str(k: ContextKind) -> &'static str {
     match k {
@@ -21,8 +15,6 @@ fn kind_str(k: ContextKind) -> &'static str {
     }
 }
 
-/// Stored context of one conversation id (as the coordinator sees it).
-/// Missing row = personal.
 pub fn context_in(
     db: &AssistDb,
     conversation: &str,
@@ -41,8 +33,6 @@ pub fn context_in(
     })
 }
 
-/// Sets the context of one conversation; `None` = personal. The path must
-/// already be canonical (code_tools canonicalises before calling).
 pub fn set_context_in(
     db: &AssistDb,
     conversation: &str,
@@ -66,8 +56,6 @@ pub fn set_context_in(
     Ok(())
 }
 
-/// Imports the legacy `workspaces.json` bindings: only conversations with no
-/// row yet, so a choice made after the import is never overwritten.
 pub fn import_legacy_in(
     db: &AssistDb,
     map: &std::collections::HashMap<String, PathBuf>,
@@ -87,26 +75,18 @@ pub fn import_legacy_in(
     })
 }
 
-// ── rooms ────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Member {
     pub bot: String,
-    /// Free text shown in the room ("Curador", "Pesquisador").
     #[serde(default)]
     pub role: String,
 }
 
-/// How a user message picks who answers.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MentionPolicy {
-    /// `@bot` answers alone; without a mention, the coordinator, else the
-    /// room's default bot. Never everybody.
     #[default]
     MentionsOrCoordinator,
-    /// Only explicit mentions start a run; a message without one is kept
-    /// in the room and nobody answers.
     MentionsOnly,
 }
 
@@ -146,8 +126,6 @@ pub fn is_room_id(id: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit())
 }
 
-/// `"<room>~<bot>"` → `(room, bot)`. Also accepts `_` as the separator,
-/// which is what a file-name sanitiser turns `~` into.
 pub fn participant(conversation: &str) -> Option<(&str, &str)> {
     let cut = ROOM_PREFIX.len() + 12;
     if conversation.len() <= cut + 1 || !conversation.is_char_boundary(cut) {
@@ -162,12 +140,10 @@ pub fn participant(conversation: &str) -> Option<(&str, &str)> {
     (!bot.is_empty()).then_some((room, bot))
 }
 
-/// The session id of one member inside a room.
 pub fn participant_id(room: &str, bot: &str) -> String {
     format!("{room}~{bot}")
 }
 
-/// The room a conversation id belongs to (itself or as a participant).
 pub fn room_of(conversation: &str) -> Option<&str> {
     if is_room_id(conversation) {
         return Some(conversation);
@@ -205,17 +181,6 @@ fn validate(draft: &RoomDraft) -> Result<(), String> {
     Ok(())
 }
 
-pub fn create_room(db: &AssistDb, draft: &RoomDraft) -> Result<Room, String> {
-    validate(draft)?;
-    let id = format!(
-        "{ROOM_PREFIX}{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..12]
-    );
-    db.tx(|tx| create_room_tx(tx, &id, draft))?;
-    get_room(db, &id)
-}
-
-/// Scoped callers attach ownership/idempotency in the same transaction.
 pub(crate) fn create_room_tx(
     tx: &rusqlite::Transaction,
     id: &str,
@@ -241,8 +206,7 @@ pub(crate) fn create_room_tx(
             ],
         )
         .map_err(|e| format!("{ERR_GROUP}: {e}"))?;
-    write_members(tx, &id, &draft.members)?;
-    // A room is a conversation too: personal until a folder is picked.
+    write_members(tx, id, &draft.members)?;
     tx.execute(
         "INSERT OR IGNORE INTO groups_conversations(id, kind, workspace, imported, updated_ms)
              VALUES (?1, 'projectless', NULL, 0, ?2)",
@@ -263,52 +227,6 @@ fn write_members(tx: &rusqlite::Transaction, room: &str, members: &[Member]) -> 
         .map_err(|e| format!("{ERR_GROUP}: {e}"))?;
     }
     Ok(())
-}
-
-/// Replaces the room's settings. Removing a member cuts its future access
-/// (it is no longer resolved into the room); what it already saw stays with
-/// the provider it went to, and the UI says so.
-pub fn update_room(db: &AssistDb, id: &str, draft: &RoomDraft) -> Result<Room, String> {
-    validate(draft)?;
-    let current = get_room(db, id)?;
-    let limits = draft.limits.clone().unwrap_or(current.limits);
-    db.tx(|tx| {
-        tx.execute(
-            "UPDATE groups_rooms SET title = ?2, coordinator = ?3, default_bot = ?4, mention_policy = ?5,
-                limits = ?6, updated_ms = ?7 WHERE id = ?1",
-            params![
-                id,
-                draft.title.trim(),
-                draft.coordinator,
-                draft.default_bot,
-                serde_json::to_string(&draft.mention_policy).unwrap_or_default(),
-                serde_json::to_string(&limits).unwrap_or_default(),
-                now_ms()
-            ],
-        )
-        .map_err(|e| format!("{ERR_GROUP}: {e}"))?;
-        write_members(tx, id, &draft.members)?;
-        Ok(())
-    })?;
-    get_room(db, id)
-}
-
-pub fn delete_room(db: &AssistDb, id: &str) -> Result<(), String> {
-    db.tx(|tx| {
-        for sql in [
-            "DELETE FROM groups_shares WHERE room = ?1",
-            "DELETE FROM groups_runs WHERE room = ?1",
-            "DELETE FROM groups_tasks WHERE room = ?1",
-            "DELETE FROM groups_messages WHERE room = ?1",
-            "DELETE FROM groups_members WHERE room = ?1",
-            "DELETE FROM groups_rooms WHERE id = ?1",
-            "DELETE FROM groups_conversations WHERE id = ?1",
-        ] {
-            tx.execute(sql, [id])
-                .map_err(|e| format!("{ERR_GROUP}: {e}"))?;
-        }
-        Ok(())
-    })
 }
 
 fn room_from_row(r: &Row) -> rusqlite::Result<Room> {
@@ -362,31 +280,11 @@ pub fn get_room(db: &AssistDb, id: &str) -> Result<Room, String> {
     })
 }
 
-pub fn list_rooms(db: &AssistDb) -> Result<Vec<Room>, String> {
-    let rooms: Vec<Room> = db.with(|c| {
-        let mut st = c.prepare(&format!(
-            "SELECT {ROOM_COLS} FROM groups_rooms ORDER BY updated_ms DESC"
-        ))?;
-        let rows = st.query_map([], room_from_row)?;
-        rows.collect()
-    })?;
-    rooms
-        .into_iter()
-        .map(|r| {
-            let members = members_of(db, &r.id)?;
-            Ok(Room { members, ..r })
-        })
-        .collect()
-}
-
-// ── messages ─────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthorKind {
     User,
     Bot,
-    /// Notes the app writes into the room (a limit reached, a run cancelled).
     System,
 }
 
@@ -419,7 +317,6 @@ pub struct RoomMessage {
     pub task_id: Option<String>,
     pub round: i64,
     pub text: String,
-    /// `done`, `failed`, `cancelled`, `interrupted`.
     pub status: String,
     pub created_ms: i64,
 }
@@ -489,10 +386,6 @@ pub fn insert_message_tx(
     })
 }
 
-pub fn insert_message(db: &AssistDb, m: &NewMessage) -> Result<RoomMessage, String> {
-    db.tx(|tx| insert_message_tx(tx, m))
-}
-
 fn message_from_row(r: &Row) -> rusqlite::Result<RoomMessage> {
     let author: String = r.get(3)?;
     Ok(RoomMessage {
@@ -514,20 +407,6 @@ fn message_from_row(r: &Row) -> rusqlite::Result<RoomMessage> {
 const MSG_COLS: &str =
     "id, room, seq, author_kind, bot_id, reply_to, run_id, task_id, round, text, status, created_ms";
 
-/// Every message of a room, oldest first (the UI's transcript).
-pub fn messages(db: &AssistDb, room: &str) -> Result<Vec<RoomMessage>, String> {
-    db.with(|c| {
-        let mut st = c.prepare(&format!(
-            "SELECT {MSG_COLS} FROM groups_messages WHERE room = ?1 ORDER BY seq"
-        ))?;
-        let rows = st.query_map([room], message_from_row)?;
-        rows.collect()
-    })
-}
-
-/// The last `n` messages everybody in the room can see, oldest first: what
-/// a member's turn receives as room context (never another member's private
-/// session, never delegated work that is still running).
 pub fn recent_visible(db: &AssistDb, room: &str, n: usize) -> Result<Vec<RoomMessage>, String> {
     let mut out: Vec<RoomMessage> = db.with(|c| {
         let mut st = c.prepare(&format!(
@@ -541,75 +420,17 @@ pub fn recent_visible(db: &AssistDb, room: &str, n: usize) -> Result<Vec<RoomMes
     Ok(out)
 }
 
-// ── shares (memory reaches a room only by an explicit user choice) ──────
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Share {
     pub id: String,
     pub room: String,
-    /// Scope key being shared (`user`, `bot:<id>`).
     pub scope: String,
-    /// One memory record, or `None` for the whole scope.
     pub record_id: Option<String>,
-    /// Who chose to share (always the local user; kept for provenance).
     pub shared_by: String,
     pub note: String,
     pub created_ms: i64,
 }
 
-/// Records an explicit share. Only the UI principal may call this (the
-/// command layer); a bot tool never can, so a model cannot widen its scope.
-pub fn add_share(
-    db: &AssistDb,
-    room: &str,
-    scope: &Scope,
-    record_id: Option<&str>,
-    note: &str,
-) -> Result<Share, String> {
-    if matches!(scope, Scope::Room { .. }) {
-        return Err(format!(
-            "{ERR_GROUP}: a room scope cannot be shared into a room"
-        ));
-    }
-    get_room(db, room)?;
-    let share = Share {
-        id: new_id(),
-        room: room.to_string(),
-        scope: scope.key(),
-        record_id: record_id.map(str::to_string),
-        shared_by: super::super::ctx::LOCAL_USER.to_string(),
-        note: note.to_string(),
-        created_ms: now_ms(),
-    };
-    db.with(|c| {
-        c.execute(
-            "INSERT INTO groups_shares(id, room, scope, record_id, shared_by, note, created_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                share.id,
-                share.room,
-                share.scope,
-                share.record_id,
-                share.shared_by,
-                share.note,
-                share.created_ms
-            ],
-        )
-    })?;
-    Ok(share)
-}
-
-pub fn revoke_share(db: &AssistDb, id: &str) -> Result<(), String> {
-    db.with(|c| {
-        c.execute(
-            "UPDATE groups_shares SET revoked_ms = ?2 WHERE id = ?1 AND revoked_ms IS NULL",
-            params![id, now_ms()],
-        )
-    })?;
-    Ok(())
-}
-
-/// Active shares of a room (whole scopes and single records).
 pub fn shares(db: &AssistDb, room: &str) -> Result<Vec<Share>, String> {
     db.with(|c| {
         let mut st = c.prepare(

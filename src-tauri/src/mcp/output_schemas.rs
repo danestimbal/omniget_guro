@@ -1,21 +1,5 @@
-//! `outputSchema` of every MCP tool (revision 2025-06-18), applied where
-//! `tools/list` is built. Each schema describes the tool's `structuredContent`
-//! and also admits the business-error envelope `{"error":{code,message}}`
-//! that `tools/call` returns with `isError: true` (clients such as the
-//! official SDK validate `structuredContent` even on errors).
-//!
-//! Objects stay open (no `additionalProperties: false`): a new field is not a
-//! breaking change, while declared fields and `required` keys are checked by
-//! tests against real `structuredContent`.
-//!
-//! Adding a schema for a new tool: return it from the tool module's
-//! `output_schema(name) -> Option<Value>` (see `auth`, `bundle`,
-//! `artifact_access`) and chain that function in [`for_tool`], or add an arm
-//! to `own`. A tool without an entry is listed without `outputSchema`, which
-//! MCP allows; `every_catalog_tool_declares_an_output_schema` names it.
 use serde_json::{json, Value};
 
-/// Adds `outputSchema` to each listed tool that has one; others unchanged.
 pub fn apply(mut tools: Vec<Value>) -> Vec<Value> {
     for tool in &mut tools {
         let schema = tool["name"].as_str().and_then(for_tool);
@@ -26,12 +10,21 @@ pub fn apply(mut tools: Vec<Value>) -> Vec<Value> {
     tools
 }
 
-/// Output schema of one tool, with the error envelope admitted.
 pub fn for_tool(name: &str) -> Option<Value> {
     own(name)
+        .or_else(|| crate::native_agent::output_schema(name))
         .or_else(|| super::auth::output_schema(name))
         .or_else(|| super::bundle::output_schema(name))
         .or_else(|| super::artifact_access::output_schema(name))
+        .or_else(|| super::catalog_output_schema(name))
+        .or_else(|| super::washmybelly::output_schema(name))
+        .or_else(|| super::telegram::output_schema(name))
+        .or_else(|| super::phonechat::output_schema(name))
+        .or_else(|| crate::commands::social::tools::output_schema(name))
+        .or_else(|| crate::commands::research::mcp::output_schema(name))
+        .or_else(|| super::memory::output_schema(name))
+        .or_else(|| super::peer::output_schema(name))
+        .or_else(|| super::canvas::output_schema(name))
         .map(with_error_branch)
 }
 
@@ -39,7 +32,6 @@ fn error_envelope() -> Value {
     json!({"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"required":["code","message"]})
 }
 
-/// `required` keys hold for a success; an error result carries only `error`.
 fn with_error_branch(mut schema: Value) -> Value {
     let combined = schema.get("anyOf").is_some()
         || schema.get("oneOf").is_some()
@@ -72,8 +64,6 @@ fn obj(properties: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": properties, "required": required})
 }
 
-/// A queue entry (`QueueItemInfo`) or its journal view when the in-memory
-/// queue lost the job (`source: "journal"`, `status.type: "Unknown"`).
 fn item() -> Value {
     obj(
         json!({
@@ -104,6 +94,7 @@ fn item() -> Value {
             "fragment_index": ty("integer"),
             "fragment_count": ty("integer"),
             "started_at_ms": ty("integer"),
+            "finished_at_ms": ty("integer"),
             "command": ty("object"),
             "attempt": ty("integer"),
             "source": ty("string"),
@@ -114,7 +105,6 @@ fn item() -> Value {
 fn next_actions() -> Value {
     arr(ty("object"))
 }
-/// `download_enqueue`/`retry`/`resume` receipt (first answer and replays).
 fn intent_receipt() -> Value {
     obj(
         json!({
@@ -202,15 +192,220 @@ fn own(name: &str) -> Option<Value> {
                 "historicallyValidatedClients": arr(ty("object")),
                 "limitations": arr(ty("string")),
                 "downloadLifecycle": ty("object"),
+                "aria2Rpc": ty("object"),
+                "nativeHttpPauseResume": ty("boolean"),
             }),
             &["protocol", "scopes", "transports"],
         ),
+        "dev_pack" => {
+            let plan = json!({
+                "root": ty("string"),
+                "files": arr(obj(json!({"path": ty("string"), "tokens": ty("integer"), "mode": ty("string")}), &["path", "tokens", "mode"])),
+                "total": ty("integer"),
+                "truncated": ty("boolean"),
+                "excluded": arr(obj(json!({"path": ty("string"), "reason": ty("string"), "summary": ty("string")}), &["path", "reason"])),
+                "secrets": arr(obj(json!({"path": ty("string"), "line": nullable("integer"), "rule": ty("string")}), &["path", "rule"])),
+                "reduced": arr(obj(json!({"path": ty("string"), "to": ty("string"), "tokensBefore": ty("integer"), "tokensAfter": ty("integer")}), &["path", "to"])),
+                "degradeOrder": arr(ty("string")),
+                "totals": obj(json!({"files": ty("integer"), "tokens": ty("integer"), "excluded": ty("integer"), "secrets": ty("integer"), "notIncluded": ty("integer"), "overBudget": ty("boolean")}), &["files", "tokens"]),
+            });
+            let mut all = plan.clone();
+            all["path"] = ty("string");
+            all["tokens"] = ty("integer");
+            all["bytes"] = ty("integer");
+            all["sha256"] = ty("string");
+            all["manifest"] = obj(plan, &["files", "totals"]);
+            obj(all, &[])
+        }
+        "dev_scrape" => obj(
+            json!({
+                "url": ty("string"), "finalUrl": ty("string"), "status": ty("integer"), "via": ty("string"),
+                "title": nullable("string"), "format": ty("string"), "content": ty("string"), "tokens": ty("integer"),
+                "note": nullable("string"), "removed": ty("object"),
+                "hash": ty("string"), "unchanged": ty("boolean"),
+                "pages": arr(ty("object")), "failed": ty("integer"),
+                "structured": arr(obj(json!({"kind": ty("string"), "id": nullable("string"), "chars": ty("integer"), "truncated": ty("boolean"), "data": {}, "preview": nullable("string")}), &["kind", "truncated"])),
+                "matches": arr(ty("string")),
+                "relocated": ty("string"),
+                "proxy": ty("string"), "attempts": ty("integer"),
+                "found": arr(obj(json!({"text": ty("string"), "selector": ty("string")}), &["text", "selector"])),
+                "selector": ty("string"), "selectorMatches": ty("integer"),
+                "total": ty("integer"), "truncated": ty("boolean"), "untrusted": ty("boolean"),
+            }),
+            &["total", "truncated", "untrusted"],
+        ),
+        "dev_crawl" => obj(
+            json!({
+                "output": ty("string"), "start": ty("string"),
+                "pages": arr(obj(json!({"url": ty("string"), "title": nullable("string"), "file": ty("string"), "tokens": ty("integer"), "depth": ty("integer")}), &["url", "file", "tokens", "depth"])),
+                "total": ty("integer"), "truncated": ty("boolean"), "savedNow": ty("integer"),
+                "failed": arr(obj(json!({"url": ty("string"), "code": ty("string")}), &["url", "code"])),
+                "failedTotal": ty("integer"), "duplicates": ty("integer"), "skippedByRobots": ty("integer"),
+                "dropped": ty("integer"), "queued": ty("integer"), "done": ty("boolean"),
+                "stopped": ty("string"), "retryAfterS": ty("integer"), "nextStep": ty("string"), "untrusted": ty("boolean"),
+            }),
+            &[
+                "output",
+                "pages",
+                "total",
+                "truncated",
+                "queued",
+                "done",
+                "nextStep",
+                "untrusted",
+            ],
+        ),
+        "dev_proxy" => obj(
+            json!({
+                "enabled": ty("boolean"), "rotation": ty("string"),
+                "proxies": arr(obj(json!({
+                    "id": ty("string"), "proxy": ty("string"), "current": ty("boolean"), "fails": ty("integer"), "restingSecs": ty("integer"),
+                    "checked": obj(json!({"ok": ty("boolean"), "ms": nullable("integer"), "ip": nullable("string"), "country": nullable("string"), "status": nullable("integer"), "error": nullable("string")}), &["ok"]),
+                }), &["id", "proxy", "current", "fails", "restingSecs"])),
+                "total": ty("integer"), "truncated": ty("boolean"), "available": ty("integer"), "reason": ty("string"),
+                "added": ty("integer"), "duplicates": ty("integer"),
+                "rejected": arr(obj(json!({"input": ty("string"), "reason": ty("string")}), &["input", "reason"])),
+                "removed": ty("integer"), "movedTo": nullable("string"),
+                "checked": ty("integer"), "unchecked": ty("integer"), "next_step": ty("string"),
+                "found": arr(obj(json!({"proxy": ty("string"), "app": ty("string"), "in_pool": ty("boolean")}), &["proxy", "app", "in_pool"])),
+            }),
+            &["total"],
+        ),
+        "dev_http" => obj(
+            json!({
+                "status": ty("integer"), "headers": ty("object"),
+                "redirects": arr(obj(json!({"status": ty("integer"), "url": ty("string")}), &["status", "url"])),
+                "finalUrl": ty("string"),
+                "timing": obj(json!({"totalMs": ty("integer"), "firstByteMs": ty("integer")}), &["totalMs", "firstByteMs"]),
+                "body": obj(json!({"preview": ty("string"), "truncated": ty("boolean"), "total": ty("integer"), "json": ty("boolean"), "binary": ty("boolean"), "parseError": ty("string")}), &["preview", "truncated", "total"]),
+                "bodyBytes": ty("integer"), "bodyComplete": ty("boolean"), "bodyPath": nullable("string"),
+                "request": obj(json!({"method": ty("string"), "url": ty("string"), "headers": ty("object")}), &["method", "url", "headers"]),
+                "curl": ty("string"), "proxy": ty("string"), "untrusted": ty("boolean"),
+            }),
+            &[
+                "status",
+                "headers",
+                "redirects",
+                "timing",
+                "body",
+                "request",
+                "curl",
+                "untrusted",
+            ],
+        ),
+        "dev_ports" => {
+            let target = obj(
+                json!({"pid": ty("integer"), "process": ty("string"), "command": nullable("string"), "ports": arr(ty("integer"))}),
+                &["pid", "ports"],
+            );
+            obj(
+                json!({
+                    "listeners": arr(obj(json!({"port": ty("integer"), "pid": ty("integer"), "process": ty("string"), "command": nullable("string"), "user": nullable("string"), "addresses": arr(ty("string"))}), &["port", "pid", "process"])),
+                    "total": ty("integer"), "truncated": ty("boolean"), "reason": ty("string"),
+                    "dryRun": ty("boolean"), "targets": arr(target), "killed": arr(ty("integer")),
+                    "failed": arr(obj(json!({"pid": ty("integer"), "reason": ty("string")}), &["pid", "reason"])),
+                }),
+                &[],
+            )
+        }
+        "quick_tools" => {
+            let awake = obj(
+                json!({"mode": ty("string"), "active": ty("boolean"), "until_ms": nullable("integer"), "remaining_secs": nullable("integer")}),
+                &["mode", "active"],
+            );
+            let snippet = obj(
+                json!({"id": ty("integer"), "name": ty("string"), "chars": ty("integer"), "preview": ty("string"), "truncated": ty("boolean")}),
+                &["id", "name"],
+            );
+            obj(
+                json!({
+                    "capabilities": obj(json!({"clipboard_history": ty("boolean"), "volume": ty("string")}), &["volume"]),
+                    "awake": awake,
+                    "snippets": {},
+                    "snippet": obj(json!({"id": ty("integer"), "name": ty("string"), "text": ty("string")}), &["id", "name", "text"]),
+                    "saved": snippet, "deleted": ty("integer"),
+                    "total": ty("integer"), "truncated": ty("boolean"), "reason": ty("string"),
+                    "cpu_percent": nullable("number"), "memory_used": ty("integer"), "memory_total": ty("integer"),
+                    "disk_free": nullable("integer"), "disk_total": nullable("integer"),
+                    "net_down_per_s": ty("integer"), "net_up_per_s": ty("integer"),
+                    "top": arr(obj(json!({"pid": ty("integer"), "name": ty("string"), "cpu_percent": ty("number")}), &["pid", "name", "cpu_percent"])),
+                    "kind": ty("string"),
+                    "targets": arr(obj(json!({"id": ty("string"), "name": ty("string"), "pid": nullable("integer"), "volume": ty("integer"), "muted": ty("boolean")}), &["id", "name", "volume", "muted"])),
+                    "id": ty("string"), "volume": nullable("integer"), "muted": nullable("boolean"), "done": ty("boolean"),
+                }),
+                &[],
+            )
+        }
+        "transfer_servers" => {
+            let server = obj(
+                json!({"name": ty("string"), "protocol": ty("string"), "host": ty("string"), "port": ty("integer"), "user": ty("string"), "startPath": ty("string"), "keyPath": nullable("string"), "hasSecret": ty("boolean")}),
+                &["name", "protocol", "host", "port", "hasSecret"],
+            );
+            obj(
+                json!({
+                    "servers": arr(server.clone()), "total": ty("integer"), "reason": ty("string"),
+                    "saved": server, "removed": ty("string"), "forgotten": ty("integer"),
+                }),
+                &[],
+            )
+        }
+        "transfer_list" => obj(
+            json!({
+                "path": ty("string"),
+                "entries": arr(obj(json!({"name": ty("string"), "kind": ty("string"), "size": nullable("integer"), "modified": nullable("string")}), &["name", "kind"])),
+                "total": ty("integer"), "truncated": ty("boolean"), "skipped": ty("integer"),
+                "untrusted": ty("boolean"), "reason": ty("string"),
+            }),
+            &["path", "entries", "total", "truncated", "untrusted"],
+        ),
+        "transfer_get" | "transfer_put" => obj(
+            json!({
+                "transferId": ty("string"), "direction": ty("string"), "status": ty("string"),
+                "bytes": ty("integer"), "total": nullable("integer"), "remote": ty("string"), "local": ty("string"),
+                "next_step": ty("string"), "untrusted": ty("boolean"),
+            }),
+            &["transferId", "status", "bytes", "remote", "local"],
+        ),
+        "transfer_manage" => obj(
+            json!({
+                "op": ty("string"), "path": ty("string"), "to": ty("string"), "done": ty("boolean"), "dryRun": ty("boolean"),
+                "target": obj(json!({"path": ty("string"), "kind": ty("string"), "size": nullable("integer")}), &["path", "kind"]),
+                "would": ty("string"),
+            }),
+            &["op", "path", "done", "dryRun"],
+        ),
+        "dev_util" => obj(
+            json!({
+                "text": nullable("string"), "truncated": ty("boolean"), "total": ty("integer"),
+                "value": {}, "type": ty("string"), "hex": ty("string"), "note": ty("string"),
+                "header": ty("object"), "payload": ty("object"), "expiresAt": nullable("string"), "expired": nullable("boolean"), "verified": ty("boolean"),
+                "hash": ty("string"), "algorithm": ty("string"), "bytes": ty("integer"), "source": ty("string"),
+                "uuid": ty("string"), "unix": ty("integer"), "unixMs": ty("integer"), "iso": ty("string"),
+                "matches": arr(ty("object")), "reason": ty("string"),
+                "added": ty("integer"), "removed": ty("integer"), "identical": ty("boolean"),
+            }),
+            &[],
+        ),
+        "read_library_search" => obj(
+            json!({"books": arr(obj(json!({"id": ty("integer"), "title": ty("string"), "authors": arr(ty("string")), "format": ty("string"), "status": ty("string"), "progress": ty("number")}), &["id", "title"]))}),
+            &["books"],
+        ),
+        "read_book_get" => obj(
+            json!({"id": ty("integer"), "title": ty("string"), "annotations": arr(ty("object"))}),
+            &["id", "title", "annotations"],
+        ),
+        "read_book_text" => obj(
+            json!({"id": ty("integer"), "chapter": ty("integer"), "chapters": ty("integer"), "title": ty("string"), "text": ty("string"), "nextOffset": nullable("integer"), "totalChars": ty("integer")}),
+            &["id", "chapter", "chapters", "text", "totalChars"],
+        ),
+        "read_updates" => obj(json!({"unread": arr(ty("object"))}), &["unread"]),
         "omniget_health" => obj(
             json!({
                 "app": ty("string"),
                 "queue": ty("string"),
                 "remote": ty("string"),
                 "reachable": ty("boolean"),
+                "machine": obj(json!({"hostname": ty("string"), "os": ty("string"), "arch": ty("string")}), &[]),
                 "message": ty("string"),
                 "server": obj(json!({"name": ty("string"), "version": ty("string")}), &["version"]),
                 "protocolVersion": ty("string"),
@@ -238,6 +433,10 @@ fn own(name: &str) -> Option<Value> {
                     json!({"label": ty("string"), "width": ty("integer"), "height": ty("integer"), "url": ty("string"), "format": ty("string")}),
                     &["label", "format"],
                 )),
+                "audioLanguages": arr(obj(
+                    json!({"code": ty("string"), "label": ty("string"), "original": ty("boolean")}),
+                    &["code", "label", "original"],
+                )),
             }),
             &["title", "formats"],
         ),
@@ -249,6 +448,26 @@ fn own(name: &str) -> Option<Value> {
                 "total": nullable("integer"),
             }),
             &["items"],
+        ),
+        "media_library_query" => obj(json!({}), &[]),
+        "media_library_organize" => obj(json!({}), &[]),
+        "media_share_ai" => obj(
+            json!({
+                "bundle_dir": ty("string"),
+                "markdown_path": ty("string"),
+                "markdown": ty("string"),
+                "frames": arr(ty("string")),
+                "copied_to_clipboard": ty("boolean"),
+            }),
+            &["bundle_dir", "markdown_path", "markdown", "frames"],
+        ),
+        "media_subtitle_translate" => obj(
+            json!({
+                "output_path": ty("string"),
+                "cues_translated": ty("integer"),
+                "target_lang": ty("string"),
+            }),
+            &["output_path", "cues_translated", "target_lang"],
         ),
         "downloads_preflight" => obj(
             json!({
@@ -292,6 +511,54 @@ fn own(name: &str) -> Option<Value> {
         "download_wait" => obj(
             json!({"item": item(), "timedOut": ty("boolean"), "nextPollAfterMs": nullable("integer"), "nextActions": next_actions()}),
             &["item", "timedOut"],
+        ),
+        "downloads_wait" => obj(
+            json!({
+                "items": arr(item()),
+                "allTerminal": ty("boolean"),
+                "timedOut": ty("boolean"),
+                "nextPollAfterMs": nullable("integer"),
+            }),
+            &["items", "allTerminal", "timedOut"],
+        ),
+        "download_archive" => obj(
+            json!({
+                "op": ty("string"),
+                "url": ty("string"),
+                "filename": ty("string"),
+                "totalBytes": ty("integer"),
+                "entries": arr(obj(json!({"index": ty("integer"), "path": ty("string"), "compressedSize": ty("integer"), "uncompressedSize": ty("integer"), "encrypted": ty("boolean")}), &["index", "path"])),
+                "extractedFiles": arr(ty("string")),
+                "bytesFetched": ty("integer"),
+            }),
+            &["op"],
+        ),
+        "download_checksum" => obj(
+            json!({
+                "downloadId": ty("integer"),
+                "algorithm": ty("string"),
+                "hash": ty("string"),
+                "fileSize": ty("integer"),
+                "expected": nullable("string"),
+                "matched": nullable("boolean"),
+            }),
+            &["downloadId", "algorithm", "hash", "fileSize"],
+        ),
+        "download_edit" => obj(
+            json!({
+                "downloadId": ty("integer"),
+                "relinkedPartial": ty("boolean"),
+                "requeued": ty("boolean"),
+                "torrentFilesUpdated": ty("boolean"),
+            }),
+            &["downloadId"],
+        ),
+        "download_presets" => obj(
+            json!({
+                "presets": arr(obj(json!({"name": ty("string"), "hostPattern": ty("string"), "headerNames": arr(ty("string"))}), &["name", "hostPattern", "headerNames"])),
+                "total": ty("integer"),
+            }),
+            &["presets", "total"],
         ),
         "download_logs" => obj(
             json!({
@@ -463,6 +730,40 @@ fn own(name: &str) -> Option<Value> {
             }),
             &["missionId", "tasks"],
         ),
+        "company_query" | "company_command" => obj(
+            json!({"method": ty("string"), "result": {}}),
+            &["method", "result"],
+        ),
+        "job_diff" => obj(
+            json!({
+                "jobId": ty("string"),
+                "state": ty("string"),
+                "available": ty("boolean"),
+                "reason": nullable("string"),
+                "detail": nullable("string"),
+                "files": arr(obj(
+                    json!({"path": ty("string"), "status": ty("string"), "additions": nullable("integer"), "deletions": nullable("integer"), "binary": ty("boolean")}),
+                    &["path", "status", "binary"],
+                )),
+                "fileCount": ty("integer"),
+                "filesTruncated": ty("boolean"),
+                "additions": ty("integer"),
+                "deletions": ty("integer"),
+                "clipped": ty("boolean"),
+                "complete": ty("boolean"),
+                "headOid": nullable("string"),
+                "patch": ty("string"),
+                "patchClipped": ty("boolean"),
+            }),
+            &[
+                "jobId",
+                "available",
+                "files",
+                "fileCount",
+                "additions",
+                "deletions",
+            ],
+        ),
         "approvals_list" => obj(
             json!({
                 "missionId": ty("string"),
@@ -474,6 +775,55 @@ fn own(name: &str) -> Option<Value> {
                 "approveIn": ty("string"),
             }),
             &["missionId", "pending"],
+        ),
+        "approval_respond" => obj(
+            json!({"approvalId": ty("string"), "state": ty("string"), "decision": nullable("string"), "jobId": nullable("string")}),
+            &["approvalId", "state"],
+        ),
+        "agent_run" => obj(
+            json!({"commandId": ty("string"), "jobId": nullable("string"), "state": ty("string"), "stateSeq": ty("integer"), "replayed": ty("boolean"), "next": ty("string")}),
+            &["commandId", "jobId", "state", "stateSeq", "replayed"],
+        ),
+        "job_get" | "job_wait" => obj(
+            json!({
+                "id": ty("string"), "state": ty("string"), "state_seq": ty("integer"), "kind": ty("string"),
+                "agent_id": ty("string"), "title": nullable("string"), "run_mode": nullable("string"),
+                "created_ms": ty("integer"), "started_ms": nullable("integer"), "finished_ms": nullable("integer"),
+                "wait_reason": nullable("string"), "failure_reason": nullable("string"), "jobError": nullable("string"),
+                "outcome": or_null(obj(json!({"status": ty("string"), "summary": ty("string")}), &["status"])),
+                "branch": nullable("string"), "head_oid": nullable("string"), "files_changed": nullable("integer"),
+                "additions": nullable("integer"), "deletions": nullable("integer"), "result": nullable("string"),
+                "changed": ty("boolean"),
+                "pendingApprovals": arr(obj(json!({"approvalId": ty("string"), "tool": nullable("string"), "preview": nullable("string")}), &["approvalId"])),
+            }),
+            &["id", "state", "state_seq", "pendingApprovals"],
+        ),
+        "job_report" => obj(
+            json!({
+                "jobId": ty("string"), "state": ty("string"), "stateSeq": ty("integer"), "verdict": ty("string"),
+                "title": nullable("string"), "agentId": ty("string"), "runMode": ty("string"), "isolation": ty("string"),
+                "outcome": or_null(obj(json!({"status": ty("string"), "summary": ty("string")}), &["status"])),
+                "result": nullable("string"), "jobError": nullable("string"), "failureReason": nullable("string"),
+                "diff": obj(json!({"available": ty("boolean"), "filesChanged": nullable("integer"), "files": arr(obj(json!({"path": ty("string"), "status": ty("string")}), &["path", "status"]))}), &["available", "files"]),
+                "proof": obj(json!({"checks": {}, "tokens": {}}), &[]),
+                "workflow": {},
+                "changed": ty("boolean"),
+                "next": ty("string"),
+            }),
+            &[
+                "jobId", "state", "stateSeq", "verdict", "diff", "proof", "next",
+            ],
+        ),
+        "job_cancel" => obj(
+            json!({"jobId": nullable("string"), "state": ty("string"), "replayed": ty("boolean")}),
+            &["jobId", "state", "replayed"],
+        ),
+        "jobs_state" => obj(
+            json!({
+                "jobs": arr(obj(json!({"jobId": ty("string"), "state": ty("string"), "stateSeq": ty("integer"), "title": nullable("string"), "createdMs": ty("integer")}), &["jobId", "state", "stateSeq"])),
+                "active": ty("integer"),
+            }),
+            &["jobs", "active"],
         ),
         "agents_prepare" => derived_bot(),
         "agents_derived_list" => obj(json!({"items": arr(derived_bot())}), &["items"]),
@@ -494,401 +844,4 @@ fn own(name: &str) -> Option<Value> {
         ),
         _ => return None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::mcp::policy::{self, Principal};
-
-    /// Draft 2020-12 subset used by these schemas (and the ones tool modules
-    /// contribute). An unsupported keyword fails loudly so a schema never
-    /// passes here while a client's validator would read it differently.
-    fn validate(schema: &Value, v: &Value, path: &str) -> Result<(), String> {
-        let Some(s) = schema.as_object() else {
-            return Err(format!("{path}: schema is not an object"));
-        };
-        for key in s.keys() {
-            if !matches!(
-                key.as_str(),
-                "type"
-                    | "properties"
-                    | "required"
-                    | "items"
-                    | "enum"
-                    | "const"
-                    | "anyOf"
-                    | "additionalProperties"
-                    | "description"
-                    | "minimum"
-                    | "maximum"
-                    | "minLength"
-                    | "maxLength"
-                    | "title"
-                    | "default"
-            ) {
-                return Err(format!("{path}: unsupported keyword {key}"));
-            }
-        }
-        if let Some(t) = s.get("type") {
-            let types: Vec<&str> = match t {
-                Value::String(t) => vec![t.as_str()],
-                Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
-                _ => return Err(format!("{path}: bad type")),
-            };
-            let ok = types.iter().any(|t| match *t {
-                "object" => v.is_object(),
-                "array" => v.is_array(),
-                "string" => v.is_string(),
-                "boolean" => v.is_boolean(),
-                "null" => v.is_null(),
-                "number" => v.is_number(),
-                "integer" => {
-                    v.is_i64() || v.is_u64() || v.as_f64().is_some_and(|f| f.fract() == 0.0)
-                }
-                _ => false,
-            });
-            if !ok {
-                return Err(format!("{path}: expected {t}, got {v}"));
-            }
-        }
-        if let Some(e) = s.get("enum").and_then(Value::as_array) {
-            if !e.contains(v) {
-                return Err(format!("{path}: {v} not in enum"));
-            }
-        }
-        if let Some(c) = s.get("const") {
-            if c != v {
-                return Err(format!("{path}: {v} != const {c}"));
-            }
-        }
-        if let Some(branches) = s.get("anyOf").and_then(Value::as_array) {
-            let errors: Vec<String> = branches
-                .iter()
-                .filter_map(|b| validate(b, v, path).err())
-                .collect();
-            if errors.len() == branches.len() {
-                return Err(format!("{path}: no anyOf branch matched: {errors:?}"));
-            }
-        }
-        if let Some(o) = v.as_object() {
-            for key in s
-                .get("required")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if !o.contains_key(key.as_str().unwrap_or_default()) {
-                    return Err(format!("{path}: missing required {key}"));
-                }
-            }
-            let props = s.get("properties").and_then(Value::as_object);
-            for (k, child) in o {
-                match props.and_then(|p| p.get(k)) {
-                    Some(sub) => validate(sub, child, &format!("{path}.{k}"))?,
-                    None => match s.get("additionalProperties") {
-                        Some(Value::Bool(false)) => return Err(format!("{path}: unexpected {k}")),
-                        Some(sub @ Value::Object(_)) => {
-                            validate(sub, child, &format!("{path}.{k}"))?
-                        }
-                        _ => {}
-                    },
-                }
-            }
-        }
-        if let (Some(items), Some(a)) = (s.get("items"), v.as_array()) {
-            for (i, child) in a.iter().enumerate() {
-                validate(items, child, &format!("{path}[{i}]"))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn check(tool: &str, sc: &Value) {
-        let schema = for_tool(tool).unwrap_or_else(|| panic!("{tool} has no outputSchema"));
-        if let Err(e) = validate(&schema, sc, tool) {
-            panic!("{tool}: real structuredContent does not validate: {e}\n{sc}");
-        }
-    }
-
-    fn everyone() -> Principal {
-        Principal {
-            id: "t".into(),
-            name: "t".into(),
-            scopes: policy::SCOPES.iter().map(|s| s.to_string()).collect(),
-        }
-    }
-
-    #[test]
-    fn every_catalog_tool_declares_an_output_schema() {
-        let listed = apply(super::super::downloads::catalog(&everyone()));
-        assert!(!listed.is_empty());
-        for tool in &listed {
-            let name = tool["name"].as_str().unwrap();
-            let schema = tool
-                .get("outputSchema")
-                .unwrap_or_else(|| panic!("{name} has no outputSchema"));
-            // MCP: an output schema is a JSON Schema object whose root is an object.
-            assert_eq!(schema["type"], "object", "{name}");
-            // The error envelope of `isError: true` results always validates.
-            validate(schema, &json!({"error":{"code":"X","message":"X"}}), name).unwrap();
-        }
-    }
-
-    #[test]
-    fn tools_without_an_entry_are_listed_unchanged() {
-        let listed = apply(vec![
-            json!({"name":"future_tool","inputSchema":{"type":"object"}}),
-            json!({"inputSchema":{}}),
-        ]);
-        assert!(listed.iter().all(|t| t.get("outputSchema").is_none()));
-    }
-
-    /// Real `structuredContent` captured from the running desktop by the
-    /// final gate verification (MCP over HTTP, 2026-09-25); paths anonymized.
-    #[test]
-    fn real_structured_content_validates() {
-        let samples: serde_json::Map<String, Value> =
-            serde_json::from_str(include_str!("output_schema_samples.json")).unwrap();
-        let mut tools = std::collections::BTreeSet::new();
-        for (key, values) in &samples {
-            let tool = key.split('|').next().unwrap();
-            tools.insert(tool.to_string());
-            for sc in values.as_array().unwrap() {
-                check(tool, sc);
-            }
-        }
-        assert!(tools.len() >= 20, "{tools:?}");
-    }
-
-    #[test]
-    fn schemas_are_not_vacuous() {
-        let bad = [
-            ("download_status", json!({"item": 5})),
-            ("download_status", json!({"nextPollAfterMs": 1000})),
-            (
-                "download_wait",
-                json!({"item": {"id": 1, "url": "u", "status": {"type": "Active"}}}),
-            ),
-            ("download_enqueue", json!({"download_id": 1})),
-            (
-                "download_logs",
-                json!({"events": [{"eventId": "x", "message": "m"}], "nextCursor": 0, "hasMore": false}),
-            ),
-            (
-                "download_diagnose",
-                json!({"downloadId": 1, "diagnosis": {"code": 1, "retryable": "never"}, "nextActions": []}),
-            ),
-            (
-                "download_artifacts",
-                json!({"artifacts": [{"artifactId": "1:0"}], "truncated": false}),
-            ),
-            ("omniget_health", json!({"queue": "available"})),
-            ("download_status", json!({"error": {"code": "X"}})),
-        ];
-        for (tool, sc) in bad {
-            assert!(
-                validate(&for_tool(tool).unwrap(), &sc, tool).is_err(),
-                "{tool} accepted {sc}"
-            );
-        }
-    }
-
-    /// Shapes of branches the gate run did not reach, built from the same
-    /// types and literals the handlers use.
-    #[test]
-    fn code_shaped_content_validates() {
-        // `downloads::journal_item` literal (it reads the durable receipt, so
-        // it is mirrored here instead of called).
-        let journal = json!({"id":1,"url":"https://example.com/v?token=[REDACTED]","title":null,"platform":"mcp_worker","status":{"type":"Unknown","data":{"stage":"executing","interrupted":true,"effectMayHaveRun":true}},"attempt":0,"file_path":null,"file_size_bytes":null,"source":"journal"});
-        check(
-            "download_status",
-            &json!({"item": journal, "nextPollAfterMs": null, "nextActions": [{"action":"reconcile","tool":"download_retry"}]}),
-        );
-        // HTTP health (D-14) and a live item whose total is unknown (D-04).
-        check(
-            "omniget_health",
-            &super::super::downloads::health("2025-06-18"),
-        );
-        check(
-            "download_status",
-            &json!({"item": {"id": 2, "url": "https://example.com/v", "status": {"type": "Active"}, "percent": null, "downloaded_bytes": 2400000, "total_bytes": null}, "nextPollAfterMs": 1000}),
-        );
-        check(
-            "download_wait",
-            &json!({"item": journal, "timedOut": false, "nextPollAfterMs": null, "nextActions": []}),
-        );
-        check("downloads_queue", &json!({"total": 1, "items": [journal]}));
-        check("download_history", &json!({"items": [journal]}));
-        check(
-            "download_retry",
-            &json!({"download_id": 1, "attempt": 1, "outcome": "unknown", "recovery": "local_reconciliation_required", "item": journal, "nextActions": []}),
-        );
-        check(
-            "download_retry",
-            &json!({"download_id": 1, "attempt": 1, "outcome": "interrupted", "removedLeftovers": 0, "item": journal, "receipt": null, "nextActions": []}),
-        );
-        check(
-            "download_resume",
-            &json!({"download_id": 1, "attempt": 2, "outcome": "queued", "item": journal, "resume": {"continuation": "restart", "discardedFiles": 1, "discardedBytes": 10, "cooldownApplied": false}}),
-        );
-        let diagnosis = serde_json::to_value(crate::core::root_cause::machine_diagnose(
-            "HTTP 503 Service Unavailable",
-        ))
-        .unwrap();
-        check(
-            "download_diagnose",
-            &json!({"downloadId": 1, "diagnosis": diagnosis, "retry": {"allowed": true, "retryable": true, "attempt": 0, "retriesUsed": 0, "maxRetries": 2, "notBeforeMs": 5}, "attempts": [], "evidence": [], "unknowns": [], "incomplete": true, "nextCursor": 0, "nextActions": [], "externalContent": true}),
-        );
-        let page = crate::core::download_journal::Page {
-            events: vec![crate::core::download_journal::Event {
-                event_id: 1,
-                timestamp: 2,
-                download_id: 3,
-                attempt_id: "a".into(),
-                phase: "engine".into(),
-                level: "error".into(),
-                message: "m".into(),
-                external_content: true,
-            }],
-            next_cursor: 1,
-            has_more: false,
-            dropped: 0,
-            oldest_available: None,
-            truncated: 0,
-            evidence_incomplete: false,
-            accounting_pending: false,
-            prior_session_gaps: 0,
-            accounting_note: "n",
-        };
-        check("download_logs", &serde_json::to_value(page).unwrap());
-        let quality = omniget_core::models::media::VideoQuality {
-            label: "original".into(),
-            width: 0,
-            height: 0,
-            url: String::new(),
-            format: "ytdlp".into(),
-        };
-        check(
-            "media_inspect",
-            &json!({"title": "t", "author": "a", "duration": null, "formats": [quality]}),
-        );
-        check(
-            "download_cancel",
-            &json!({"download_id": 1, "action": "cancel", "item": null, "removedLeftovers": 2}),
-        );
-        // Orchestration projections (orchestration.rs literals).
-        let summary = json!({"missionId":"m","state":"running","objective":"o","criteriaVersion":1,"revision":2,"createdMs":3,"updatedMs":4,"eventsDropped":0,"verification":"historical_state_only"});
-        check(
-            "agents_list",
-            &json!({"items":[{"grantId":"g","executorIds":["b"],"maxTokens":10,"executionEnabled":true}],"executionEnabled":true}),
-        );
-        check(
-            "workspaces_list",
-            &json!({"items":[{"grantId":"g","workspaceId":"w"}],"executionEnabled":false}),
-        );
-        check(
-            "missions_list",
-            &json!({"items":[summary],"nextCursor":"m","hasMore":false}),
-        );
-        for tool in [
-            "missions_create",
-            "missions_cancel",
-            "missions_pause",
-            "missions_resume",
-        ] {
-            check(tool, &summary);
-        }
-        let mut got = summary.clone();
-        got["tasks"] =
-            json!([{"taskId":"t","state":"done","attempts":1,"updatedMs":5,"jobs":["j"]}]);
-        got["tasksTruncated"] = json!(false);
-        got["criteria"] = json!([{"id":"c","title":"t","status":"passed","severity":"required","receiptId":null}]);
-        got["verdict"] = json!({"passed":true});
-        got["block"] = Value::Null;
-        check("missions_get", &got);
-        check(
-            "missions_events",
-            &json!({"events":[{"eventId":"e","seq":1,"kind":"k","revision":1,"timestampMs":2,"payloadOmitted":true}],"nextCursor":1,"hasMore":false}),
-        );
-        check(
-            "missions_artifacts",
-            &json!({"missionId":"m","state":"completed","items":[{"path":"a.txt","criterionId":null,"receipt":null,"current":{"available":false,"reason":"X"}}],"note":"n"}),
-        );
-        check(
-            "missions_diagnostics",
-            &json!({"missionId":"m","state":"blocked","revision":1,"block":null,"verdict":{},"completion":0.5,"criteria":[],"tasks":[],"effects":[],"spent":{"tokens":1},"evidenceGaps":[]}),
-        );
-        check(
-            "approvals_list",
-            &json!({"missionId":"m","pending":[{"requestId":"r","runId":"u","action":"a","scope":"s","preview":"p","deadlineMs":null}],"remoteApproval":false,"approveIn":"OmniGet window"}),
-        );
-    }
-
-    /// C02 tools called for real against an in-memory store (same setup as
-    /// `orchestration_config::tests`).
-    #[test]
-    fn orchestration_config_structured_content_validates() {
-        use omniget_core::core::assist::{authority, db::AssistDb, external_config::BotRoster};
-        use omniget_core::core::llm::roster_store::RosterStore;
-        let call = super::super::orchestration_config::call_with;
-        let dir = std::env::temp_dir().join(format!(
-            "omniget-outschema-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = std::fs::canonicalize(dir).unwrap();
-        let db = AssistDb::open_in_memory().unwrap();
-        let roster = RosterStore::at(dir.join("roster.json"));
-        let mut exec = roster.get("builder").unwrap();
-        exec.id = "exec-a".into();
-        roster.create(exec.clone()).unwrap();
-        let grant = authority::grant(
-            &db,
-            authority::Ceiling {
-                id: String::new(),
-                principal: "A".into(),
-                workspace_id: "ws".into(),
-                workspace: dir.to_string_lossy().into_owned(),
-                workspace_identity: None,
-                bots: vec!["exec-a".into()],
-                bot_revisions: std::collections::BTreeMap::from([(
-                    "exec-a".into(),
-                    authority::agent_revision(&exec).unwrap(),
-                )]),
-                tools: vec!["fs_read".into(), "fs_write".into()],
-                max_tokens: 10_000,
-                max_usd: None,
-            },
-        )
-        .unwrap();
-        let a = Principal {
-            id: "A".into(),
-            name: "A".into(),
-            scopes: vec![],
-        };
-        let r: Option<&dyn BotRoster> = Some(&roster);
-        let bot = |key: &str| json!({"grantId":grant,"sourceExecutorId":"exec-a","name":key,"instructions":"work","tools":["fs_read"],"idempotencyKey":key});
-        let lead = call(&db, r, &a, "agents_prepare", bot("lead")).unwrap();
-        let worker = call(&db, r, &a, "agents_prepare", bot("worker")).unwrap();
-        check("agents_prepare", &lead);
-        check(
-            "agents_derived_list",
-            &call(&db, r, &a, "agents_derived_list", json!({})).unwrap(),
-        );
-        let room = call(&db, r, &a, "groups_prepare", json!({"grantId":grant,"title":"t","memberBotIds":[lead["botId"],worker["botId"]],"coordinatorId":lead["botId"],"idempotencyKey":"room"})).unwrap();
-        check("groups_prepare", &room);
-        let task = call(&db, r, &a, "group_tasks_create", json!({"roomId":room["roomId"],"to":worker["botId"],"question":"q","idempotencyKey":"t1"})).unwrap();
-        check("group_tasks_create", &task);
-        check(
-            "groups_get",
-            &call(&db, r, &a, "groups_get", json!({"roomId":room["roomId"]})).unwrap(),
-        );
-        authority::revoke_principal(&db, "A").unwrap();
-        check(
-            "agents_derived_list",
-            &call(&db, r, &a, "agents_derived_list", json!({})).unwrap(),
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

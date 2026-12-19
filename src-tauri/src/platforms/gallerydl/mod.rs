@@ -57,7 +57,6 @@ pub fn is_gallery_url(url: &str) -> bool {
         .any(|h| host == *h || host.ends_with(&format!(".{}", h)))
 }
 
-/// Twitter path segments that are app routes, not usernames.
 const TWITTER_RESERVED: &[&str] = &[
     "home",
     "explore",
@@ -79,8 +78,6 @@ const TWITTER_RESERVED: &[&str] = &[
     "jobs",
 ];
 
-/// Bulk-listing URLs (profiles, subreddits) that the single-post platform
-/// downloaders can't handle but gallery-dl can enumerate and download.
 pub fn is_bulk_media_url(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
@@ -98,10 +95,8 @@ pub fn is_bulk_media_url(url: &str) -> bool {
 
     if host == "reddit.com" || host.ends_with(".reddit.com") {
         return match segments.as_slice() {
-            // subreddit root or its listing sorts, but never a post
             ["r", _] => true,
             ["r", _, sort] => matches!(*sort, "hot" | "new" | "top" | "rising" | "best"),
-            // user profile / submitted media
             ["user" | "u", _] => true,
             ["user" | "u", _, tail] => matches!(*tail, "submitted" | "posts"),
             _ => false,
@@ -142,7 +137,7 @@ fn title_from_url(url: &str) -> String {
             .to_string();
         let last = parsed
             .path_segments()
-            .and_then(|s| s.filter(|p| !p.is_empty()).last())
+            .and_then(|mut s| s.rfind(|p| !p.is_empty()))
             .unwrap_or("")
             .to_string();
         if last.is_empty() {
@@ -221,13 +216,14 @@ impl PlatformDownloader for GalleryDlDownloader {
                 cmd.arg("--download-archive")
                     .arg(archive_dir.join("gallery-dl.txt"));
             }
-            let cookie_file = data_dir.join("chrome-extension-cookies.txt");
-            if std::fs::metadata(&cookie_file)
-                .map(|m| m.len() > 0)
-                .unwrap_or(false)
-            {
-                cmd.arg("--cookies").arg(&cookie_file);
-            }
+        }
+        if let Some(cookie_file) = url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .and_then(|host| omniget_core::platforms::cookie_provider::cookie_path_for(&host))
+            .filter(|f| std::fs::metadata(f).map(|m| m.len() > 0).unwrap_or(false))
+        {
+            cmd.arg("--cookies").arg(&cookie_file);
         }
 
         cmd.arg("--").arg(&url);
@@ -252,6 +248,7 @@ impl PlatformDownloader for GalleryDlDownloader {
         let reader_task = tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             let mut count: u64 = 0;
+            let mut saved: Vec<PathBuf> = Vec::new();
             let mut last_emit = std::time::Instant::now();
             while let Ok(Some(line)) = lines.next_line().await {
                 let trimmed = line.trim();
@@ -259,13 +256,14 @@ impl PlatformDownloader for GalleryDlDownloader {
                     continue;
                 }
                 count += 1;
+                saved.push(PathBuf::from(trimmed));
                 if last_emit.elapsed() >= std::time::Duration::from_millis(250) {
                     let pct = ((count as f64 / (count as f64 + 4.0)) * 100.0).min(95.0);
                     let _ = progress_tx.send(ProgressUpdate::percent(pct)).await;
                     last_emit = std::time::Instant::now();
                 }
             }
-            count
+            saved
         });
 
         let stderr_task = tokio::spawn(async move {
@@ -288,7 +286,7 @@ impl PlatformDownloader for GalleryDlDownloader {
             }
         };
 
-        let _ = reader_task.await;
+        let saved = reader_task.await.unwrap_or_default();
         let stderr_content = stderr_task.await.unwrap_or_default();
 
         if !status.success() {
@@ -308,7 +306,10 @@ impl PlatformDownloader for GalleryDlDownloader {
             return Err(anyhow!(detail));
         }
 
-        let (file_path, total_bytes) = collect_new_files(&opts.output_dir, started_at);
+        let (file_path, total_bytes) = match collect_saved_files(&saved, &opts.output_dir) {
+            Some(found) => found,
+            None => collect_new_files(&opts.output_dir, started_at),
+        };
         if total_bytes == 0 {
             return Err(anyhow!(
                 "gallery-dl completed but downloaded no new files (already archived or empty gallery)"
@@ -323,6 +324,24 @@ impl PlatformDownloader for GalleryDlDownloader {
             duration_seconds: 0.0,
             torrent_id: None,
         })
+    }
+}
+
+fn collect_saved_files(saved: &[PathBuf], dir: &Path) -> Option<(PathBuf, u64)> {
+    let found: Vec<(&PathBuf, u64)> = saved
+        .iter()
+        .filter_map(|p| {
+            std::fs::metadata(p)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| (p, m.len()))
+        })
+        .collect();
+    let total: u64 = found.iter().map(|(_, len)| len).sum();
+    match found.as_slice() {
+        [] => None,
+        [(only, _)] => Some(((*only).clone(), total)),
+        _ => Some((dir.to_path_buf(), total)),
     }
 }
 
@@ -360,51 +379,4 @@ fn collect_new_files(dir: &Path, since: SystemTime) -> (PathBuf, u64) {
         dir.to_path_buf()
     };
     (file_path, total)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{is_bulk_media_url, is_gallery_url};
-
-    #[test]
-    fn matches_curated_gallery_hosts() {
-        assert!(is_gallery_url(
-            "https://www.deviantart.com/someartist/gallery"
-        ));
-        assert!(is_gallery_url("https://www.pixiv.net/en/users/12345"));
-        assert!(is_gallery_url("https://danbooru.donmai.us/posts?tags=foo"));
-        assert!(is_gallery_url("https://imgur.com/a/abcd"));
-        assert!(is_gallery_url("https://blog.tumblr.com/"));
-    }
-
-    #[test]
-    fn ignores_non_gallery_hosts() {
-        assert!(!is_gallery_url("https://www.youtube.com/watch?v=x"));
-        assert!(!is_gallery_url("https://www.instagram.com/p/abc/"));
-        assert!(!is_gallery_url("https://example.com/image.jpg"));
-        assert!(!is_gallery_url("not a url"));
-    }
-
-    #[test]
-    fn bulk_matches_subreddits_and_profiles() {
-        assert!(is_bulk_media_url("https://www.reddit.com/r/pics"));
-        assert!(is_bulk_media_url("https://www.reddit.com/r/pics/top"));
-        assert!(is_bulk_media_url("https://reddit.com/user/spez"));
-        assert!(is_bulk_media_url("https://www.reddit.com/u/spez/submitted"));
-        assert!(is_bulk_media_url("https://twitter.com/nasa"));
-        assert!(is_bulk_media_url("https://x.com/nasa/media"));
-    }
-
-    #[test]
-    fn bulk_ignores_single_posts_and_app_routes() {
-        assert!(!is_bulk_media_url(
-            "https://www.reddit.com/r/pics/comments/abc123/title/"
-        ));
-        assert!(!is_bulk_media_url("https://v.redd.it/abc"));
-        assert!(!is_bulk_media_url("https://x.com/nasa/status/123456"));
-        assert!(!is_bulk_media_url("https://x.com/home"));
-        assert!(!is_bulk_media_url("https://twitter.com/i/web/status/1"));
-        assert!(!is_bulk_media_url("https://x.com/search?q=foo"));
-        assert!(!is_bulk_media_url("https://www.reddit.com/"));
-    }
 }

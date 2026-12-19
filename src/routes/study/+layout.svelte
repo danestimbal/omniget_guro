@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
-  import { reserveShellBottom } from "$lib/stores/shell-layout.svelte";
+  import { reserveShellBottom } from "$lib/study-compat";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { goto } from "$app/navigation";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { pluginInvoke } from "$lib/plugin-invoke";
-  import { rpcSetSource, rpcClearSource } from "$lib/rpc";
+  import { rpcSetSource, rpcClearSource } from "$lib/study-compat";
   import { t } from "$lib/i18n";
   import { setToolbar } from "$lib/stores/toolbar-store.svelte";
   import {
@@ -753,7 +753,7 @@
   // Finder's view switcher. The in-page nav below stays as the narrow-window
   // fallback and for keyboard users.
   $effect(() => {
-    const path = $page.url.pathname;
+    const path = page.url.pathname;
     const active = SUBNAV.find((item) => isActive(item, path));
     return setToolbar({
       segments: SUBNAV.map((item) => ({ id: item.href, label: $t(item.labelKey) as string })),
@@ -765,7 +765,7 @@
 
 <nav class="subnav" aria-label="study sections">
   {#each SUBNAV as item (item.href)}
-    {@const active = isActive(item, $page.url.pathname)}
+    {@const active = isActive(item, page.url.pathname)}
     <a
       href={item.href}
       class="subnav-tab"
@@ -782,7 +782,7 @@
 
 {@render children()}
 
-{#if musicPlayer.currentTrack && !$page.url.pathname.startsWith("/study/watch") && !$page.url.pathname.startsWith("/study/course/") && !$page.url.pathname.startsWith("/study/anki/study") && !$page.url.pathname.startsWith("/study/music")}
+{#if musicPlayer.currentTrack && !page.url.pathname.startsWith("/study/watch") && !page.url.pathname.startsWith("/study/course/") && !page.url.pathname.startsWith("/study/anki/study") && !page.url.pathname.startsWith("/study/music")}
   <div class="global-player-bar" use:reserveShellBottom>
     <PlayerBar />
   </div>

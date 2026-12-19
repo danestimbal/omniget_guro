@@ -82,7 +82,7 @@
 
   async function startDownload() {
     if (!outputDir) {
-      showToast("error", "Escolhe uma pasta primeiro");
+      showToast("error", "Choose a folder first");
       return;
     }
     downloading = true;
@@ -109,7 +109,7 @@
         outputDir,
         quality,
       });
-      showToast("success", `Pronto — salvo na pasta ${folderName(outputDir)}`);
+      showToast("success", `Done. Saved to ${folderName(outputDir)}`);
     } catch (e) {
       downloadStore.markJobError(
         optimisticId,
@@ -174,7 +174,7 @@
           onclick={() => setMode("advanced")}
         >
           <span class="pill-title">⚙ Advanced…</span>
-          <span class="pill-sub">Outros codecs</span>
+          <span class="pill-sub">Other codecs</span>
         </button>
       </div>
 

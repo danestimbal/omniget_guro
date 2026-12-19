@@ -5,7 +5,7 @@
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { t } from "$lib/i18n";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import SegmentedControl from "$lib/study-components/SegmentedControl.svelte";
   import ConfirmDialog from "$lib/study-components/ConfirmDialog.svelte";
   import LibraryHomeShelves from "$lib/study-components/shelves/LibraryHomeShelves.svelte";

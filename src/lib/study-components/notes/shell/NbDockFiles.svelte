@@ -177,7 +177,7 @@ import { t } from "$lib/i18n";
       if (!ok) return;
       const r = await notebooksStore.delete(notebookId, true);
       if (!r.deleted) {
-        window.alert("Falha ao excluir notebook.");
+        window.alert("Couldn't delete the notebook.");
       } else {
         await reloadPages();
       }
@@ -261,8 +261,8 @@ import { t } from "$lib/i18n";
       class="head-btn"
       type="button"
       onclick={() => void openJournalToday()}
-      title="Journal de hoje"
-      aria-label="Journal de hoje"
+      title="Today's journal"
+      aria-label="Today's journal"
     >
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="3" y="4" width="18" height="18" rx="2" />
@@ -359,7 +359,7 @@ import { t } from "$lib/i18n";
                   class="closed-row"
                   oncontextmenu={(e) => openContext(e, nb.id)}
                   onclick={() => void doReopen(nb.id)}
-                  title="Reabrir notebook"
+                  title="Reopen notebook"
                 >
                   {#if nb.color}
                     <span class="dot" style:background={nb.color}></span>
@@ -385,7 +385,7 @@ import { t } from "$lib/i18n";
       title="Novo notebook (Ctrl+Shift+N)"
     >
       <span aria-hidden="true">＋</span>
-      <span>Novo notebook</span>
+      <span>New notebook</span>
     </button>
   </footer>
 </div>
@@ -403,7 +403,7 @@ import { t } from "$lib/i18n";
       onmousedown={(e) => e.stopPropagation()}
     >
       <button class="ctx-item" onclick={() => void activate(nb.id)}>
-        Tornar ativo
+        Make active
       </button>
       <button class="ctx-item" onclick={() => startRename(nb.id)}>
         Renomear
@@ -424,7 +424,7 @@ import { t } from "$lib/i18n";
         </button>
       {:else}
         <button class="ctx-item" onclick={() => void doClose(nb.id)}>
-          Fechar
+          Close
         </button>
       {/if}
       <button class="ctx-item danger" onclick={() => void doDelete(nb.id)}>
@@ -447,7 +447,7 @@ import { t } from "$lib/i18n";
   >
     <div class="rename-card">
       <label>
-        <span>Renomear notebook</span>
+        <span>Rename notebook</span>
         <input
           type="text"
           bind:value={renameDraft}
@@ -464,10 +464,10 @@ import { t } from "$lib/i18n";
       </label>
       <div class="rename-actions">
         <button type="button" class="btn ghost" onclick={() => (renameTarget = null)}>
-          Cancelar
+          Cancel
         </button>
         <button type="button" class="btn primary" onclick={() => void commitRename()}>
-          Salvar
+          Save
         </button>
       </div>
     </div>

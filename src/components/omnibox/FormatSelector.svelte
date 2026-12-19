@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
+  import { audioLanguages, pickedAudioLanguage } from "$lib/audio-languages";
 
   type FormatInfo = {
     format_id: string;
@@ -16,14 +17,19 @@
     has_video: boolean;
     has_audio: boolean;
     format_note: string | null;
-    audio_language?: string | null;
+    language?: string | null;
   };
 
   let {
     platform,
     isPlaylist = false,
     formats = $bindable([]),
+    downloadMode,
+    selectedQuality,
+    customFormatsOpen = $bindable(false),
+    mergeAudio = false,
     selectedFormatId = $bindable<string | null>(null),
+    selectedAudioLanguage = $bindable<string | null>(null),
     loadingFormats = false,
     formatError = null as string | null,
     onLoadFormats,
@@ -35,8 +41,6 @@
 
   function formatFilesize(bytes: number | null, isEstimate = false): string {
     if (bytes === null) return "—";
-    // O `~` é um contrato com o usuário: número sem til é o que o site
-    // informou; com til, foi calculado por bitrate × duração.
     const prefix = isEstimate ? "~" : "";
     if (bytes < 1024) return `${prefix}${bytes} B`;
     if (bytes < 1024 * 1024) return `${prefix}${(bytes / 1024).toFixed(0)} KB`;
@@ -64,13 +68,22 @@
   }
 
   type Preset = "best" | "music" | "custom" | null;
-  let activePreset = $state<Preset>(null);
+  let activePreset = $derived<Preset>(
+    customFormatsOpen ? "custom" :
+    downloadMode === "audio" ? "music" :
+    downloadMode === "auto" && selectedQuality === "best" ? "best" : null
+  );
+  let expanded = $state(true);
+  let panelOpen = $derived(expanded && formats.length > 0);
 
   let bestVA = $derived([...formats].reverse().find(f => f.has_video && f.has_audio) ?? null);
   let bestAudio = $derived([...formats].reverse().find(f => f.has_audio && !f.has_video) ?? null);
   let bestVideo = $derived([...formats].reverse().find(f => f.has_video && !f.has_audio) ?? null);
 
   let hasMusicPreset = $derived(bestAudio !== null);
+
+  let languages = $derived(audioLanguages(formats));
+  let originalLanguage = $derived(languages.find(l => l.original)?.code ?? "");
 
   let selectedFormatLabel = $derived.by(() => {
     if (!selectedFormatId) return null;
@@ -86,31 +99,23 @@
   });
 
   function isYtdlpPlatform(p: string): boolean {
-    return !["hotmart", "telegram", "udemy", "unknown"].includes(p);
-  }
-
-  function applyBest() {
-    activePreset = "best";
-    if (selectedFormatId) onClearFormat();
-    onPresetBest?.();
-  }
-
-  function applyMusic() {
-    activePreset = "music";
-    if (selectedFormatId) onClearFormat();
-    onPresetMusic?.();
+    return !["telegram", "unknown"].includes(p);
   }
 
   function toggleCustom() {
-    activePreset = activePreset === "custom" ? null : "custom";
+    customFormatsOpen = !customFormatsOpen;
     if (selectedFormatId) onClearFormat();
   }
 
-  $effect(() => {
-    if (!formats.length) {
-      activePreset = null;
+  function toggleFormats() {
+    if (formats.length) {
+      expanded = !expanded;
+    } else {
+      expanded = true;
+      onLoadFormats();
     }
-  });
+  }
+
 </script>
 
 {#if isYtdlpPlatform(platform) && isPlaylist}
@@ -120,7 +125,8 @@
 {:else if isYtdlpPlatform(platform)}
   <button
     class="button formats-toggle-btn"
-    onclick={onLoadFormats}
+    onclick={toggleFormats}
+    aria-expanded={panelOpen}
     disabled={loadingFormats}
   >
     {#if loadingFormats}
@@ -132,10 +138,13 @@
     {/if}
     {#if loadingFormats}
       {$t('omnibox.view_formats')}...
-    {:else if formats.length > 0}
+    {:else if panelOpen}
       {$t('omnibox.hide_formats')}
     {:else}
       {$t('omnibox.view_formats')}
+      {#if selectedFormatLabel || selectedAudioLanguage}
+        <span>· {selectedFormatLabel ?? formatAudioLanguage(selectedAudioLanguage)}</span>
+      {/if}
     {/if}
   </button>
 
@@ -148,7 +157,7 @@
     </div>
   {/if}
 
-  {#if formats.length > 0}
+  {#if panelOpen}
     <div class="formats-panel">
       <div class="formats-presets" role="radiogroup" aria-label={$t('omnibox.formats_presets_label')}>
         {#if bestVA || bestVideo}
@@ -156,7 +165,7 @@
             type="button"
             class="preset-pill"
             class:active={activePreset === "best"}
-            onclick={applyBest}
+            onclick={onPresetBest}
             role="radio"
             aria-checked={activePreset === "best"}
           >
@@ -171,7 +180,7 @@
             type="button"
             class="preset-pill"
             class:active={activePreset === "music"}
-            onclick={applyMusic}
+            onclick={onPresetMusic}
             role="radio"
             aria-checked={activePreset === "music"}
           >
@@ -199,10 +208,29 @@
         </button>
       </div>
 
+      {#if languages.length > 1}
+        <label class="audio-language">
+          <span class="audio-language-label">{$t('omnibox.audio_language')}</span>
+          <select
+            class="audio-language-select"
+            value={selectedAudioLanguage ?? originalLanguage}
+            disabled={!!selectedFormatId && !mergeAudio}
+            onchange={(e) => { selectedAudioLanguage = pickedAudioLanguage(languages, e.currentTarget.value); }}
+          >
+            {#if !originalLanguage}
+              <option value="">—</option>
+            {/if}
+            {#each languages as language (language.code)}
+              <option value={language.code}>{formatAudioLanguage(language.code)}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
+
       {#if selectedFormatId}
         <div class="format-selected">
           <span class="format-selected-label">{selectedFormatLabel}</span>
-          <button class="format-clear-btn" onclick={() => { onClearFormat(); activePreset = null; }} aria-label={$t('common.close')}>
+          <button class="format-clear-btn" onclick={onClearFormat} aria-label={$t('common.close')}>
             <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M18 6L6 18M6 6l12 12" />
             </svg>
@@ -232,6 +260,7 @@
             <button
               class="format-row"
               class:format-row-selected={selectedFormatId === fmt.format_id}
+              aria-pressed={selectedFormatId === fmt.format_id}
               onclick={() => onSelectFormat(fmt.format_id)}
             >
               <span class="format-id">{fmt.format_id}</span>
@@ -250,7 +279,7 @@
               </span>
               <span class="format-vcodec">{formatCodec(fmt.vcodec)}</span>
               <span class="format-acodec">
-                {formatCodec(fmt.acodec)}{#if formatAudioLanguage(fmt.audio_language)}<span class="format-lang"> · {formatAudioLanguage(fmt.audio_language)}</span>{/if}
+                {formatCodec(fmt.acodec)}{#if formatAudioLanguage(fmt.language)}<span class="format-lang"> · {formatAudioLanguage(fmt.language)}</span>{/if}
               </span>
               <span class="format-size">{formatFilesize(fmt.filesize, fmt.filesize_is_estimate)}</span>
               {#if fmt.tbr}
@@ -270,6 +299,9 @@
   .formats-toggle-btn {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    white-space: normal;
+    max-inline-size: 100%;
     gap: 6px;
     font-size: var(--text-base);
   }
@@ -370,6 +402,44 @@
   }
 
   .preset-pill:focus-visible {
+    outline: 2px solid var(--accent, var(--secondary));
+    outline-offset: 2px;
+  }
+
+  .audio-language {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--padding);
+    min-width: 0;
+  }
+
+  .audio-language-label {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--secondary);
+    flex-shrink: 0;
+  }
+
+  .audio-language-select {
+    min-width: 0;
+    max-width: 60%;
+    padding: 6px 10px;
+    font-size: var(--text-sm);
+    font-family: inherit;
+    color: var(--secondary);
+    background: var(--button-elevated);
+    border: none;
+    border-radius: calc(var(--border-radius) - 2px);
+    cursor: pointer;
+  }
+
+  .audio-language-select:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .audio-language-select:focus-visible {
     outline: 2px solid var(--accent, var(--secondary));
     outline-offset: 2px;
   }

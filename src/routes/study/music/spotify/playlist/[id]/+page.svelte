@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
 import { t } from "$lib/i18n";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import {
@@ -16,7 +16,7 @@ import { t } from "$lib/i18n";
   let loading = $state(true);
   let error = $state<string | null>(null);
 
-  const playlistId = $derived($page.params.id ?? "");
+  const playlistId = $derived(page.params.id ?? "");
 
   onMount(async () => {
     if (!playlistId) {

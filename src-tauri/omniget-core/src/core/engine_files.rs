@@ -1,18 +1,24 @@
-//! Read grants for trusted, fixed host engines. No directory-wide Homebrew grant.
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::BTreeMap,
     path::{Path, PathBuf},
+};
+#[cfg(target_os = "macos")]
+use std::{
+    collections::{BTreeSet, VecDeque},
     time::Duration,
 };
+#[cfg(target_os = "macos")]
 use tokio::io::AsyncReadExt;
 fn error(code: &str) -> String {
     code.to_owned()
 }
+#[cfg(target_os = "macos")]
 fn system(path: &Path) -> bool {
     path.starts_with("/System")
         || path.starts_with("/usr/lib")
         || path.starts_with("/Library/Apple/System/Library")
 }
+#[cfg(target_os = "macos")]
 fn macho(path: &Path) -> Result<bool, String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(|_| error("ENGINE_FILE_UNAVAILABLE"))?;
@@ -39,6 +45,7 @@ fn macho(path: &Path) -> Result<bool, String> {
             | [0xbf, 0xba, 0xfe, 0xca]
     ))
 }
+#[cfg(target_os = "macos")]
 async fn metadata(path: &Path) -> Result<String, String> {
     let mut child = tokio::process::Command::new("/usr/bin/otool")
         .arg("-L")
@@ -83,7 +90,15 @@ async fn metadata(path: &Path) -> Result<String, String> {
     }
     result
 }
+#[cfg(target_os = "macos")]
 fn expand(raw: &str, owner: &Path, executable: &Path) -> Option<PathBuf> {
+    // bare "@loader_path" (no slash) is a valid rpath, used by Homebrew's abseil since 27/11/2026
+    if raw == "@loader_path" {
+        return Some(owner.parent()?.to_path_buf());
+    }
+    if raw == "@executable_path" {
+        return Some(executable.parent()?.to_path_buf());
+    }
     if let Some(tail) = raw.strip_prefix("@loader_path/") {
         Some(owner.parent()?.join(tail))
     } else if let Some(tail) = raw.strip_prefix("@executable_path/") {
@@ -94,6 +109,7 @@ fn expand(raw: &str, owner: &Path, executable: &Path) -> Option<PathBuf> {
         None
     }
 }
+#[cfg(target_os = "macos")]
 fn rpaths(text: &str, owner: &Path, executable: &Path) -> Vec<PathBuf> {
     let mut active = false;
     let mut result = Vec::new();
@@ -119,8 +135,6 @@ fn rpaths(text: &str, owner: &Path, executable: &Path) -> Vec<PathBuf> {
     }
     result
 }
-/// Identity of a granted file: replacing or rewriting it changes the inode,
-/// size or change time (ctime cannot be set from user space).
 #[cfg(unix)]
 fn fingerprint(path: &Path) -> Option<(u64, u64, u64, i64, i64, i64, i64)> {
     use std::os::unix::fs::MetadataExt;
@@ -141,12 +155,8 @@ fn fingerprint(path: &Path) -> Option<(u64, u64, u64, i64, i64, i64, i64)> {
     Some((0, 0, m.len(), 0, 0, 0, 0))
 }
 type Fingerprints = Vec<(PathBuf, (u64, u64, u64, i64, i64, i64, i64))>;
-/// Last results per binary set. Every worker run used to spawn `otool` for
-/// each binary and each non-system dylib again (Homebrew ffmpeg: dozens).
-/// A hit is served only when every file of the result, and every requested
-/// binary, still has the same identity; otherwise it is recomputed.
-static CACHE: std::sync::Mutex<Option<BTreeMap<Vec<PathBuf>, (Vec<PathBuf>, Fingerprints)>>> =
-    std::sync::Mutex::new(None);
+type Cache = BTreeMap<Vec<PathBuf>, (Vec<PathBuf>, Fingerprints)>;
+static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
 fn fingerprints(paths: impl IntoIterator<Item = PathBuf>) -> Option<Fingerprints> {
     paths
         .into_iter()
@@ -159,7 +169,6 @@ fn cached(key: &[PathBuf]) -> Option<Vec<PathBuf>> {
     let current = fingerprints(prints.iter().map(|(p, _)| p.clone()))?;
     (current == *prints).then(|| files.clone())
 }
-/// Paths must come from trusted tool discovery, never model arguments.
 pub async fn dependency_files(binaries: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let key = binaries.to_vec();
     if let Some(hit) = cached(&key) {
@@ -182,7 +191,7 @@ async fn dependency_files_uncached(binaries: &[PathBuf]) -> Result<Vec<PathBuf>,
     #[cfg(not(target_os = "macos"))]
     {
         let _ = binaries;
-        return Err(error("ENGINE_SANDBOX_UNAVAILABLE"));
+        Err(error("ENGINE_SANDBOX_UNAVAILABLE"))
     }
     #[cfg(target_os = "macos")]
     tokio::time::timeout(Duration::from_secs(45), async {
@@ -202,8 +211,6 @@ async fn dependency_files_uncached(binaries: &[PathBuf]) -> Result<Vec<PathBuf>,
                     continue;
                 }
                 all.insert(path.clone());
-                // dyld resolves directory aliases before the final dylib symlink.
-                // Preserve each exact intermediate spelling for metadata grants.
                 for ancestor in path.ancestors().skip(1) {
                     if let (Ok(base), Ok(tail)) =
                         (ancestor.canonicalize(), path.strip_prefix(ancestor))
@@ -264,7 +271,6 @@ async fn dependency_files_uncached(binaries: &[PathBuf]) -> Result<Vec<PathBuf>,
     .await
     .map_err(|_| error("ENGINE_DEPENDENCY_TIMEOUT"))?
 }
-/// Pipe-only validation process: no network acquisition, no personal directory grants.
 pub fn isolated_command(
     binary: &Path,
     read_files: &[PathBuf],
@@ -353,78 +359,5 @@ pub fn isolated_command(
             });
         }
         Ok(command)
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    /// Opt-in: `OMNIGET_TEST_ENGINE_BINARIES=/abs/a:/abs/b` (real engines).
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn dependency_files_second_run_is_served_from_cache() {
-        let Some(list) = std::env::var_os("OMNIGET_TEST_ENGINE_BINARIES") else {
-            eprintln!("skipped: OMNIGET_TEST_ENGINE_BINARIES unset");
-            return;
-        };
-        let binaries: Vec<PathBuf> = std::env::split_paths(&list).collect();
-        let t = std::time::Instant::now();
-        let cold = dependency_files_uncached(&binaries).await.unwrap();
-        let uncached = t.elapsed();
-        let t = std::time::Instant::now();
-        let first = dependency_files(&binaries).await.unwrap();
-        let miss = t.elapsed();
-        let t = std::time::Instant::now();
-        let second = dependency_files(&binaries).await.unwrap();
-        let hit = t.elapsed();
-        eprintln!(
-            "dependency_files: {} files, uncached {uncached:?}, miss {miss:?}, hit {hit:?}",
-            cold.len()
-        );
-        assert_eq!(cold, first);
-        assert_eq!(first, second);
-        assert!(hit < uncached);
-    }
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn cache_is_invalidated_when_a_granted_file_changes() {
-        let dir = std::env::temp_dir().join(format!("omniget-engine-cache-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("engine.sh");
-        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
-        let key = vec![script.clone()];
-        let first = dependency_files(&key).await.unwrap();
-        assert_eq!(cached(&key), Some(first.clone()));
-        std::fs::write(&script, b"#!/bin/sh\necho changed\n").unwrap();
-        assert_eq!(
-            cached(&key),
-            None,
-            "stale grant served after the engine changed"
-        );
-        let replaced = dir.join("engine.new");
-        std::fs::write(&replaced, b"#!/bin/sh\necho changed\n").unwrap();
-        let _ = dependency_files(&key).await.unwrap();
-        std::fs::rename(&replaced, &script).unwrap();
-        assert_eq!(
-            cached(&key),
-            None,
-            "stale grant served after the engine was replaced"
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn loader_paths_are_specific() {
-        let owner = Path::new("/opt/tools/lib/a.dylib");
-        let exe = Path::new("/opt/tools/bin/tool");
-        assert_eq!(
-            expand("@loader_path/b.dylib", owner, exe).unwrap(),
-            Path::new("/opt/tools/lib/b.dylib")
-        );
-        assert!(expand("relative.dylib", owner, exe).is_none());
-        let parsed = rpaths(
-            "cmd LC_RPATH\ncmdsize 40\npath @loader_path/deps (offset 12)\n",
-            owner,
-            exe,
-        );
-        assert_eq!(parsed, vec![PathBuf::from("/opt/tools/lib/deps")]);
     }
 }

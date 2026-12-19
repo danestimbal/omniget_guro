@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { t } from "$lib/i18n";
   import { colorFromString } from "$lib/study-music/format";
@@ -13,8 +13,8 @@
   import EmptyPlaceholder from "$lib/study-music-components/EmptyPlaceholder.svelte";
   import YoutubeSkeleton from "$lib/study-music-youtube-components/YoutubeSkeleton.svelte";
 
-  let moodId = $derived($page.params.id ?? "");
-  let params = $derived($page.url.searchParams.get("params"));
+  let moodId = $derived(page.params.id ?? "");
+  let params = $derived(page.url.searchParams.get("params"));
 
   let title = $state<string | null>(null);
   let shelves = $state<YoutubeMoodShelf[]>([]);

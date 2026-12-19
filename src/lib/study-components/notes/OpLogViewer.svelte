@@ -62,13 +62,13 @@ import { t } from "$lib/i18n";
   <div class="body">
     <div class="actions">
       <button type="button" class="btn ghost sm" onclick={refresh} disabled={loading}>
-        {loading ? "Carregando…" : "Atualizar"}
+        {loading ? "Loading…" : "Refresh"}
       </button>
       <span class="hint">{$t("study.notes.oplog.hint")}</span>
     </div>
 
     {#if !loaded && !loading}
-      <p class="muted">Expanda para carregar.</p>
+      <p class="muted">Expand to load.</p>
     {:else if ops.length === 0}
       <p class="muted">{$t("study.notes.oplog.empty")}</p>
     {:else}

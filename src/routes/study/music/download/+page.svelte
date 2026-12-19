@@ -7,10 +7,10 @@
   import { getDownloads, type DownloadItem } from "$lib/stores/download-store.svelte";
   import { translateBackendError } from "$lib/error-translate";
   import { t } from "$lib/i18n";
-  import OmniboxInput from "$components/omnibox/OmniboxInput.svelte";
-  import MediaPreview from "$components/omnibox/MediaPreview.svelte";
-  import BatchDownload from "$components/omnibox/BatchDownload.svelte";
-  import SearchResults from "$components/omnibox/SearchResults.svelte";
+  import OmniboxInput from "#components/omnibox/OmniboxInput.svelte";
+  import MediaPreview from "#components/omnibox/MediaPreview.svelte";
+  import BatchDownload from "#components/omnibox/BatchDownload.svelte";
+  import SearchResults from "#components/omnibox/SearchResults.svelte";
   import { getMediaPreview, clearMediaPreview } from "$lib/stores/media-preview-store.svelte";
 
   type PlatformInfo = {
@@ -244,14 +244,14 @@
 
   onMount(() => {
     void loadRoots();
-    onClipboardUrl((detected) => {
+    const stopClipboard = onClipboardUrl((detected) => {
       if (omniState.kind === "preparing") return;
       url = detected;
       handleInput();
       showToast("info", $t("toast.clipboard_url_detected") as string);
     });
     return () => {
-      onClipboardUrl(null);
+      stopClipboard();
       if (debounceTimer) clearTimeout(debounceTimer);
     };
   });

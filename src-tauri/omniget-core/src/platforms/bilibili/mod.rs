@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use crate::models::progress::ProgressUpdate;
@@ -249,7 +248,7 @@ async fn api_engine_download(
     let settings = runtime_settings();
     let container = mux::container_from_setting(&settings.download.bilibili_container);
     let danmaku_format = danmaku_format_from_setting(&settings.download.bilibili_danmaku_format);
-    let cover_format = cover::CoverFormat::from_str(&settings.download.bilibili_cover_format);
+    let cover_format = cover::CoverFormat::parse(&settings.download.bilibili_cover_format);
     let template_set = naming::TemplateSet {
         video: settings.download.bilibili_naming_video.clone(),
         multi_part: settings.download.bilibili_naming_multi_part.clone(),
@@ -272,7 +271,7 @@ async fn api_engine_download(
     };
     let cdn_alt_hosts = cdn::parse_hosts(&settings.download.bilibili_cdn_hosts);
     let engine_opts = engine::EngineOptions {
-        output_dir: PathBuf::from(opts.output_dir.clone()),
+        output_dir: opts.output_dir.clone(),
         container,
         video_qn_pref: if settings.download.bilibili_preferred_qn != 0 {
             settings.download.bilibili_preferred_qn
@@ -302,13 +301,17 @@ async fn api_engine_download(
         cdn_prefer_alternatives: settings.download.bilibili_cdn_prefer_alternatives,
     };
 
-    let result = engine::run_parsed_content(&client, &parsed, &kind, &engine_opts, progress)
-        .await
-        .map_err(|e| anyhow!("Engine failed: {}", e.i18n_key()))?;
+    let result =
+        engine::run_parsed_content(&client, &parsed, &kind, &engine_opts, progress.clone())
+            .await
+            .map_err(|e| anyhow!("Engine failed: {}", e.i18n_key()))?;
+    let (file_path, file_size_bytes) =
+        crate::core::ytdlp::finish_direct_video(result.final_path, result.bytes, Some(&progress))
+            .await;
 
     Ok(DownloadResult {
-        file_path: result.final_path,
-        file_size_bytes: result.bytes,
+        file_path,
+        file_size_bytes,
         duration_seconds: parsed
             .items
             .first()
@@ -362,6 +365,18 @@ fn danmaku_format_from_setting(value: &str) -> danmaku::DanmakuFormat {
     }
 }
 
+fn should_use_api_engine(
+    has_account: bool,
+    media_type: &MediaType,
+    download_mode: Option<&str>,
+    format_id: Option<&str>,
+) -> bool {
+    if !has_account || *media_type == MediaType::Playlist || format_id.is_some() {
+        return false;
+    }
+    !matches!(download_mode, Some("audio" | "audio_only" | "mute"))
+}
+
 #[async_trait]
 impl PlatformDownloader for BilibiliDownloader {
     fn name(&self) -> &str {
@@ -390,7 +405,12 @@ impl PlatformDownloader for BilibiliDownloader {
         opts: &DownloadOptions,
         progress: mpsc::Sender<ProgressUpdate>,
     ) -> anyhow::Result<DownloadResult> {
-        if has_active_account() && info.media_type != MediaType::Playlist {
+        if should_use_api_engine(
+            has_active_account(),
+            &info.media_type,
+            opts.download_mode.as_deref(),
+            opts.format_id.as_deref(),
+        ) {
             tracing::info!("[bilibili] using api-direct engine (account active)");
             match api_engine_download(info, opts, progress.clone()).await {
                 Ok(r) => return Ok(r),
@@ -408,5 +428,56 @@ impl PlatformDownloader for BilibiliDownloader {
             }
         }
         legacy::download(info, opts, progress).await
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn silent_video_bypasses_the_engine_that_always_muxes_audio() {
+        assert!(!should_use_api_engine(
+            true,
+            &MediaType::Video,
+            Some("mute"),
+            None
+        ));
+        assert!(should_use_api_engine(
+            true,
+            &MediaType::Video,
+            Some("auto"),
+            None
+        ));
+    }
+
+    #[test]
+    fn audio_only_skips_api_engine() {
+        assert!(should_use_api_engine(true, &MediaType::Video, None, None));
+        assert!(!should_use_api_engine(
+            true,
+            &MediaType::Video,
+            Some("audio"),
+            None
+        ));
+        assert!(!should_use_api_engine(
+            true,
+            &MediaType::Video,
+            Some("audio_only"),
+            None
+        ));
+        assert!(!should_use_api_engine(
+            true,
+            &MediaType::Video,
+            None,
+            Some("30280")
+        ));
+        assert!(!should_use_api_engine(
+            true,
+            &MediaType::Playlist,
+            None,
+            None
+        ));
+        assert!(!should_use_api_engine(false, &MediaType::Video, None, None));
     }
 }

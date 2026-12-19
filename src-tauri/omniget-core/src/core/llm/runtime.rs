@@ -1,17 +1,3 @@
-//! `AgentRuntime`: native providers and CLI agents behind one trait.
-//! Owned by f2-llm-coordinator.
-//!
-//! `NativeRuntime` maps `ModelRef::provider` to a registered [`Provider`].
-//! `CompositeRuntime` is the seam: it dispatches on `AgentDef::runtime`,
-//! sending `RuntimeKind::Cli` agents to the CLI runtime and everything else to
-//! the native one.
-//!
-//! Phase 4 filled that seam: `cli_runtime::CliRuntime` (f4-cli-runtime) is the
-//! registered CLI half, wired with
-//! `CompositeRuntime::new(native).with_cli(Arc::new(CliRuntime::new(accounts,
-//! capacity)))`. Without that call a `RuntimeKind::Cli` agent still gets
-//! `ERR_LLM_MODEL`, which is what the test below pins.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -32,7 +18,6 @@ pub trait AgentRuntime: Send + Sync {
     ) -> Result<BoxStream<'static, TurnEvent>, LlmError>;
 }
 
-/// Providers keyed by `ProviderId` ("openai", "anthropic", "ollama", …).
 #[derive(Default)]
 pub struct NativeRuntime {
     providers: Mutex<HashMap<String, Arc<dyn Provider>>>,
@@ -61,17 +46,6 @@ impl NativeRuntime {
         let map = self.providers.lock().unwrap_or_else(|e| e.into_inner());
         map.get(provider_id).cloned()
     }
-
-    pub fn len(&self) -> usize {
-        self.providers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
 #[async_trait]
@@ -89,9 +63,6 @@ impl AgentRuntime for NativeRuntime {
     }
 }
 
-/// Native by default, CLI when the agent says so. The CLI half is
-/// `cli_runtime::CliRuntime`, registered with [`CompositeRuntime::with_cli`];
-/// without it a `RuntimeKind::Cli` agent gets `ERR_LLM_MODEL`.
 pub struct CompositeRuntime {
     native: Arc<dyn AgentRuntime>,
     cli: Option<Arc<dyn AgentRuntime>>,
@@ -115,10 +86,6 @@ impl CompositeRuntime {
     pub fn with_acp(mut self, acp: Arc<dyn AgentRuntime>) -> Self {
         self.acp = Some(acp);
         self
-    }
-
-    pub fn has_cli(&self) -> bool {
-        self.cli.is_some()
     }
 }
 
@@ -146,99 +113,5 @@ impl AgentRuntime for CompositeRuntime {
             },
             RuntimeKind::Native => self.native.turn(agent, req).await,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::core::llm::providers::fake::FakeProvider;
-    use crate::core::llm::types::{GenParams, Message, ModelRef, ProviderId, Role};
-    use futures::StreamExt;
-    use tokio_util::sync::CancellationToken;
-
-    fn agent(runtime: RuntimeKind) -> AgentDef {
-        AgentDef {
-            id: "a".into(),
-            name: "A".into(),
-            role: crate::core::llm::agent::AgentRole::Worker,
-            system_prompt: String::new(),
-            model: crate::core::llm::agent::ModelPolicy::Fixed {
-                model: ModelRef {
-                    provider: ProviderId::new("fake"),
-                    model: "m".into(),
-                },
-            },
-            tools: vec![],
-            skills: vec![],
-            budget: Default::default(),
-            runtime,
-            skin: None,
-        }
-    }
-
-    fn request(provider: &str) -> TurnRequest {
-        TurnRequest {
-            model: ModelRef {
-                provider: ProviderId::new(provider),
-                model: "m".into(),
-            },
-            messages: vec![Message::text(Role::User, "hi")],
-            tools: vec![],
-            params: GenParams::default(),
-            cancel: CancellationToken::new(),
-            agent_id: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn native_runtime_dispatches_by_provider_id() {
-        let rt = NativeRuntime::new();
-        rt.register("fake", Arc::new(FakeProvider::text("hello", 1)));
-        assert_eq!(rt.len(), 1);
-        let events: Vec<TurnEvent> = rt
-            .turn(&agent(RuntimeKind::Native), request("fake"))
-            .await
-            .unwrap()
-            .collect()
-            .await;
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, TurnEvent::TextDelta { .. })));
-    }
-
-    #[tokio::test]
-    async fn an_unregistered_provider_is_err_llm_model() {
-        let rt = NativeRuntime::new();
-        assert!(rt.is_empty());
-        let err = rt
-            .turn(&agent(RuntimeKind::Native), request("nope"))
-            .await
-            .err()
-            .expect("no provider registered");
-        assert_eq!(err.code, ERR_LLM_MODEL);
-    }
-
-    #[tokio::test]
-    async fn composite_without_a_cli_runtime_refuses_cli_agents() {
-        let native = Arc::new(NativeRuntime::new());
-        native.register("fake", Arc::new(FakeProvider::text("x", 1)));
-        let rt = CompositeRuntime::new(native);
-        assert!(!rt.has_cli());
-        let cli_agent = agent(RuntimeKind::Cli {
-            cli: "claude".into(),
-            account: "max-1".into(),
-        });
-        let err = rt
-            .turn(&cli_agent, request("fake"))
-            .await
-            .err()
-            .expect("no CLI runtime yet");
-        assert_eq!(err.code, ERR_LLM_MODEL);
-        // Native agents still go through.
-        assert!(rt
-            .turn(&agent(RuntimeKind::Native), request("fake"))
-            .await
-            .is_ok());
     }
 }

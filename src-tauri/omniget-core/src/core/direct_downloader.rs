@@ -1,17 +1,17 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
-
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::anyhow;
 use futures::StreamExt;
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::http_fetcher::sidecar_path_for;
+use crate::core::bandwidth_limiter;
 use crate::core::http_fetcher::{
-    get_global_max_concurrent_segments, probe_remote, HttpFetcher, HttpFetcherConfig, ServerBusy,
+    apply_last_modified, get_global_max_concurrent_segments, is_paused_error, probe_remote,
+    sidecar_path_for, DownloadPaused, HttpFetcher, HttpFetcherConfig, RemoteProbe, ServerBusy,
 };
 use crate::core::media_signature::{looks_like_html, sniff_media_format};
 use crate::models::progress::ProgressUpdate;
@@ -19,22 +19,15 @@ use crate::models::progress::ProgressUpdate;
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_RETRIES: u32 = 3;
 const CHUNK_SIZE: u64 = 10 * 1024 * 1024;
-const CHUNK_THRESHOLD: u64 = 10 * 1024 * 1024;
+const CHUNK_THRESHOLD: u64 = 256 * 1024;
 const MAX_PARALLEL: usize = 12;
-const MAX_PER_HOST: usize = 16;
-/// Worker mode splits a file into Range segments only above this size (aria2's
-/// default `min-split-size`), and with at most `WORKER_MAX_SEGMENTS` of them.
 const WORKER_CHUNK_THRESHOLD: u64 = 20 * 1024 * 1024;
 const WORKER_MAX_SEGMENTS: usize = 4;
 
-/// How a single stream survives a dropped or stalled connection: reopen it
-/// with `Range: bytes=<written>-` up to `resumes` times inside the same attempt.
 #[derive(Debug, Clone, Copy)]
 struct StreamPolicy {
-    /// No byte for this long ends the read (and waiting for response headers).
     idle: Duration,
     resumes: u32,
-    /// First wait before a resume; doubles each time, capped at 8 s.
     backoff: Duration,
 }
 
@@ -51,8 +44,6 @@ fn idle_timeout_error(idle: Duration) -> anyhow::Error {
     )
 }
 
-/// Worker client: no total timeout (a legitimate 20-minute download must not
-/// be killed); stalls are caught by the per-read idle timeout instead.
 fn build_worker_client() -> anyhow::Result<reqwest::Client> {
     Ok(crate::core::http_client::apply_global_proxy(
         reqwest::Client::builder()
@@ -62,10 +53,8 @@ fn build_worker_client() -> anyhow::Result<reqwest::Client> {
     )
     .build()?)
 }
-/// Bytes read back from the finished file to tell media from an error page.
 const SNIFF_BYTES: usize = 512;
 
-/// Typed, credential-free context carried across the worker result boundary.
 #[derive(Debug)]
 pub struct RateLimitError {
     pub retry_after_seconds: Option<u64>,
@@ -83,26 +72,6 @@ fn parse_retry_after(raw: &str, now: chrono::DateTime<chrono::Utc>) -> Option<u6
     }
     let date = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
     Some(date.signed_duration_since(now).num_seconds().max(0) as u64)
-}
-fn host_semaphores() -> &'static tokio::sync::Mutex<HashMap<String, Arc<Semaphore>>> {
-    static MAP: OnceLock<tokio::sync::Mutex<HashMap<String, Arc<Semaphore>>>> = OnceLock::new();
-    MAP.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
-}
-
-pub async fn get_host_semaphore(url: &str) -> Arc<Semaphore> {
-    let host = url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.to_string()))
-        .unwrap_or_default();
-    let mut map = host_semaphores().lock().await;
-    map.entry(host)
-        .or_insert_with(|| Arc::new(Semaphore::new(MAX_PER_HOST)))
-        .clone()
-}
-
-struct ProbeResult {
-    content_length: Option<u64>,
-    accept_ranges: bool,
 }
 
 pub async fn download_direct(
@@ -123,35 +92,61 @@ pub async fn download_direct_with_headers(
     headers: Option<reqwest::header::HeaderMap>,
     cancel: Option<&CancellationToken>,
 ) -> anyhow::Result<u64> {
-    // External intent owns retries. One worker invocation performs one
-    // attempt, without the desktop 403 ladder; inside it the stream may resume
-    // by Range and large files go through the segmented HttpFetcher.
+    download_direct_with_options(
+        client,
+        url,
+        output,
+        progress_tx,
+        headers,
+        cancel,
+        None,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_direct_with_options(
+    client: &reqwest::Client,
+    url: &str,
+    output: &Path,
+    progress_tx: mpsc::Sender<ProgressUpdate>,
+    headers: Option<reqwest::header::HeaderMap>,
+    cancel: Option<&CancellationToken>,
+    pause_flag: Option<Arc<AtomicBool>>,
+    preserve_last_modified: bool,
+) -> anyhow::Result<u64> {
     if crate::core::dependencies::worker_mode() {
         let worker_client = build_worker_client()?;
-        return download_attempt(
+        return download_attempt_with_options(
             &worker_client,
             url,
             output,
             &progress_tx,
             headers,
             cancel,
+            pause_flag,
+            preserve_last_modified,
             true,
             &STREAM_POLICY,
         )
         .await;
     }
     let mut last_err = None;
-    // Two independent budgets, both monotonic, so the loop always terminates:
-    // `attempt` counts the ordinary retries and `forbidden_retries` counts the
-    // 403 ladder. The ladder gets its own counter so a couple of transient
-    // network failures cannot eat the escalation steps before they run, and it
-    // is a local — the count is per download request, never process-wide.
     let mut attempt: u32 = 0;
     let mut forbidden_retries: u32 = 0;
     let mut requests_made: u32 = 0;
-    let mut effective_headers = headers;
+    let mut effective_headers = Some(crate::core::impersonation::apply_browser_defaults(
+        headers, url,
+    ));
 
     while attempt < MAX_RETRIES {
+        if pause_flag
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+        {
+            return Err(DownloadPaused.into());
+        }
         if let Some(token) = cancel {
             if token.is_cancelled() {
                 return Err(anyhow!("Download cancelled"));
@@ -165,13 +160,15 @@ pub async fn download_direct_with_headers(
         }
 
         requests_made += 1;
-        match download_attempt(
+        match download_attempt_with_options(
             client,
             url,
             output,
             &progress_tx,
             effective_headers.clone(),
             cancel,
+            pause_flag.clone(),
+            preserve_last_modified,
             false,
             &STREAM_POLICY,
         )
@@ -179,12 +176,14 @@ pub async fn download_direct_with_headers(
         {
             Ok(bytes) => return Ok(bytes),
             Err(e) => {
-                // A 403 on the first try is often just a CDN that wants the
-                // request to look more like a browser one. Climb the ladder
-                // before letting `is_fatal_error` end the download: at most
-                // two extra requests, and only ever two, because the step
-                // function runs dry after that.
-                if is_forbidden_error(&e) {
+                if is_paused_error(&e)
+                    || pause_flag
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Relaxed))
+                {
+                    return Err(DownloadPaused.into());
+                }
+                if is_forbidden_error(&e) && !e.to_string().contains("cf-mitigated") {
                     if let Some(step) = forbidden_retry_step(forbidden_retries) {
                         tracing::warn!("[direct] HTTP 403; retrying with {}", step.describe());
                         effective_headers = Some(headers_for_forbidden_retry(
@@ -193,7 +192,6 @@ pub async fn download_direct_with_headers(
                         ));
                         forbidden_retries += 1;
                         last_err = Some(e);
-                        // Deliberately does not consume an ordinary retry.
                         continue;
                     }
                 }
@@ -213,16 +211,80 @@ pub async fn download_direct_with_headers(
         }
     }
 
-    let _ = discard_part(&part_path_for(output));
-    Err(last_err.unwrap_or_else(|| anyhow!("Download failed after {} attempts", MAX_RETRIES)))
+    let final_err =
+        last_err.unwrap_or_else(|| anyhow!("Download failed after {} attempts", MAX_RETRIES));
+    let err_lower = final_err.to_string().to_lowercase();
+    if crate::core::impersonation::stderr_indicates_fingerprint_block(&err_lower) {
+        if let Some(curl_bin) = crate::core::impersonation::find_impersonate_curl() {
+            tracing::info!(
+                "[direct] retrying with TLS-impersonating curl ({}) after fingerprint/403 block",
+                curl_bin.display()
+            );
+            let proxy = crate::core::http_client::proxy_url();
+            if let Ok(bytes) = crate::core::impersonation::download_with_curl_impersonate(
+                &curl_bin,
+                url,
+                output,
+                effective_headers.as_ref(),
+                proxy.as_deref(),
+                cancel,
+            )
+            .await
+            {
+                let _ = progress_tx
+                    .send(ProgressUpdate::rich(
+                        100.0,
+                        Some(bytes),
+                        Some(bytes),
+                        Some(0.0),
+                        Some(0),
+                    ))
+                    .await;
+                return Ok(bytes);
+            }
+        }
+    }
+
+    Err(final_err)
 }
 
-/// Drop a `.part` together with the HttpFetcher resume sidecar next to it.
-/// A sidecar left alone is wrong twice: the next segmented attempt would trust
-/// its byte counts against a fresh `.part`, and crash reconciliation sees no
-/// partial file and counts `<name>.part.resume.json` as the finished artifact
-/// (gates G04: kill -9 -> reconcile settled "completed" instead of Error).
+fn etag_path_for(part_path: &Path) -> PathBuf {
+    let mut etag = part_path.as_os_str().to_owned();
+    etag.push(".etag");
+    PathBuf::from(etag)
+}
+
+fn saved_etag(part_path: &Path) -> Option<String> {
+    std::fs::read_to_string(etag_path_for(part_path))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn strong_etag(headers: &reqwest::header::HeaderMap) -> Option<&str> {
+    headers
+        .get(reqwest::header::ETAG)?
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.starts_with("W/"))
+}
+
+fn remember_etag(part_path: &Path, headers: &reqwest::header::HeaderMap) {
+    let path = etag_path_for(part_path);
+    let saved = match strong_etag(headers) {
+        Some(etag) => std::fs::write(&path, etag),
+        None => std::fs::remove_file(&path),
+    };
+    if let Err(e) = saved {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!("[direct] could not update the resume ETag: {}", e);
+        }
+    }
+}
+
 fn discard_part(part_path: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(etag_path_for(part_path));
     let sidecar = sidecar_path_for(part_path);
     let mut tmp = sidecar.as_os_str().to_owned();
     tmp.push(".tmp");
@@ -255,19 +317,13 @@ fn is_fatal_error(err: &anyhow::Error) -> bool {
     false
 }
 
-/// A 403 is the one fatal code worth one more look: plenty of CDNs answer it
-/// to a request that does not smell like a browser and then serve the file
-/// happily to the very same URL with a couple of extra headers.
 fn is_forbidden_error(err: &anyhow::Error) -> bool {
     err.to_string().contains("HTTP 403")
 }
 
-/// The rungs of the 403 ladder, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForbiddenRetryStep {
-    /// Ask for the whole body as a range. A browser media element always does.
     RangeOnly,
-    /// Same, plus the `sec-fetch-*` hints a media request carries.
     RangeAndFetchHints,
 }
 
@@ -280,10 +336,6 @@ impl ForbiddenRetryStep {
     }
 }
 
-/// Which rung to try next, given how many the caller already burned.
-///
-/// `None` ends the ladder — that is what stops the retry loop from spinning,
-/// since the caller only ever climbs while this returns `Some`.
 fn forbidden_retry_step(retries_done: u32) -> Option<ForbiddenRetryStep> {
     match retries_done {
         0 => Some(ForbiddenRetryStep::RangeOnly),
@@ -292,7 +344,6 @@ fn forbidden_retry_step(retries_done: u32) -> Option<ForbiddenRetryStep> {
     }
 }
 
-/// Caller headers plus whatever the given rung adds.
 fn headers_for_forbidden_retry(
     base: Option<&reqwest::header::HeaderMap>,
     step: ForbiddenRetryStep,
@@ -308,25 +359,22 @@ fn headers_for_forbidden_retry(
     headers
 }
 
-/// `Err` só quando o host não responde de jeito nenhum; resposta estranha
-/// (sem tamanho, sem Range) vira `Ok` com o que deu para saber.
 async fn probe_url(
     client: &reqwest::Client,
     url: &str,
     headers: Option<&reqwest::header::HeaderMap>,
     worker: bool,
-) -> anyhow::Result<ProbeResult> {
+) -> anyhow::Result<RemoteProbe> {
     match probe_remote(client, url, headers, Duration::from_secs(12)).await {
-        Ok(p) => Ok(ProbeResult {
-            content_length: p.content_length,
-            accept_ranges: p.accept_ranges,
-        }),
+        Ok(p) => Ok(p),
         Err(e) if e.to_string().starts_with("unreachable") => Err(e),
-        // 429/503 at the probe is the attempt's answer: streaming right after
-        // would be a second request inside one attempt (it used to swallow a
-        // transient 503 and hide it from the retry policy, gates G03).
         Err(e) if e.downcast_ref::<ServerBusy>().is_some() => {
             let busy = e.downcast::<ServerBusy>().expect("checked above");
+            if busy.status == 429 {
+                if let Some(h) = host_of(url) {
+                    concurrency_tuner().lock().await.record_rate_limit(&h);
+                }
+            }
             if worker && busy.status == 429 {
                 return Err(RateLimitError {
                     retry_after_seconds: busy
@@ -342,14 +390,21 @@ async fn probe_url(
         }
         Err(e) => {
             tracing::debug!("[direct] probe failed, streaming without Range: {}", e);
-            Ok(ProbeResult {
+            Ok(RemoteProbe {
                 content_length: None,
                 accept_ranges: false,
+                content_type: None,
+                filename: None,
+                last_modified: None,
+                etag: None,
+                final_url: None,
+                method: "fallback",
             })
         }
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn download_attempt(
     client: &reqwest::Client,
@@ -361,14 +416,95 @@ async fn download_attempt(
     worker: bool,
     policy: &StreamPolicy,
 ) -> anyhow::Result<u64> {
+    download_attempt_with_options(
+        client,
+        url,
+        output,
+        progress_tx,
+        headers,
+        cancel,
+        None,
+        false,
+        worker,
+        policy,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_attempt_with_options(
+    client: &reqwest::Client,
+    url: &str,
+    output: &Path,
+    progress_tx: &mpsc::Sender<ProgressUpdate>,
+    headers: Option<reqwest::header::HeaderMap>,
+    cancel: Option<&CancellationToken>,
+    pause_flag: Option<Arc<AtomicBool>>,
+    preserve_last_modified: bool,
+    worker: bool,
+    policy: &StreamPolicy,
+) -> anyhow::Result<u64> {
     let part_path = part_path_for(output);
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
-    // In worker mode the probe goes through the no-redirect client: a URL that
-    // redirects simply probes as unknown and takes the single stream, which
-    // follows (and vets) each hop itself.
+    if !worker {
+        match run_http_fetcher(
+            client,
+            url,
+            output,
+            progress_tx,
+            headers.clone(),
+            cancel,
+            pause_flag.clone(),
+            None,
+            preserve_last_modified,
+            None,
+            policy.backoff,
+        )
+        .await
+        {
+            Ok(size) => {
+                if let Err(e) = reject_html_masquerading_as_media(output) {
+                    let _ = std::fs::remove_file(output);
+                    return Err(e);
+                }
+                return Ok(size);
+            }
+            Err(fetch_err) => {
+                if is_paused_error(&fetch_err)
+                    || pause_flag
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Relaxed))
+                {
+                    return Err(DownloadPaused.into());
+                }
+                if is_fatal_error(&fetch_err) {
+                    return Err(fetch_err);
+                }
+                if let Some(busy) = fetch_err.downcast_ref::<ServerBusy>() {
+                    if busy.status == 429 {
+                        if let Some(h) = host_of(url) {
+                            concurrency_tuner().lock().await.record_rate_limit(&h);
+                        }
+                    }
+                    let status = reqwest::StatusCode::from_u16(busy.status)
+                        .unwrap_or(reqwest::StatusCode::SERVICE_UNAVAILABLE);
+                    return Err(anyhow!("HTTP {} downloading {}", status, url));
+                }
+                if fetch_err.to_string().contains("HTTP 429") {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    return Err(fetch_err);
+                }
+                tracing::warn!(
+                    "[direct] zero-rtt fetcher failed, falling back to single stream: {}",
+                    fetch_err
+                );
+            }
+        }
+    }
+
     let probe = probe_url(client, url, headers.as_ref(), worker).await?;
 
     let threshold = if worker {
@@ -387,12 +523,23 @@ async fn download_attempt(
             progress_tx,
             headers.clone(),
             cancel,
+            pause_flag.clone(),
+            Some(probe.clone()),
+            preserve_last_modified,
             max_segments,
+            policy.backoff,
         )
         .await
         {
             Ok(size) => return Ok(size),
             Err(fetch_err) => {
+                if is_paused_error(&fetch_err)
+                    || pause_flag
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Relaxed))
+                {
+                    return Err(DownloadPaused.into());
+                }
                 if is_fatal_error(&fetch_err) {
                     return Err(fetch_err);
                 }
@@ -404,9 +551,6 @@ async fn download_attempt(
                     .into());
                 }
                 if fetch_err.to_string().contains("HTTP 429") {
-                    // Não cair para o stream único: o host ainda está
-                    // contando as conexões que acabaram de fechar. Espera e
-                    // deixa a tentativa seguinte rodar com menos segmentos.
                     let _ = discard_part(&part_path);
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     return Err(fetch_err);
@@ -425,6 +569,7 @@ async fn download_attempt(
                     progress_tx,
                     headers,
                     cancel,
+                    pause_flag.as_deref(),
                     worker,
                     policy,
                 )
@@ -433,7 +578,9 @@ async fn download_attempt(
         }
     } else {
         let existing = match std::fs::metadata(&part_path) {
-            Ok(m) if m.len() > 0 && probe.accept_ranges => m.len(),
+            Ok(m) if m.len() > 0 && probe.accept_ranges && saved_etag(&part_path).is_some() => {
+                m.len()
+            }
             _ => 0,
         };
         download_single_stream(
@@ -445,6 +592,7 @@ async fn download_attempt(
             progress_tx,
             headers,
             cancel,
+            pause_flag.as_deref(),
             worker,
             policy,
         )
@@ -469,12 +617,19 @@ async fn download_attempt(
     }
 
     std::fs::rename(&part_path, output)?;
+    let _ = std::fs::remove_file(etag_path_for(&part_path));
+    if preserve_last_modified {
+        if let Some(ref lm) = probe.last_modified {
+            apply_last_modified(output, lm);
+        }
+    }
     let _ = progress_tx.send(ProgressUpdate::percent(100.0)).await;
 
     let size = std::fs::metadata(output)?.len();
     Ok(size)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_http_fetcher(
     client: &reqwest::Client,
     url: &str,
@@ -482,12 +637,13 @@ async fn run_http_fetcher(
     progress_tx: &mpsc::Sender<ProgressUpdate>,
     headers: Option<reqwest::header::HeaderMap>,
     cancel: Option<&CancellationToken>,
+    pause_flag: Option<Arc<AtomicBool>>,
+    pre_probe: Option<RemoteProbe>,
+    preserve_last_modified: bool,
     max_segments: Option<usize>,
+    retry_backoff: Duration,
 ) -> anyhow::Result<u64> {
-    // B35: o numero de Config vira **teto**, nao valor fixo. Um CDN que estrangula
-    // com 8 conexoes entrega mais com 4, e so medindo da para saber qual e o caso
-    // deste host. Sem historico, o comportamento e identico ao anterior.
-    let teto = get_global_max_concurrent_segments()
+    let ceiling = get_global_max_concurrent_segments()
         .unwrap_or(MAX_PARALLEL)
         .clamp(1, 32)
         .min(max_segments.unwrap_or(usize::MAX));
@@ -496,37 +652,50 @@ async fn run_http_fetcher(
         Some(h) => concurrency_tuner()
             .lock()
             .await
-            .suggest(h, teto as u32, teto as u32) as usize,
-        None => teto,
+            .suggest(h, ceiling as u32, ceiling as u32) as usize,
+        None => ceiling,
     };
-    let inicio = std::time::Instant::now();
+    let seg_hint = pre_probe
+        .as_ref()
+        .and_then(|p| p.content_length)
+        .map(|total| (total / concurrent.max(1) as u64).clamp(512 * 1024, CHUNK_SIZE))
+        .unwrap_or(CHUNK_SIZE);
+    let started = std::time::Instant::now();
     let _active = super::adaptive_concurrency::ActiveDownloadGuard::new();
+    let is_worker = max_segments.is_some();
     let cfg = HttpFetcherConfig {
-        min_size_for_chunked: 0,
+        min_size_for_chunked: if is_worker { 0 } else { CHUNK_THRESHOLD },
         concurrent_segments: concurrent,
-        segment_size_hint: CHUNK_SIZE,
-        // Only the worker caps segments. Its attempts restart from zero (the
-        // host discards partials), so a resume sidecar there is only a stray
-        // file in the job folder for crash reconciliation to misread.
-        use_sidecar_resume: max_segments.is_none(),
+        segment_size_hint: seg_hint,
+        use_sidecar_resume: !is_worker,
+        zero_rtt_probe: !is_worker && pre_probe.is_none(),
+        host_limits: if is_worker {
+            None
+        } else {
+            Some(super::adaptive_concurrency::host_limits())
+        },
+        retry_backoff,
         ..Default::default()
     };
 
-    let mut fetcher =
-        HttpFetcher::new(client.clone(), url.to_string(), output.to_path_buf()).with_config(cfg);
+    let mut fetcher = HttpFetcher::new(client.clone(), url.to_string(), output.to_path_buf())
+        .with_config(cfg)
+        .with_preserve_last_modified(preserve_last_modified);
     if let Some(h) = headers {
         fetcher = fetcher.with_headers(h);
     }
     if let Some(c) = cancel {
         fetcher = fetcher.with_cancel(c.clone());
     }
+    if let Some(pf) = pause_flag {
+        fetcher = fetcher.with_pause_flag(pf);
+    }
+    if let Some(p) = pre_probe {
+        fetcher = fetcher.with_probe(p);
+    }
     let result = match fetcher.download(progress_tx.clone()).await {
         Ok(r) => r,
         Err(e) => {
-            // 429 com N conexões é o host dizendo "menos": registra para o
-            // tuner cortar pela metade na próxima tentativa (o Hetzner speed
-            // server devolveu 429 três vezes seguidas com 8 segmentos e o
-            // retry cego repetia os mesmos 8).
             if e.to_string().contains("HTTP 429") {
                 if let Some(h) = &host {
                     concurrency_tuner().lock().await.record_rate_limit(h);
@@ -541,10 +710,8 @@ async fn run_http_fetcher(
         }
     };
 
-    // So conta como amostra o que durou o suficiente para a medida significar
-    // alguma coisa: um arquivo de 200 KB mede latencia, nao vazao.
     if let Some(h) = host {
-        let secs = inicio.elapsed().as_secs_f64();
+        let secs = started.elapsed().as_secs_f64();
         if secs >= 1.0 && result.bytes_written > 0 {
             let bps = result.bytes_written as f64 / secs;
             concurrency_tuner()
@@ -557,33 +724,20 @@ async fn run_http_fetcher(
     Ok(result.bytes_written)
 }
 
-/// Historico de vazao por host, para o B35.
-///
-/// `tokio::sync::Mutex` e nao `std::sync::Mutex`: isto e travado dentro de
-/// codigo async.
 fn concurrency_tuner() -> &'static tokio::sync::Mutex<super::adaptive_concurrency::ConcurrencyTuner>
 {
     super::adaptive_concurrency::global()
 }
 
 fn host_of(url: &str) -> Option<String> {
-    url::Url::parse(url)
-        .ok()?
-        .host_str()
-        .map(|h| h.to_ascii_lowercase())
+    let u = url::Url::parse(url).ok()?;
+    let host = u.host_str()?.to_ascii_lowercase();
+    Some(match u.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
 }
 
-/// Last gate before the `.part` becomes the real file.
-///
-/// Only an HTML page is rejected. Sniffing the *positive* case would mean
-/// failing every container we cannot recognise — subtitles, images, archives,
-/// PDFs all go through this same path — so the rule is the conservative one:
-/// no known media signature **and** it opens like a document. A CDN error page
-/// served as `200 OK` is exactly that; a `.srt` is not.
-///
-/// The content-type check in `download_single_stream` only sees the header,
-/// which a misconfigured CDN may set to `application/octet-stream` while the
-/// body is still an error page. This reads the bytes that actually landed.
 fn reject_html_masquerading_as_media(part_path: &Path) -> anyhow::Result<()> {
     let head = read_head(part_path, SNIFF_BYTES)?;
     if sniff_media_format(&head).is_none() && looks_like_html(&head) {
@@ -594,7 +748,6 @@ fn reject_html_masquerading_as_media(part_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// First `max` bytes of a file, or fewer if the file is shorter.
 fn read_head(path: &Path, max: usize) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
@@ -620,12 +773,10 @@ async fn download_single_stream(
     progress_tx: &mpsc::Sender<ProgressUpdate>,
     headers: Option<reqwest::header::HeaderMap>,
     cancel: Option<&CancellationToken>,
+    pause_flag: Option<&AtomicBool>,
     worker: bool,
     policy: &StreamPolicy,
 ) -> anyhow::Result<()> {
-    // lux downloader.go:196-219: a dropped or stalled connection is reopened
-    // with `Range: bytes=<written>-` inside the same attempt, keeping every
-    // byte already on disk, as long as the server showed it honours ranges.
     let mut state = StreamState {
         written: existing_bytes,
         total: total_size,
@@ -644,6 +795,7 @@ async fn download_single_stream(
             progress_tx,
             headers.clone(),
             cancel,
+            pause_flag,
             worker,
             policy,
             &mut state,
@@ -653,6 +805,9 @@ async fn download_single_stream(
             Ok(()) => return Ok(()),
             Err(e) => e,
         };
+        if is_paused_error(&err) || pause_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Err(DownloadPaused.into());
+        }
         let cancelled = cancel.is_some_and(|c| c.is_cancelled());
         if cancelled
             || !state.transient
@@ -678,14 +833,10 @@ async fn download_single_stream(
     }
 }
 
-/// What one request of a single stream left behind, read by the resume loop.
 struct StreamState {
-    /// Bytes of the resource now in the `.part` (resume offset for the next try).
     written: u64,
     total: Option<u64>,
-    /// The server answered 206 or advertised `Accept-Ranges: bytes`.
     resumable: bool,
-    /// The failure happened mid-body (reset, early close, idle stall).
     transient: bool,
 }
 
@@ -698,19 +849,15 @@ async fn stream_once(
     progress_tx: &mpsc::Sender<ProgressUpdate>,
     headers: Option<reqwest::header::HeaderMap>,
     cancel: Option<&CancellationToken>,
+    pause_flag: Option<&AtomicBool>,
     worker: bool,
     policy: &StreamPolicy,
     state: &mut StreamState,
 ) -> anyhow::Result<()> {
     let mut h = headers.unwrap_or_default();
     if existing_bytes > 0 {
-        // The 403 ladder may have added `Range: bytes=0-`; a resume needs
-        // its own range, and `RequestBuilder::header` appends, so leaving
-        // both in would send two Range headers on the same request.
         h.remove(reqwest::header::RANGE);
     }
-    // Media bytes must arrive as stored: a compressed body breaks the size
-    // check and every Range offset (yt-dlp http.py, lux request.go).
     h.insert(
         reqwest::header::ACCEPT_ENCODING,
         reqwest::header::HeaderValue::from_static("identity"),
@@ -725,6 +872,9 @@ async fn stream_once(
             }
         }
         request = request.header("Range", format!("bytes={}-", existing_bytes));
+        if let Some(etag) = saved_etag(part_path) {
+            request = request.header(reqwest::header::IF_RANGE, etag);
+        }
     }
 
     let response = if worker {
@@ -773,7 +923,6 @@ async fn stream_once(
                     next_request.headers_mut().remove(header);
                 }
             }
-            // execute re-applies broker authentication; the broker checks every hop.
             next_request
                 .headers_mut()
                 .remove(reqwest::header::PROXY_AUTHORIZATION);
@@ -812,6 +961,10 @@ async fn stream_once(
         return Err(anyhow!("HTTP {} downloading {}", response.status(), url));
     }
 
+    if response.headers().contains_key("cf-mitigated") {
+        return Err(anyhow!("HTTP 403 blocked by challenge (cf-mitigated)"));
+    }
+
     if let Some(ct) = response.headers().get("content-type") {
         if let Ok(ct_str) = ct.to_str() {
             if ct_str.contains("text/html") {
@@ -822,6 +975,10 @@ async fn stream_once(
         }
     }
 
+    if offset == 0 {
+        remember_etag(part_path, response.headers());
+    }
+
     state.resumable = response.status() == reqwest::StatusCode::PARTIAL_CONTENT
         || response
             .headers()
@@ -829,9 +986,6 @@ async fn stream_once(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("bytes"));
 
-    // The probe can miss the size (HEAD refused, worker broker path); the GET
-    // itself usually carries it. Without this the UI had no total and showed
-    // an invented percentage.
     let total_size = total_size
         .filter(|t| *t > 0)
         .or_else(|| response_total_bytes(response.headers(), response.content_length(), offset));
@@ -855,6 +1009,11 @@ async fn stream_once(
     let mut speed_ema: f64 = 0.0;
 
     loop {
+        if pause_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            file.flush()?;
+            state.written = downloaded;
+            return Err(DownloadPaused.into());
+        }
         if let Some(token) = cancel {
             if token.is_cancelled() {
                 file.flush()?;
@@ -866,6 +1025,12 @@ async fn stream_once(
         let chunk_result = tokio::time::timeout(policy.idle, stream.next()).await;
         match chunk_result {
             Ok(Some(Ok(chunk))) => {
+                bandwidth_limiter::throttle(chunk.len(), cancel).await;
+                if pause_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                    file.flush()?;
+                    state.written = downloaded;
+                    return Err(DownloadPaused.into());
+                }
                 file.write_all(&chunk)
                     .map_err(|e| anyhow!("Write error (disk full?): {}", e))?;
                 downloaded += chunk.len() as u64;
@@ -898,8 +1063,6 @@ async fn stream_once(
             Ok(None) => {
                 file.flush()?;
                 state.written = downloaded;
-                // A clean close short of the announced size is the same
-                // broken connection, just without a transport error.
                 if total_size.is_some_and(|t| downloaded < t) {
                     state.transient = true;
                     return Err(anyhow!(
@@ -922,9 +1085,6 @@ async fn stream_once(
     Ok(())
 }
 
-/// Total size of the resource from a GET response: `Content-Range` total on
-/// a 206, else `Content-Length` (plus the resume offset, since a ranged body
-/// only counts the remainder).
 fn response_total_bytes(
     headers: &reqwest::header::HeaderMap,
     content_length: Option<u64>,
@@ -943,9 +1103,6 @@ fn response_total_bytes(
         .map(|len| len.saturating_add(offset))
 }
 
-/// Percent only when the total is known. An unknown total yields `None`,
-/// never an asymptotic guess (the old `d/(d+500k)` curve showed 82-95% with
-/// 6% of the file on disk).
 fn progress_percent(downloaded: u64, total: Option<u64>) -> Option<f64> {
     total
         .filter(|t| *t > 0)
@@ -1005,7 +1162,6 @@ mod tests {
             response_total_bytes(&empty, Some(102_521_139), 0),
             Some(102_521_139)
         );
-        // Resume: body length is only the remainder.
         assert_eq!(response_total_bytes(&empty, Some(100), 900), Some(1000));
         assert_eq!(response_total_bytes(&empty, None, 0), None);
         let mut ranged = HeaderMap::new();
@@ -1108,21 +1264,24 @@ mod tests {
         assert_eq!((CHUNK_SIZE + 1).div_ceil(CHUNK_SIZE), 2);
     }
 
-    #[test]
-    fn threshold_gte_chunk_size() {
-        assert!(CHUNK_THRESHOLD >= CHUNK_SIZE);
-    }
+    const _: () = assert!(CHUNK_THRESHOLD >= 256 * 1024 && CHUNK_SIZE >= CHUNK_THRESHOLD);
 
     #[test]
     fn host_e_a_chave_do_historico_de_vazao() {
-        // O historico e por host: medir "cdn.exemplo.com" e aplicar em outro
-        // dominio seria pior que nao medir.
         assert_eq!(
             host_of("https://CDN.Exemplo.com/a/b.mp4"),
             Some("cdn.exemplo.com".to_string()),
             "host tem que normalizar para caixa baixa, senao vira duas entradas"
         );
         assert_eq!(host_of("nao e url"), None);
+        assert_eq!(
+            host_of("https://cdn.exemplo.com:443/x"),
+            Some("cdn.exemplo.com".to_string())
+        );
+        assert_eq!(
+            host_of("http://127.0.0.1:54321/x"),
+            Some("127.0.0.1:54321".to_string())
+        );
     }
 
     #[test]
@@ -1143,13 +1302,9 @@ mod tests {
 
     #[test]
     fn forbidden_ladder_terminates_and_then_403_is_fatal() {
-        // The decision logic of the retry loop, without any network: keep
-        // climbing while the ladder offers a rung, then fall through to the
-        // fatal check. Bounded by construction — `forbidden_retry_step` runs
-        // dry, so the loop cannot spin.
         let err = anyhow!("HTTP 403 downloading https://cdn.example/a.mp4");
         let mut forbidden_retries = 0u32;
-        let mut requests = 1u32; // the first request already happened
+        let mut requests = 1u32;
 
         loop {
             if !is_forbidden_error(&err) {
@@ -1260,8 +1415,6 @@ mod tests {
 
     #[test]
     fn unsniffable_containers_are_never_rejected() {
-        // The whole reason the gate only rejects HTML: subtitles, images and
-        // archives share this code path and have no media signature at all.
         for (name, body) in [
             (
                 "legenda.srt.part",
@@ -1300,10 +1453,8 @@ mod tests {
 
     #[tokio::test]
     async fn sem_historico_o_teto_e_respeitado() {
-        // Primeira vez num host: nada medido, entao o numero de Config vale.
         let tuner = super::super::adaptive_concurrency::ConcurrencyTuner::default();
         assert_eq!(tuner.suggest("novo.host", 8, 8), 8);
-        // E o teto e teto mesmo, nao sugestao.
         assert_eq!(tuner.suggest("novo.host", 32, 4), 4);
     }
     use crate::core::http_fetcher::test_server;
@@ -1335,7 +1486,6 @@ mod tests {
         tx
     }
 
-    /// First full GET breaks halfway (closed or stalled); ranged GETs are served.
     async fn flaky_server(body: Vec<u8>, stall: bool) -> (String, test_server::Log) {
         test_server::spawn(move |_, req| {
             if req.method == "GET" && req.range().is_none() {
@@ -1347,6 +1497,115 @@ mod tests {
             test_server::serve_bytes(&body, req)
         })
         .await
+    }
+
+    async fn etag_server(body: Vec<u8>, etag: &'static str) -> (String, test_server::Log) {
+        test_server::spawn(move |_, req| {
+            let fresh = req.header("if-range").is_some_and(|sent| sent != etag);
+            if fresh {
+                return test_server::Reply::new(200, body.clone())
+                    .header("Accept-Ranges", "bytes")
+                    .header("ETag", etag);
+            }
+            test_server::serve_bytes(&body, req).header("ETag", etag)
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_part_left_without_an_etag_is_not_resumed() {
+        let body = payload(50_000);
+        let (base, log) = etag_server(body.clone(), "\"v1\"").await;
+        let out = scratch("other-url.bin");
+        std::fs::write(part_path_for(&out), vec![9u8; 20_000]).unwrap();
+        let client = build_worker_client().unwrap();
+        let got = download_attempt(
+            &client,
+            &format!("{base}/other-url.bin"),
+            &out,
+            &sink(),
+            None,
+            None,
+            true,
+            &FAST,
+        )
+        .await;
+        assert!(got.is_ok(), "{got:?}");
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+        let reqs = log.lock().unwrap().clone();
+        assert!(
+            reqs.iter()
+                .filter(|r| r.method == "GET")
+                .all(|r| r.range().is_none()),
+            "a part of unknown origin must restart from zero: {reqs:?}"
+        );
+        assert!(!etag_path_for(&part_path_for(&out)).exists());
+    }
+
+    #[tokio::test]
+    async fn a_part_with_the_same_etag_is_resumed_with_if_range() {
+        let body = payload(50_000);
+        let (base, log) = etag_server(body.clone(), "\"v1\"").await;
+        let out = scratch("same.bin");
+        let part = part_path_for(&out);
+        std::fs::write(&part, &body[..20_000]).unwrap();
+        std::fs::write(etag_path_for(&part), "\"v1\"").unwrap();
+        let client = build_worker_client().unwrap();
+        let got = download_attempt(
+            &client,
+            &format!("{base}/same.bin"),
+            &out,
+            &sink(),
+            None,
+            None,
+            true,
+            &FAST,
+        )
+        .await;
+        assert!(got.is_ok(), "{got:?}");
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+        let reqs = log.lock().unwrap().clone();
+        assert!(
+            reqs.iter().any(|r| r.method == "GET"
+                && r.range() == Some((20_000, None))
+                && r.header("if-range") == Some("\"v1\"")),
+            "resume must send Range with If-Range: {reqs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_part_from_a_changed_file_restarts_instead_of_mixing_bytes() {
+        let body = payload(50_000);
+        let (base, _log) = etag_server(body.clone(), "\"v2\"").await;
+        let out = scratch("changed.bin");
+        let part = part_path_for(&out);
+        std::fs::write(&part, vec![9u8; 20_000]).unwrap();
+        std::fs::write(etag_path_for(&part), "\"v1\"").unwrap();
+        let client = build_worker_client().unwrap();
+        let got = download_attempt(
+            &client,
+            &format!("{base}/changed.bin"),
+            &out,
+            &sink(),
+            None,
+            None,
+            true,
+            &FAST,
+        )
+        .await;
+        assert!(got.is_ok(), "{got:?}");
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+    }
+
+    #[test]
+    fn only_a_strong_etag_is_kept_for_resume() {
+        use reqwest::header::{HeaderMap, HeaderValue, ETAG};
+        let mut h = HeaderMap::new();
+        assert_eq!(strong_etag(&h), None);
+        h.insert(ETAG, HeaderValue::from_static("W/\"weak\""));
+        assert_eq!(strong_etag(&h), None);
+        h.insert(ETAG, HeaderValue::from_static("\"abc\""));
+        assert_eq!(strong_etag(&h), Some("\"abc\""));
     }
 
     #[tokio::test]
@@ -1381,7 +1640,6 @@ mod tests {
 
     #[tokio::test]
     async fn without_resume_budget_the_drop_fails_the_attempt() {
-        // Control for the test above: the pre-fix behaviour (no resume).
         let body = payload(300_000);
         let (base, _log) = flaky_server(body, false).await;
         let out = scratch("noresume.bin");
@@ -1435,36 +1693,34 @@ mod tests {
         let srv_body = body.clone();
         let (base, log) =
             test_server::spawn(move |_, req| test_server::serve_bytes(&srv_body, req)).await;
+        let url = format!("{base}/big.bin");
+        concurrency_tuner()
+            .lock()
+            .await
+            .forget(&host_of(&url).unwrap());
         let out = scratch("big.bin");
         let client = build_worker_client().unwrap();
-        let got = download_attempt(
-            &client,
-            &format!("{base}/big.bin"),
-            &out,
-            &sink(),
-            None,
-            None,
-            true,
-            &FAST,
-        )
-        .await;
+        let got = download_attempt(&client, &url, &out, &sink(), None, None, true, &FAST).await;
         assert!(got.is_ok(), "{got:?}");
         assert_eq!(std::fs::read(&out).unwrap(), body);
-        let starts: std::collections::HashSet<u64> = log
+        let gets: Vec<(u64, Option<u64>)> = log
             .lock()
             .unwrap()
             .iter()
             .filter(|r| r.method == "GET")
-            .filter_map(|r| r.range().map(|(s, _)| s))
-            .filter(|s| *s > 0)
+            .map(|r| {
+                r.range()
+                    .expect("every GET is a Range segment, never one stream")
+            })
             .collect();
+        assert!(gets.iter().all(|(_, end)| end.is_some()), "{gets:?}");
+        let starts: std::collections::HashSet<u64> = gets.iter().map(|(s, _)| *s).collect();
         assert!(
-            starts.len() >= 2,
-            "expected several Range segments: {starts:?}"
+            starts.contains(&0) && starts.len() >= 2,
+            "expected several Range segments: {gets:?}"
         );
     }
 
-    /// `fail` first requests (any method) get `status`, then the file is served.
     async fn busy_server(body: Vec<u8>, status: u16, fail: usize) -> (String, test_server::Log) {
         test_server::spawn(move |idx, req| {
             if idx < fail {
@@ -1478,10 +1734,6 @@ mod tests {
 
     #[tokio::test]
     async fn transient_503_at_the_probe_ends_the_worker_attempt() {
-        // gates G03: flaky.mp4?fail=1 answers the first request with 503. The
-        // HEAD probe used to swallow it (then GET bytes=0-0, then the real GET
-        // got 200) and the job completed instead of ending in a retryable
-        // Error. One attempt = one server verdict.
         let body = payload(50_000);
         let (base, log) = busy_server(body, 503, 1).await;
         let out = scratch("flaky.mp4");
@@ -1528,8 +1780,6 @@ mod tests {
 
     #[tokio::test]
     async fn head_refused_still_falls_back_to_a_ranged_probe() {
-        // Control: a HEAD the server does not support (405) is not a busy
-        // verdict; the probe goes on and the file downloads.
         let body = payload(50_000);
         let srv = body.clone();
         let (base, _log) = test_server::spawn(move |_, req| {
@@ -1573,10 +1823,6 @@ mod tests {
 
     #[tokio::test]
     async fn failed_segmented_worker_attempt_leaves_no_stray_file() {
-        // gates G04: segments broke when the host died, the fallback removed
-        // only `.part`, and reconcile took `<name>.part.resume.json` (the one
-        // file left) for a complete artifact. The job folder must hold no
-        // file that looks finished after a failed attempt.
         let body = payload(21 * 1024 * 1024);
         let (base, _log) = test_server::spawn(move |_, req| {
             if req.method == "HEAD" {

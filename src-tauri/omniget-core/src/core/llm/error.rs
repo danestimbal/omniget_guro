@@ -1,6 +1,3 @@
-//! Stable error codes for the LLM stack. Owned by f2-llm-providers (DRAFT by the
-//! orchestrator from docs/agents/f2-llm-providers.md §5; keep the codes).
-
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
@@ -12,11 +9,9 @@ pub const ERR_LLM_CANCELLED: &str = "ERR_LLM_CANCELLED";
 pub const ERR_LLM_MODEL: &str = "ERR_LLM_MODEL";
 pub const ERR_LLM_PARSE: &str = "ERR_LLM_PARSE";
 pub const ERR_LLM_BUDGET: &str = "ERR_LLM_BUDGET";
-pub const ERR_LLM_STUB: &str = "ERR_LLM_STUB";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LlmError {
-    /// Stable `ERR_LLM_*` code; `Cow` so serde can derive both ways.
     pub code: Cow<'static, str>,
     pub message: String,
     pub retryable: bool,
@@ -31,10 +26,6 @@ impl LlmError {
             retryable: false,
             retry_after_ms: None,
         }
-    }
-
-    pub fn stub() -> Self {
-        Self::new(ERR_LLM_STUB, "not implemented yet")
     }
 }
 

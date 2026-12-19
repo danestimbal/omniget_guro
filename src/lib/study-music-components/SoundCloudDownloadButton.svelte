@@ -47,7 +47,7 @@
     type="button"
     class="btn"
     onclick={(e) => { e.stopPropagation(); onTrigger(track, e.shiftKey); }}
-    aria-label="Baixar"
+    aria-label="Download"
     title={$t("study.music.dock.download_title")}
   >
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

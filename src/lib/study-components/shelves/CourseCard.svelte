@@ -130,7 +130,7 @@ import { t } from "$lib/i18n";
 <a
   class="card"
   href={link}
-  aria-label="Abrir {title}"
+  aria-label="Open {title}"
   onpointerenter={onPointerEnter}
   onpointermove={onPointerMove}
   onpointerleave={onPointerLeave}

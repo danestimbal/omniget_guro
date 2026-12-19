@@ -1,11 +1,15 @@
 import { defineConfig } from "vite";
 import { sveltekit } from "@sveltejs/kit/vite";
-import wasm from "vite-plugin-wasm";
-import topLevelAwait from "vite-plugin-top-level-await";
-import { execSync, spawnSync } from "child_process";
-import { readFileSync, existsSync } from "fs";
+import adapter from "@sveltejs/adapter-static";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
+import { execSync } from "child_process";
+import { readFileSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+
+import { runI18nCheck } from "./scripts/check-i18n.js";
+import { devRevisionPlugin, previewDefaultsPlugin } from './scripts/dev/vite-plugin.mjs';
+import { setupPdfjs } from './scripts/setup-pdfjs.mjs';
 
 const host = process.env.TAURI_DEV_HOST;
 const configDir = path.dirname(fileURLToPath(import.meta.url));
@@ -29,25 +33,31 @@ function getVersion() {
   }
 }
 
-function i18nKeysPlugin({ strict } = { strict: false }) {
+function i18nCheckPlugin({ strict, enabled } = { strict: false, enabled: false }) {
+  let ran = false;
   return {
-    name: "omniget-i18n-keys",
+    name: "omniget-i18n-check",
     buildStart() {
-      const script = path.join(configDir, "scripts", "generate-i18n-keys.js");
-      if (!existsSync(script)) {
+      if (!enabled || ran) {
         return;
       }
-      const args = strict ? [script, "--strict"] : [script];
-      const result = spawnSync(process.execPath, args, {
-        cwd: configDir,
-        stdio: "inherit",
-      });
-      if (result.status !== 0) {
+      ran = true;
+      const result = runI18nCheck({ root: configDir, strict });
+      if (!result.ok) {
         throw new Error(
-          `generate-i18n-keys.js exited with code ${result.status}. ` +
+          `check-i18n.js failed with code ${result.exitCode}. ` +
             `Fix locale keys or set OMNIGET_I18N_STRICT=0 to bypass.`,
         );
       }
+    },
+  };
+}
+
+function pdfjsRuntimePlugin() {
+  return {
+    name: "omniget-pdfjs-runtime",
+    buildStart() {
+      setupPdfjs();
     },
   };
 }
@@ -61,25 +71,25 @@ export default defineConfig(({ command }) => {
 
   return {
     plugins: [
-      i18nKeysPlugin({ strict: strictI18n }),
-      wasm(),
-      topLevelAwait(),
-      sveltekit(),
+      devRevisionPlugin(configDir),
+      previewDefaultsPlugin(configDir),
+      i18nCheckPlugin({ strict: strictI18n, enabled: isBuild }),
+      pdfjsRuntimePlugin(),
+      sveltekit({
+        preprocess: vitePreprocess(),
+        adapter: adapter({
+          fallback: "index.html",
+        }),
+        version: {
+          pollInterval: 0,
+        },
+      }),
     ],
 
-    // PlantUML / Graphviz packages ship WASM + workers that need special
-    // handling. `optimizeDeps.exclude` keeps the dep optimizer out of the way
-    // so vite-plugin-wasm gets to handle the wasm imports. The graphviz
-    // package internally spawns a worker — Vite 6 requires worker.format=es
-    // for code-splitting builds, otherwise it errors with "Invalid value 'iife'".
-    optimizeDeps: {
-      exclude: [
-        "@kookyleo/plantuml-little-web",
-        "@kookyleo/graphviz-anywhere-web",
-      ],
-    },
-    worker: {
-      format: "es",
+    resolve: {
+      alias: {
+        $lib: path.join(configDir, "src", "lib"),
+      },
     },
 
     define: {
@@ -89,11 +99,13 @@ export default defineConfig(({ command }) => {
       __BUILD_DATE__: JSON.stringify(new Date().toISOString().split("T")[0]),
     },
 
-    // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
-    //
-    // 1. prevent Vite from obscuring rust errors
+    // WHY: macOS Big Sur WebKit is the oldest engine we ship on (minimumSystemVersion 10.15); newer vite defaults would raise this.
+    build: {
+      target: ["es2020", "safari14"],
+      cssTarget: ["safari14"],
+    },
+
     clearScreen: false,
-    // 2. tauri expects a fixed port, fail if that port is not available
     server: {
       port: 1420,
       strictPort: true,
@@ -106,7 +118,6 @@ export default defineConfig(({ command }) => {
           }
         : undefined,
       watch: {
-        // 3. tell Vite to ignore watching `src-tauri`
         ignored: ["**/src-tauri/**"],
       },
     },

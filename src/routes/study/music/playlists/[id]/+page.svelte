@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { showToast } from "$lib/stores/toast-store.svelte";
@@ -25,7 +25,7 @@
 
   type PlaylistTrack = MusicTrack & { position: number };
 
-  const playlistId = $derived(Number($page.params.id));
+  const playlistId = $derived(Number(page.params.id));
 
   let detail = $state<PlaylistDetail | null>(null);
   let tracks = $state<PlaylistTrack[]>([]);

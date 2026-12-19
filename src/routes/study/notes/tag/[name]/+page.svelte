@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { page as routePage } from "$app/stores";
+  import { page as routePage } from "$app/state";
   import { t } from "$lib/i18n";
   import {
     notesPagesListByTag,
@@ -15,7 +15,7 @@
     type BlockNode,
   } from "$lib/notes-bridge";
 
-  const tagName = $derived($routePage.params.name ?? "");
+  const tagName = $derived(routePage.params.name ?? "");
 
   let pages = $state<PageSummary[]>([]);
   let tagInfo = $state<TagSummary | null>(null);
@@ -113,14 +113,14 @@
   </header>
 
   {#if loading}
-    <p class="state">Carregando…</p>
+    <p class="state">Loading…</p>
   {:else if error}
     <p class="state err">{error}</p>
   {:else}
     {#if descriptionPage}
       <section class="description">
         <header class="section-head">
-          <h2>Sobre esta tag</h2>
+          <h2>About this tag</h2>
           <a
             class="btn ghost sm"
             href={`/study/notes?page=${encodeURIComponent(descriptionPage.name)}`}
@@ -138,7 +138,7 @@
       </section>
     {:else}
       <section class="description description-empty">
-        <h2>Sobre esta tag</h2>
+        <h2>About this tag</h2>
         <p class="muted">
           {$t("study.notes.tag.no_desc_a")} <code>#{tagName}</code>{$t("study.notes.tag.no_desc_b")}
         </p>

@@ -22,10 +22,8 @@
         <header id="settings-header" hidden>
           <h1>Pair this browser</h1>
           <p class="body">
-            Open OmniGet, go to <strong>Settings → Network → Browser
-            extension</strong> and click <strong>Pair extension</strong> —
-            this page picks the token up automatically within a few seconds.
-            Or copy the <em>token</em> shown there into the field below.
+            Click <strong>Pair in 1 click</strong> below and approve the prompt
+            in OmniGet. You can also paste a manual token under <em>Advanced</em>.
           </p>
         </header>
 
@@ -35,24 +33,31 @@
         </div>
 
         <form id="pair-form" novalidate>
-          <label class="field">
-            <span class="label">Pairing token</span>
-            <input
-              id="token"
-              name="token"
-              type="password"
-              placeholder="Paste the token from OmniGet → Settings → Network → Browser extension"
-              autocomplete="off"
-              spellcheck="false"
-              required
-            />
-            <button id="reveal" type="button" class="reveal" aria-pressed="false">
-              Show
-            </button>
-          </label>
+          <div class="actions">
+            <button id="pair-now" type="button" class="button primary">Pair in 1 click</button>
+            <button id="launch-app" type="button" class="button" hidden>Launch OmniGet</button>
+            <button id="test" type="button" class="button">Test connection</button>
+          </div>
+
+          <p id="status" class="status" role="status" aria-live="polite"></p>
 
           <details id="advanced" class="advanced">
-            <summary>Advanced: change endpoint URL</summary>
+            <summary>Advanced: manual token &amp; endpoint URL</summary>
+            <label class="field">
+              <span class="label">Pairing token</span>
+              <input
+                id="token"
+                name="token"
+                type="password"
+                placeholder="Paste the token from OmniGet"
+                autocomplete="off"
+                spellcheck="false"
+                required
+              />
+              <button id="reveal" type="button" class="reveal" aria-pressed="false">
+                Show
+              </button>
+            </label>
             <label class="field">
               <span class="label">Endpoint URL</span>
               <input
@@ -65,16 +70,68 @@
               />
               <span class="hint" id="endpoint-hint">Default: <code>http://127.0.0.1:47720</code></span>
             </label>
+            <div class="actions">
+              <button id="save" type="submit" class="button">Save manual token</button>
+            </div>
           </details>
-
-          <div class="actions">
-            <button id="pair-now" type="button" class="button primary">Pair now</button>
-            <button id="save" type="submit" class="button">Save</button>
-            <button id="test" type="button" class="button">Test connection</button>
-          </div>
-
-          <p id="status" class="status" role="status" aria-live="polite"></p>
         </form>
+
+        <details id="download-takeover" class="install-help">
+          <summary>Browser download takeover &amp; page overlay</summary>
+          <p>
+            Optionally intercept regular browser downloads and send them to OmniGet with your
+            session cookies and referer. Hold the bypass key while clicking a link to use the
+            browser's built-in downloader instead.
+          </p>
+          <div class="takeover-grid">
+            <label class="check-row">
+              <input id="takeover-enabled" type="checkbox" class="rule-toggle" />
+              <span>Intercept browser downloads with OmniGet (asks for downloads permission)</span>
+            </label>
+            <label class="check-row">
+              <input id="takeover-unknown" type="checkbox" class="rule-toggle" />
+              <span>Intercept downloads whose file size is unknown</span>
+            </label>
+            <label class="field">
+              <span class="label">Minimum file size (KB, 0 = all files)</span>
+              <input id="takeover-min-kb" type="number" min="0" step="128" value="1024" />
+            </label>
+            <label class="field">
+              <span class="label">Bypass modifier key</span>
+              <select id="takeover-bypass" class="rule-input">
+                <option value="alt">Alt / Option</option>
+                <option value="ctrl">Ctrl</option>
+                <option value="shift">Shift</option>
+                <option value="meta">Cmd / Win</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="label">Skip domains (one per line or comma-separated)</span>
+              <textarea id="takeover-skip-domains" rows="2" placeholder="example.com, internal.corp"></textarea>
+            </label>
+            <label class="field">
+              <span class="label">Skip file extensions (comma-separated)</span>
+              <textarea id="takeover-skip-exts" rows="2" placeholder="html, htm, pdf, txt"></textarea>
+            </label>
+            <label class="check-row">
+              <input id="takeover-magnet" type="checkbox" class="rule-toggle" />
+              <span>Send clicked <code>magnet:</code> links straight to OmniGet</span>
+            </label>
+            <label class="check-row">
+              <input id="overlay-enabled" type="checkbox" class="rule-toggle" />
+              <span>Show floating OmniGet download button on HTML5 videos</span>
+            </label>
+            <label class="check-row">
+              <input id="overlay-hide-fullscreen" type="checkbox" class="rule-toggle" checked />
+              <span>Auto-hide floating video button in fullscreen</span>
+            </label>
+          </div>
+          <div class="actions">
+            <button id="takeover-save" type="button" class="button small primary">Save takeover settings</button>
+          </div>
+          <p id="takeover-status" class="status" role="status" aria-live="polite"></p>
+        </details>
 
         <details id="capture-rules" class="install-help">
           <summary>Advanced: capture rules</summary>
@@ -179,7 +236,7 @@
           <summary>Don't have OmniGet installed yet?</summary>
           <p>
             Install the desktop app from
-            <a href="https://github.com/tonhowtf/omniget/releases/latest" target="_blank" rel="noreferrer">
+            <a href="https://getomniget.com/download" target="_blank" rel="noreferrer">
               github.com/tonhowtf/omniget
             </a>, launch it once, then come back to this page.
           </p>

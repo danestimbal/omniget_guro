@@ -940,7 +940,7 @@
           onclick={() => (cloneOpen = false)}
           disabled={cloning}
         >
-          Cancelar
+          Cancel
         </button>
         <button class="btn primary" onclick={doClone} disabled={cloning}>
           {cloning ? $t("study.anki.notetypes.cloning") : $t("study.anki.notetypes.clone")}

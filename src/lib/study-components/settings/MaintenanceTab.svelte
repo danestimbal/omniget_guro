@@ -153,7 +153,7 @@
         disabled={vacuumRunning}
         onclick={() => (vacuumConfirmOpen = true)}
       >
-        {vacuumRunning ? "Limpando…" : "Executar limpeza"}
+        {vacuumRunning ? "Clearing…" : "Executar limpeza"}
       </button>
     </div>
   </article>
@@ -203,15 +203,15 @@
         style:display="none"
       />
       <button type="button" class="btn ghost" onclick={pickImport}>
-        Selecionar arquivo…
+        Choose file…
       </button>
     </div>
   </article>
 </section>
 
 {#if vacuumConfirmOpen}
-  <div class="modal-bg" role="dialog" aria-modal="true" aria-label="Confirmar limpeza">
-    <button type="button" class="bg-btn" aria-label="Fechar" onclick={() => (vacuumConfirmOpen = false)}></button>
+  <div class="modal-bg" role="dialog" aria-modal="true" aria-label="Confirm cleanup">
+    <button type="button" class="bg-btn" aria-label="Close" onclick={() => (vacuumConfirmOpen = false)}></button>
     <div class="modal" role="document">
       <h3>{$t("study.settings.maintenance.vacuum_confirm_title")}</h3>
       <p>{$t("study.settings.maintenance.vacuum_confirm_intro")}</p>
@@ -222,7 +222,7 @@
       </ul>
       <p class="reassure">{$t("study.settings.maintenance.vacuum_reassure")}</p>
       <div class="modal-actions">
-        <button type="button" class="btn ghost" onclick={() => (vacuumConfirmOpen = false)}>Cancelar</button>
+        <button type="button" class="btn ghost" onclick={() => (vacuumConfirmOpen = false)}>Cancel</button>
         <button type="button" class="btn primary" onclick={runVacuum}>Confirmar</button>
       </div>
     </div>
@@ -231,13 +231,13 @@
 
 {#if importPreview}
   <div class="modal-bg" role="dialog" aria-modal="true" aria-label={$t("study.notes.maintenance.import_aria")}>
-    <button type="button" class="bg-btn" aria-label="Fechar" onclick={cancelImport}></button>
+    <button type="button" class="bg-btn" aria-label="Close" onclick={cancelImport}></button>
     <div class="modal" role="document">
       <h3>{$t("study.settings.maintenance.import_confirm", { count: importPreview.courses.length })}</h3>
       <p class="hint">Backup exportado em {fmtExportedAt(importPreview.exported_at)}</p>
 
       <fieldset class="modes">
-        <legend>Modo de mesclagem</legend>
+        <legend>Merge mode</legend>
         <label class="mode-row" class:selected={importMode === "skip"}>
           <input
             type="radio"
@@ -292,7 +292,7 @@
       {/if}
 
       <div class="modal-actions">
-        <button type="button" class="btn ghost" onclick={cancelImport}>Cancelar</button>
+        <button type="button" class="btn ghost" onclick={cancelImport}>Cancel</button>
         <button
           type="button"
           class="btn"

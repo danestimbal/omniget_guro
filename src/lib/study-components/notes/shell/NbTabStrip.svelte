@@ -130,11 +130,11 @@ import { t } from "$lib/i18n";
 
   function tabLabel(tab: TabSummary): string {
     if (tab.view_kind === "editor") {
-      return tab.page_title || tab.page_name || "Sem nome";
+      return tab.page_title || tab.page_name || "Untitled";
     }
     switch (tab.view_kind) {
       case "graph": return "Graph";
-      case "search": return "Buscar";
+      case "search": return "Search";
       case "journal": return "Journal";
       case "templates": return "Templates";
       case "settings": return "Settings";
@@ -227,7 +227,7 @@ import { t } from "$lib/i18n";
       </svg>
       <span class="label">{tabLabel(tab)}</span>
       {#if tab.pinned}
-        <span class="pin-dot" aria-label="Tab fixada">●</span>
+        <span class="pin-dot" aria-label="Pinned tab">●</span>
       {:else}
         <button
           type="button"
@@ -275,7 +275,7 @@ import { t } from "$lib/i18n";
       />
       <div class="picker-list">
         {#if pickerLoading}
-          <div class="picker-empty">Carregando…</div>
+          <div class="picker-empty">Loading…</div>
         {:else if filteredPages.length === 0}
           <button
             class="picker-item create"
@@ -283,7 +283,7 @@ import { t } from "$lib/i18n";
             onclick={createNewPage}
             disabled={!pickerQuery.trim()}
           >
-            <span class="prefix">+ Criar:</span>
+            <span class="prefix">+ Create:</span>
             <span class="value">{pickerQuery || "(digite um nome)"}</span>
           </button>
         {:else}
@@ -303,7 +303,7 @@ import { t } from "$lib/i18n";
               type="button"
               onclick={createNewPage}
             >
-              <span class="prefix">+ Criar:</span>
+              <span class="prefix">+ Create:</span>
               <span class="value">{pickerQuery}</span>
             </button>
           {/if}

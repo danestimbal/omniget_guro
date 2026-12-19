@@ -121,7 +121,7 @@ import { t } from "$lib/i18n";
       </header>
 
       {#if loading}
-        <div class="state muted">Carregando…</div>
+        <div class="state muted">Loading…</div>
       {:else if blockId === null}
         <div class="state muted">{$t("study.notes.history_modal.select")}</div>
       {:else if error}
@@ -177,7 +177,7 @@ import { t } from "$lib/i18n";
         {/if}
         <span class="spacer"></span>
         <button type="button" class="btn ghost" onclick={onClose} disabled={restoring}>
-          Fechar
+          Close
         </button>
         <button
           type="button"
@@ -215,7 +215,7 @@ import { t } from "$lib/i18n";
           onclick={() => (confirmClearOpen = false)}
           disabled={clearing}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"

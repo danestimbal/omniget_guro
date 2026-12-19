@@ -1,12 +1,11 @@
 SSE fixtures for core/llm/sse.rs and core/llm/providers/*.
-Recorded or written on 2026-09-18 by the f2-llm-providers agent.
+Recorded or written on 2026-09-18.
 No API key, token or account id appears in any file here.
 
 REAL (recorded with curl -N against a live server)
   ollama_v1_chat.txt      POST http://localhost:11434/v1/chat/completions
                           ollama 0.x, model qwen3:0.6b, stream + stream_options.include_usage.
                           Carries the "reasoning" delta field Ollama adds for thinking models.
-  ollama_api_chat.ndjson  POST http://localhost:11434/api/chat, "think": false.
                           Newline-delimited JSON, not SSE.
 
 SYNTHETIC (no key was available on this machine; bodies written by hand from the

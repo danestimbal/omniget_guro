@@ -241,7 +241,7 @@
     <div class="state">{$t("study.anki.tags.loading")}</div>
   {:else if error}
     <div class="state err">{error}</div>
-    <button class="btn ghost" onclick={load}>Tentar de novo</button>
+    <button class="btn ghost" onclick={load}>Try again</button>
   {:else if tree.length === 0}
     <div class="empty">
       <p>{$t("study.anki.tags.no_tags")}</p>
@@ -331,9 +331,9 @@
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); renameTarget = null; } }}
     >
-      <h3 id="rename-title">Renomear tag</h3>
+      <h3 id="rename-title">Rename tag</h3>
       <p class="modal-hint">
-        Use <code>::</code> para hierarquia (ex: <code>livro::cap1</code>).
+        Use <code>::</code> for hierarchy (e.g. <code>book::ch1</code>).
       </p>
       <input
         class="modal-input"
@@ -349,7 +349,7 @@
           onclick={() => (renameTarget = null)}
           disabled={renameBusy}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"
@@ -398,7 +398,7 @@
           onclick={() => (reparentTarget = null)}
           disabled={reparentBusy}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"

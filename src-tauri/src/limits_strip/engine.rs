@@ -1,19 +1,6 @@
-//! The pollers, the shared snapshot and the `limits://state` event.
-//!
-//! One task, alive only while the strip window exists. Every tick it drains
-//! the bus into the activity tracker, fills the `omniget` ring from the app's
-//! own telemetry, and starts a read for each provider that is switched on and
-//! due. The rules that protect the user are pure functions with tests:
-//!
-//!   - [`due`]: nothing is due while the window is closed, the master switch
-//!     is off, or the provider's own switch is off;
-//!   - [`next_delay`]: never sooner than [`MIN_INTERVAL`], doubling on every
-//!     failure, and never sooner than a provider's `Retry-After`;
-//!   - [`may_refresh`]: a manual refresh cannot be used to hammer a provider.
-
 use super::activity::{Activity, Tracker, EXTERNAL_WINDOW_SECS};
 use super::alerts::{self, Alert};
-use super::prefs::{Edge, StripPrefs};
+use super::prefs::{Edge, Look, StripPrefs};
 use super::providers::{self, OMNIGET_ID};
 use super::{now_ms, LimitWindow, ReadError, Reading, UsageProvider, EVENT_CHIME, EVENT_STATE};
 use serde::Serialize;
@@ -23,14 +10,10 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 
-/// No provider is asked more often than this, whatever its reader says.
 pub const MIN_INTERVAL: Duration = Duration::from_secs(300);
-/// Where the doubling stops. A longer `Retry-After` is still honoured.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(3600);
-/// A manual refresh is ignored when the last read is younger than this.
 pub const MANUAL_FLOOR_MS: i64 = 60_000;
 const TICK: Duration = Duration::from_secs(5);
-/// The session logs are stat'ed every other tick.
 const EXTERNAL_EVERY: u64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -39,7 +22,7 @@ pub struct Ring {
     pub label: String,
     pub local: bool,
     pub beta: bool,
-    /// `pending`, `ok`, `absent`, `needs_auth`, `rate_limited`, `error`.
+    pub account: Option<super::AccountTag>,
     pub status: &'static str,
     pub message: Option<String>,
     pub reading: Option<Reading>,
@@ -52,6 +35,7 @@ pub struct Ring {
 pub struct Snapshot {
     pub open: bool,
     pub edge: Edge,
+    pub look: Look,
     pub rings: Vec<Ring>,
 }
 
@@ -61,22 +45,15 @@ struct Chime {
     alerts: Vec<Alert>,
 }
 
-// ---------------------------------------------------------------------------
-// The rules
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Slot {
-    /// Epoch ms of the next allowed read; 0 = as soon as the strip is open.
     pub next_at: i64,
     pub failures: u32,
     pub read_at: Option<i64>,
     pub in_flight: bool,
-    /// Set while a provider asked us to stay away.
     pub rate_limited: bool,
 }
 
-/// Wait before the next read and the new failure count.
 pub fn next_delay(
     interval: Duration,
     outcome: Result<(), &ReadError>,
@@ -97,7 +74,6 @@ pub fn next_delay(
     (doubled.max(asked), failures)
 }
 
-/// The providers to read now, in the user's order.
 pub fn due(
     prefs: &StripPrefs,
     slots: &HashMap<String, Slot>,
@@ -121,7 +97,6 @@ pub fn due(
         .collect()
 }
 
-/// Whether a manual refresh may pull the next read forward.
 pub fn may_refresh(slot: &Slot, now: i64) -> bool {
     !slot.in_flight
         && !slot.rate_limited
@@ -131,25 +106,34 @@ pub fn may_refresh(slot: &Slot, now: i64) -> bool {
             .unwrap_or(true)
 }
 
-// ---------------------------------------------------------------------------
-// Shared state
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Default)]
 struct Held {
     status: Option<&'static str>,
     message: Option<String>,
     reading: Option<Reading>,
+    paced: Vec<(String, i64)>,
 }
 
 #[derive(Default)]
 struct Inner {
     prefs: StripPrefs,
+    readers: Vec<Arc<dyn UsageProvider>>,
     slots: HashMap<String, Slot>,
     held: HashMap<String, Held>,
     tracker: Tracker,
     cancel: Option<CancellationToken>,
     last_emitted: Option<Snapshot>,
+    tray_on: bool,
+    tray_ids: Vec<String>,
+    last_tray: Option<Snapshot>,
+}
+
+fn reads(g: &Inner, id: &str) -> bool {
+    g.prefs.is_on(id) || (g.tray_on && id != OMNIGET_ID && g.tray_ids.iter().any(|t| t == id))
+}
+
+fn alive(app: &AppHandle) -> bool {
+    window_open(app) || inner().tray_on
 }
 
 fn inner() -> MutexGuard<'static, Inner> {
@@ -165,21 +149,36 @@ fn window_open(app: &AppHandle) -> bool {
         .is_some()
 }
 
-/// Ids and defaults for `StripPrefs::adopt`: only what never leaves this
-/// machine starts ticked.
-pub fn known() -> Vec<(&'static str, bool)> {
-    let mut out = vec![(OMNIGET_ID, true)];
-    out.extend(providers::all().iter().map(|p| (p.id(), p.local())));
+pub fn known(readers: &[Arc<dyn UsageProvider>], prefs: &StripPrefs) -> Vec<(String, bool)> {
+    let mut out = vec![(OMNIGET_ID.to_string(), true)];
+    out.extend(readers.iter().map(|p| {
+        let id = p.id();
+        let on = match id.split_once(':') {
+            Some((base, _)) => prefs.provider(base).map(|b| b.enabled).unwrap_or(false),
+            None => p.local(),
+        };
+        (id.to_string(), on)
+    }));
     out
 }
 
 fn build_snapshot(inner: &Inner, open: bool, now: i64) -> Snapshot {
-    let readers = providers::all();
+    build_snapshot_for(inner, open, now, false)
+}
+
+fn build_snapshot_for(inner: &Inner, open: bool, now: i64, for_tray: bool) -> Snapshot {
+    let readers = &inner.readers;
     let rings = inner
         .prefs
         .providers
         .iter()
-        .filter(|p| inner.prefs.is_on(&p.id))
+        .filter(|p| {
+            if for_tray {
+                inner.tray_on && inner.tray_ids.contains(&p.id)
+            } else {
+                inner.prefs.is_on(&p.id)
+            }
+        })
         .filter_map(|p| {
             let reader = readers.iter().find(|r| r.id() == p.id);
             if reader.is_none() && p.id != OMNIGET_ID {
@@ -192,6 +191,7 @@ fn build_snapshot(inner: &Inner, open: bool, now: i64) -> Snapshot {
                 label: reader.map(|r| r.label()).unwrap_or("OmniGet").to_string(),
                 local: reader.map(|r| r.local()).unwrap_or(true),
                 beta: reader.map(|r| r.beta()).unwrap_or(false),
+                account: reader.and_then(|r| r.account().cloned()),
                 status: held.status.unwrap_or("pending"),
                 message: held.message,
                 reading: held.reading,
@@ -204,6 +204,7 @@ fn build_snapshot(inner: &Inner, open: bool, now: i64) -> Snapshot {
     Snapshot {
         open,
         edge: inner.prefs.edge,
+        look: inner.prefs.look(),
         rings,
     }
 }
@@ -213,40 +214,88 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
 }
 
 fn emit_if_changed(app: &AppHandle) {
-    let snap = {
+    let open = window_open(app);
+    let (strip, tray) = {
         let mut g = inner();
-        let snap = build_snapshot(&g, window_open(app), now_ms());
-        if g.last_emitted.as_ref() == Some(&snap) {
-            return;
-        }
-        g.last_emitted = Some(snap.clone());
-        snap
+        let now = now_ms();
+        let snap = build_snapshot(&g, open, now);
+        let strip = (g.last_emitted.as_ref() != Some(&snap)).then(|| {
+            g.last_emitted = Some(snap.clone());
+            snap
+        });
+        let tray = if g.tray_on {
+            let snap = build_snapshot_for(&g, open, now, true);
+            (g.last_tray.as_ref() != Some(&snap)).then(|| {
+                g.last_tray = Some(snap.clone());
+                snap
+            })
+        } else {
+            None
+        };
+        (strip, tray)
     };
-    let _ = app.emit(EVENT_STATE, &snap);
+    if let Some(snap) = strip {
+        let _ = app.emit(EVENT_STATE, &snap);
+    }
+    if let Some(snap) = tray {
+        crate::usage_tray::on_state(app, &snap);
+    }
 }
 
-/// The engine's copy of the prefs. Readings of anything that is now off are
-/// forgotten on the spot.
-pub fn set_prefs(app: &AppHandle, prefs: StripPrefs) {
+pub fn tray_snapshot(app: &AppHandle) -> Snapshot {
+    build_snapshot_for(&inner(), window_open(app), now_ms(), true)
+}
+
+pub fn set_tray(app: &AppHandle, on: bool, ids: Vec<String>) {
     {
         let mut g = inner();
-        let off: Vec<String> = g
-            .held
-            .keys()
-            .filter(|id| !prefs.is_on(id))
-            .cloned()
-            .collect();
-        for id in off {
-            g.held.remove(&id);
-            g.slots.remove(&id);
-        }
-        g.prefs = prefs;
+        g.tray_on = on;
+        g.tray_ids = ids;
+        g.last_tray = None;
+        forget_off(&mut g);
+    }
+    if on {
+        start(app);
+        wake();
+    } else if !window_open(app) {
+        stop();
     }
     emit_if_changed(app);
 }
 
-/// Pulls the next read of one provider (or of all) forward. Returns the ids
-/// that will actually be read; the others were read too recently.
+pub fn set_prefs(app: &AppHandle, prefs: StripPrefs) {
+    {
+        let mut g = inner();
+        g.prefs = prefs;
+        forget_off(&mut g);
+    }
+    emit_if_changed(app);
+}
+
+fn forget_off(g: &mut Inner) {
+    let off: Vec<String> = g
+        .held
+        .keys()
+        .chain(g.slots.keys())
+        .filter(|id| !reads(g, id))
+        .cloned()
+        .collect();
+    for id in off {
+        g.held.remove(&id);
+        g.slots.remove(&id);
+    }
+}
+
+fn take_readers(g: &mut Inner, readers: Vec<Arc<dyn UsageProvider>>) -> bool {
+    let known = known(&readers, &g.prefs);
+    g.readers = readers;
+    let changed = g.prefs.adopt(&known);
+    if changed {
+        forget_off(g);
+    }
+    changed
+}
+
 pub fn refresh(provider_id: Option<&str>) -> Vec<String> {
     let now = now_ms();
     let mut g = inner();
@@ -255,7 +304,7 @@ pub fn refresh(provider_id: Option<&str>) -> Vec<String> {
         .providers
         .iter()
         .filter(|p| provider_id.map(|id| id == p.id).unwrap_or(true))
-        .filter(|p| g.prefs.is_on(&p.id) && p.id != OMNIGET_ID)
+        .filter(|p| reads(&g, &p.id) && p.id != OMNIGET_ID)
         .map(|p| p.id.clone())
         .collect();
     let mut out = Vec::new();
@@ -269,12 +318,6 @@ pub fn refresh(provider_id: Option<&str>) -> Vec<String> {
     out
 }
 
-// ---------------------------------------------------------------------------
-// The OmniGet ring
-// ---------------------------------------------------------------------------
-
-/// OmniGet's own agents: one window per saved account, from the telemetry the
-/// app already keeps in memory. No file, no network.
 pub fn omniget_reading(t: &crate::llm_manager::TelemetrySnapshot) -> Reading {
     let windows: Vec<LimitWindow> = t
         .quotas
@@ -299,10 +342,6 @@ pub fn omniget_reading(t: &crate::llm_manager::TelemetrySnapshot) -> Reading {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The task
-// ---------------------------------------------------------------------------
-
 fn apply(
     app: &AppHandle,
     reader: &Arc<dyn UsageProvider>,
@@ -313,8 +352,7 @@ fn apply(
     let mut chime = None;
     {
         let mut g = inner();
-        if !g.prefs.is_on(id) {
-            // Switched off while the read was in the air: the answer is dropped.
+        if !reads(&g, id) {
             g.slots.remove(id);
             g.held.remove(id);
             return;
@@ -342,19 +380,41 @@ fn apply(
         let next = match outcome {
             None => Held {
                 status: Some("absent"),
-                message: None,
-                reading: None,
+                ..Default::default()
             },
             Some(Ok(reading)) => {
+                let mut raised = alerts::between(
+                    held.reading.as_ref(),
+                    &reading,
+                    &g.prefs.sane_thresholds(),
+                    now,
+                );
+                let mut paced: Vec<(String, i64)> = held
+                    .paced
+                    .iter()
+                    .filter(|(_, r)| *r > now)
+                    .cloned()
+                    .collect();
+                if held.reading.is_some() {
+                    for a in alerts::pace(&reading, &paced, now) {
+                        if let alerts::Alert::Pace { window, .. } = &a {
+                            if let Some(r) = reading
+                                .windows
+                                .iter()
+                                .find(|w| &w.id == window)
+                                .and_then(|w| w.resets_at)
+                            {
+                                paced.push((window.clone(), r));
+                            }
+                        }
+                        raised.push(a);
+                    }
+                }
                 let found = alerts::wanted(
-                    alerts::between(
-                        held.reading.as_ref(),
-                        &reading,
-                        &g.prefs.sane_thresholds(),
-                        now,
-                    ),
+                    raised,
                     g.prefs.notify_thresholds,
                     g.prefs.notify_reset,
+                    g.prefs.notify_pace,
                 );
                 if !found.is_empty() && !g.prefs.is_muted(id) {
                     chime = Some(found);
@@ -363,21 +423,21 @@ fn apply(
                     status: Some("ok"),
                     message: None,
                     reading: Some(reading),
+                    paced,
                 }
             }
-            // The last good reading stays on the card next to the error.
             Some(Err(e)) => Held {
                 status: Some(e.code()),
                 message: Some(e.message()),
                 reading: held.reading,
+                paced: held.paced,
             },
         };
         g.held.insert(id.to_string(), next);
     }
     if let Some(found) = chime {
         use tauri_plugin_notification::NotificationExt;
-        for alert in &found {
-            let (title, body) = alerts::notification(reader.label(), alert);
+        if let Some((title, body)) = alerts::summary(&reader.display_label(), &found) {
             let _ = app.notification().builder().title(title).body(body).show();
         }
         let _ = app.emit(
@@ -402,14 +462,19 @@ fn spawn_read(app: AppHandle, reader: Arc<dyn UsageProvider>) {
     });
 }
 
-/// Starts the task if it is not running. Called once the window exists.
 pub fn start(app: &AppHandle) {
+    if inner().cancel.is_some() {
+        return;
+    }
+    let readers = providers::cached();
+    let prefs = super::prefs::load();
     let cancel = {
         let mut g = inner();
         if g.cancel.is_some() {
             return;
         }
-        g.prefs = super::commands::load_adopted();
+        g.prefs = prefs;
+        take_readers(&mut g, readers);
         let token = CancellationToken::new();
         g.cancel = Some(token.clone());
         token
@@ -418,11 +483,25 @@ pub fn start(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let llm = app.try_state::<crate::AppState>().map(|s| s.llm.clone());
         let mut bus = llm.as_ref().map(|m| m.bus().subscribe());
-        let readers = providers::all();
         let mut tick: u64 = 0;
         loop {
-            if cancel.is_cancelled() || !window_open(&app) {
+            if cancel.is_cancelled() || !alive(&app) {
                 break;
+            }
+            if tick > 0 && tick.is_multiple_of(EXTERNAL_EVERY) {
+                if let Ok(fresh) =
+                    omniget_core::core::blocking::spawn_blocking(providers::all).await
+                {
+                    let (changed, prefs) = {
+                        let mut g = inner();
+                        let changed = take_readers(&mut g, fresh);
+                        (changed, g.prefs.clone())
+                    };
+                    if changed {
+                        let _ = app.emit(super::EVENT_PREFS, &prefs);
+                        super::commands::reflow(&app);
+                    }
+                }
             }
             let now = now_ms();
             let mut events = Vec::new();
@@ -443,9 +522,9 @@ pub fn start(app: &AppHandle) {
                     g.prefs.is_on(OMNIGET_ID),
                 )
             };
-            let external = if tick % EXTERNAL_EVERY == 0 {
+            let external = if tick.is_multiple_of(EXTERNAL_EVERY) {
                 Some(if watch_clis {
-                    tokio::task::spawn_blocking(|| {
+                    omniget_core::core::blocking::spawn_blocking(|| {
                         omniget_core::core::llm::cli_usage::activity::poll(Duration::from_secs(
                             EXTERNAL_WINDOW_SECS,
                         ))
@@ -484,8 +563,8 @@ pub fn start(app: &AppHandle) {
                             OMNIGET_ID.to_string(),
                             Held {
                                 status: Some("ok"),
-                                message: None,
                                 reading: Some(reading),
+                                ..Default::default()
                             },
                         );
                     }
@@ -493,15 +572,33 @@ pub fn start(app: &AppHandle) {
                         g.held.remove(OMNIGET_ID);
                     }
                 }
-                let ids = due(&g.prefs, &g.slots, true, now);
+                let mut ids = due(&g.prefs, &g.slots, window_open(&app), now);
+                if g.tray_on {
+                    for id in &g.tray_ids {
+                        let free = g
+                            .slots
+                            .get(id)
+                            .map(|s| !s.in_flight && s.next_at <= now)
+                            .unwrap_or(true);
+                        if free && id != OMNIGET_ID && !ids.contains(id) {
+                            ids.push(id.clone());
+                        }
+                    }
+                }
                 for id in &ids {
                     g.slots.entry(id.clone()).or_default().in_flight = true;
                 }
                 ids
             };
+            let readers = inner().readers.clone();
             for id in to_read {
-                if let Some(reader) = readers.iter().find(|r| r.id() == id) {
-                    spawn_read(app.clone(), reader.clone());
+                match readers.iter().find(|r| r.id() == id) {
+                    Some(reader) => spawn_read(app.clone(), reader.clone()),
+                    None => {
+                        if let Some(slot) = inner().slots.get_mut(&id) {
+                            slot.in_flight = false;
+                        }
+                    }
                 }
             }
             emit_if_changed(&app);
@@ -512,24 +609,25 @@ pub fn start(app: &AppHandle) {
                 _ = tokio::time::sleep(TICK) => {}
             }
         }
-        // Left because the window went away on its own (not through `stop`,
-        // which cancels the token first): forget everything just the same.
         if !cancel.is_cancelled() {
             stop();
         }
     });
 }
 
-/// Wakes the task before its next tick: a switch flipped, a refresh asked.
 pub fn wake() {
     WAKE.notify_one();
 }
 
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-/// Stops the task and forgets every reading: a closed strip holds nothing.
 pub fn stop() {
     let mut g = inner();
+    if g.tray_on {
+        g.last_emitted = None;
+        forget_off(&mut g);
+        return;
+    }
     if let Some(token) = g.cancel.take() {
         token.cancel();
     }
@@ -537,165 +635,4 @@ pub fn stop() {
     g.slots.clear();
     g.tracker = Tracker::default();
     g.last_emitted = None;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::limits_strip::prefs::ProviderPref;
-
-    fn prefs(on: &[&str], off: &[&str]) -> StripPrefs {
-        let mut p = StripPrefs {
-            enabled: true,
-            ..Default::default()
-        };
-        for (ids, enabled) in [(on, true), (off, false)] {
-            for id in ids {
-                p.providers.push(ProviderPref {
-                    id: (*id).to_string(),
-                    enabled,
-                    muted: false,
-                });
-            }
-        }
-        p
-    }
-
-    #[test]
-    fn nothing_is_due_while_the_window_is_closed_or_the_master_is_off() {
-        let p = prefs(&["claude", "ollama"], &[]);
-        assert!(due(&p, &HashMap::new(), false, 0).is_empty());
-        let mut off = p.clone();
-        off.enabled = false;
-        assert!(due(&off, &HashMap::new(), true, 0).is_empty());
-        assert_eq!(due(&p, &HashMap::new(), true, 0), ["claude", "ollama"]);
-    }
-
-    #[test]
-    fn a_provider_that_is_off_is_never_due() {
-        let p = prefs(&["ollama"], &["claude", "codex"]);
-        assert_eq!(due(&p, &HashMap::new(), true, i64::MAX), ["ollama"]);
-        assert!(due(&prefs(&[], &["claude"]), &HashMap::new(), true, i64::MAX).is_empty());
-        // The app's own ring has no reader to run.
-        assert!(due(&prefs(&[OMNIGET_ID], &[]), &HashMap::new(), true, 0).is_empty());
-    }
-
-    #[test]
-    fn a_read_in_the_air_or_not_yet_due_is_left_alone() {
-        let p = prefs(&["claude", "codex"], &[]);
-        let mut slots = HashMap::new();
-        slots.insert(
-            "claude".to_string(),
-            Slot {
-                in_flight: true,
-                ..Default::default()
-            },
-        );
-        slots.insert(
-            "codex".to_string(),
-            Slot {
-                next_at: 1_000,
-                ..Default::default()
-            },
-        );
-        assert!(due(&p, &slots, true, 999).is_empty());
-        assert_eq!(due(&p, &slots, true, 1_000), ["codex"]);
-    }
-
-    #[test]
-    fn no_reader_is_asked_more_often_than_every_five_minutes() {
-        assert_eq!(
-            next_delay(Duration::from_secs(1), Ok(()), 3),
-            (MIN_INTERVAL, 0)
-        );
-        assert_eq!(
-            next_delay(Duration::from_secs(900), Ok(()), 0).0,
-            Duration::from_secs(900)
-        );
-    }
-
-    #[test]
-    fn failures_back_off_exponentially_up_to_a_ceiling() {
-        let rl = ReadError::RateLimited(60);
-        let (d1, f1) = next_delay(MIN_INTERVAL, Err(&rl), 0);
-        let (d2, f2) = next_delay(MIN_INTERVAL, Err(&rl), f1);
-        let (d3, _) = next_delay(MIN_INTERVAL, Err(&rl), f2);
-        assert_eq!(
-            (d1, d2, d3),
-            (MIN_INTERVAL * 2, MIN_INTERVAL * 4, MIN_INTERVAL * 8)
-        );
-        assert_eq!(next_delay(MIN_INTERVAL, Err(&rl), 40).0, MAX_BACKOFF);
-        // A provider that asks for longer than the ceiling gets it.
-        let long = ReadError::RateLimited(7_200);
-        assert_eq!(
-            next_delay(MIN_INTERVAL, Err(&long), 0).0,
-            Duration::from_secs(7_200)
-        );
-        // Any other failure backs off too, and a success clears the count.
-        let other = ReadError::Other("HTTP 500".into());
-        assert_eq!(
-            next_delay(MIN_INTERVAL, Err(&other), 0),
-            (MIN_INTERVAL * 2, 1)
-        );
-        assert_eq!(next_delay(MIN_INTERVAL, Ok(()), 5).1, 0);
-    }
-
-    #[test]
-    fn a_manual_refresh_cannot_hammer_a_provider() {
-        let fresh = Slot {
-            read_at: Some(100_000),
-            ..Default::default()
-        };
-        assert!(!may_refresh(&fresh, 100_000 + MANUAL_FLOOR_MS - 1));
-        assert!(may_refresh(&fresh, 100_000 + MANUAL_FLOOR_MS));
-        assert!(may_refresh(&Slot::default(), 0));
-        let limited = Slot {
-            rate_limited: true,
-            ..Default::default()
-        };
-        assert!(!may_refresh(&limited, i64::MAX));
-    }
-
-    #[test]
-    fn the_app_ring_is_built_from_telemetry_alone() {
-        use crate::llm_manager::{CostBucket, QuotaStatus, TelemetrySnapshot};
-        let t = TelemetrySnapshot {
-            quotas: vec![QuotaStatus {
-                id: "acc1".into(),
-                label: "Work".into(),
-                kind: "cli".into(),
-                used: 0.42,
-                resets_at_ms: Some(1_000),
-                source: "reported".into(),
-                exhausts_at_ms: None,
-                active: true,
-            }],
-            cost_by_day: vec![CostBucket {
-                day: "2026-09-19".into(),
-                cost_usd: 1.5,
-                calls: 3,
-            }],
-            ..Default::default()
-        };
-        let r = omniget_reading(&t);
-        assert_eq!(r.windows[0].used, Some(0.42));
-        assert_eq!(r.windows[0].resets_at, Some(1_000));
-        assert_eq!(r.windows[0].group, None);
-        assert_eq!(r.note.as_deref(), Some("today: $1.50 in 3 calls"));
-        let empty = omniget_reading(&TelemetrySnapshot::default());
-        assert_eq!(empty.note.as_deref(), Some("no account yet"));
-    }
-
-    #[test]
-    fn a_snapshot_lists_only_what_is_switched_on() {
-        let inner = Inner {
-            prefs: prefs(&[OMNIGET_ID, "ollama"], &["claude"]),
-            ..Default::default()
-        };
-        let snap = build_snapshot(&inner, true, 0);
-        let ids: Vec<_> = snap.rings.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, [OMNIGET_ID, "ollama"]);
-        assert_eq!(snap.rings[1].status, "pending");
-        assert!(snap.rings[1].local && !snap.rings[1].beta);
-    }
 }

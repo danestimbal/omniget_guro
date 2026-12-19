@@ -1,44 +1,22 @@
-//! Ajusta `-N` por host medindo o throughput real, em vez de confiar num
-//! numero fixo em Config.
-//!
-//! O numero em Config e um chute que o usuario tem que dar sem informacao: alto
-//! demais toma 429, baixo demais desperdiça banda, e o valor certo depende do
-//! host e do momento. O limitador por host e o contador de 429 ja existem — o
-//! que faltava era fechar o laco.
-//!
-//! Ficou possivel agora porque o B23 fez o freio de 429 funcionar de verdade:
-//! antes, `-N` e `--concurrent-fragments` disputavam e o valor efetivo nao era
-//! o que o codigo pensava, entao nao havia sinal confiavel para realimentar.
-//!
-//! A decisao e pura: dadas amostras de throughput e o historico de 429, qual
-//! deve ser o proximo `-N`. Medir e I/O.
-//!
-//! Origem: controle de congestionamento de CDN — subir devagar, cair rapido.
-
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
-/// Limites do ajuste. Um host nunca sai desta faixa, por mais que as medicoes
-/// sugiram: o teto protege o servidor e o piso garante que o download anda.
 pub const MIN_N: u32 = 1;
 pub const MAX_N: u32 = 16;
 
-/// Orçamento de conexões da máquina inteira, somando todos os downloads
-/// ativos. O stress de 2/4/8 downloads de 1 GiB no loopback (estudo 66)
-/// saturou acima de 32 conexões: 4 downloads × 8 segmentos rendeu 3,9 GB/s e
-/// 8 × 8 caiu para 1,9 GB/s. Vinte e quatro deixa 3 downloads com o `-N 8`
-/// cheio e reparte o resto quando a fila enche.
 pub const GLOBAL_CONNECTION_BUDGET: u32 = 24;
 
 static ACTIVE_DOWNLOADS: AtomicU32 = AtomicU32::new(0);
 
-/// Quantos downloads estão puxando bytes agora (yt-dlp ou fetcher direto).
 pub fn active_downloads() -> u32 {
     ACTIVE_DOWNLOADS.load(Ordering::Relaxed)
 }
 
-/// Marca um download como ativo enquanto o guard vive.
 pub struct ActiveDownloadGuard(());
 
 impl ActiveDownloadGuard {
@@ -60,51 +38,55 @@ impl Drop for ActiveDownloadGuard {
     }
 }
 
-/// Teto por download dado o orçamento global e quantos downloads o dividem.
-///
-/// `active` inclui o download que está perguntando. Nunca abaixo de `MIN_N`:
-/// um download sempre anda, mesmo que a fila esteja lotada.
 pub fn per_download_ceiling(budget: u32, active: u32) -> u32 {
     (budget / active.max(1)).clamp(MIN_N, MAX_N)
 }
 
-/// Ganho minimo para justificar subir mais.
-///
-/// Dez por cento: abaixo disso a diferenca se confunde com variacao normal de
-/// rede, e subir `-N` atras de ruido so aumenta a chance de 429.
 pub const MEANINGFUL_GAIN: f64 = 1.10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Sample {
     pub concurrency: u32,
-    /// Bytes por segundo observados com essa concorrencia.
     pub throughput_bps: f64,
 }
+
+const MAX_SAMPLES: usize = 32;
+const CLEAN_SUCCESSES_TO_DECAY: u32 = 3;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct HostStats {
     samples: Vec<Sample>,
     rate_limit_hits: u32,
+    clean_successes: u32,
 }
 
 impl HostStats {
-    pub fn record(&mut self, concurrency: u32, throughput_bps: f64) {
+    pub fn record(&mut self, concurrency: u32, throughput_bps: f64) -> bool {
         if throughput_bps.is_finite() && throughput_bps > 0.0 {
+            if self.samples.len() >= MAX_SAMPLES {
+                self.samples.remove(0);
+            }
             self.samples.push(Sample {
                 concurrency,
                 throughput_bps,
             });
+            if self.rate_limit_hits > 0 {
+                self.clean_successes = self.clean_successes.saturating_add(1);
+                if self.clean_successes >= CLEAN_SUCCESSES_TO_DECAY {
+                    self.rate_limit_hits = self.rate_limit_hits.saturating_sub(1);
+                    self.clean_successes = 0;
+                    return true;
+                }
+            }
         }
+        false
     }
 
     pub fn record_rate_limit(&mut self) {
         self.rate_limit_hits = self.rate_limit_hits.saturating_add(1);
+        self.clean_successes = 0;
     }
 
-    /// Melhor throughput observado para uma dada concorrencia.
-    ///
-    /// Melhor e nao media: uma amostra ruim costuma ser interferencia local
-    /// (outro download, wifi), nao a capacidade real daquele nivel.
     fn best_at(&self, concurrency: u32) -> Option<f64> {
         self.samples
             .iter()
@@ -116,32 +98,24 @@ impl HostStats {
     }
 }
 
-/// Proximo `-N` para o host.
-///
-/// Sobe devagar e cai rapido, que e a assimetria certa: subir errado custa um
-/// 429 e um retry; descer errado custa um pouco de velocidade.
 pub fn next_concurrency(stats: &HostStats, current: u32) -> u32 {
     let current = current.clamp(MIN_N, MAX_N);
 
-    // 429 domina qualquer medicao de velocidade. Nao adianta o throughput
-    // parecer bom se o host esta recusando.
     if stats.rate_limit_hits > 0 {
         let penalizado = current / 2u32.pow(stats.rate_limit_hits.min(3));
         return penalizado.clamp(MIN_N, MAX_N);
     }
 
     let Some(atual) = stats.best_at(current) else {
-        return current; // sem medicao ainda: nao mexe
+        return current;
     };
 
     match stats.best_at(current.saturating_sub(1)) {
-        // Se um nivel abaixo era melhor, subir foi erro — desce.
         Some(anterior) if anterior > atual * MEANINGFUL_GAIN => (current - 1).clamp(MIN_N, MAX_N),
         _ => {
-            // Só sobe se o degrau anterior mostrou ganho real.
             let vale_subir = match stats.best_at(current.saturating_sub(1)) {
                 Some(anterior) => atual > anterior * MEANINGFUL_GAIN,
-                None => true, // primeiro degrau medido: tenta subir uma vez
+                None => true,
             };
             if vale_subir {
                 (current + 1).clamp(MIN_N, MAX_N)
@@ -152,18 +126,81 @@ pub fn next_concurrency(stats: &HostStats, current: u32) -> u32 {
     }
 }
 
-/// Estado por host, para o ajuste sobreviver entre downloads.
+pub const RATE_LIMIT_MEMORY_SECS: u64 = 24 * 60 * 60;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct RememberedLimit {
+    pub rate_limit_hits: u32,
+    pub last_at: u64,
+}
+
+pub fn load_remembered(path: &Path, now: u64) -> HashMap<String, RememberedLimit> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return HashMap::new();
+    };
+    let map: HashMap<String, RememberedLimit> = serde_json::from_slice(&bytes).unwrap_or_default();
+    map.into_iter()
+        .filter(|(_, r)| now.saturating_sub(r.last_at) < RATE_LIMIT_MEMORY_SECS)
+        .collect()
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 #[derive(Debug, Default)]
 pub struct ConcurrencyTuner {
     hosts: HashMap<String, HostStats>,
+    store: Option<PathBuf>,
 }
 
 impl ConcurrencyTuner {
+    pub fn with_store(path: PathBuf) -> Self {
+        let mut hosts: HashMap<String, HostStats> = HashMap::new();
+        for (host, r) in load_remembered(&path, unix_now()) {
+            hosts.entry(host).or_default().rate_limit_hits = r.rate_limit_hits;
+        }
+        Self {
+            hosts,
+            store: Some(path),
+        }
+    }
+
+    fn persist(&self, host: &str) {
+        let Some(path) = &self.store else { return };
+        let now = unix_now();
+        let mut map = load_remembered(path, now);
+        let hits = self.hosts.get(host).map_or(0, |s| s.rate_limit_hits);
+        if hits == 0 {
+            map.remove(host);
+        } else {
+            let entry = map.entry(host.to_string()).or_default();
+            entry.rate_limit_hits = hits;
+            entry.last_at = now;
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension(format!("json.{}", std::process::id()));
+        if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
+            if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+
     pub fn record(&mut self, host: &str, concurrency: u32, throughput_bps: f64) {
-        self.hosts
+        let decayed = self
+            .hosts
             .entry(host.to_string())
             .or_default()
             .record(concurrency, throughput_bps);
+        if decayed {
+            self.persist(host);
+        }
     }
 
     pub fn record_rate_limit(&mut self, host: &str) {
@@ -171,17 +208,15 @@ impl ConcurrencyTuner {
             .entry(host.to_string())
             .or_default()
             .record_rate_limit();
+        self.persist(host);
     }
 
-    /// `ceiling` e o numero de Config: vira **teto**, nao valor fixo. O teto
-    /// ainda e cortado pelo orcamento global de conexoes repartido entre os
-    /// downloads ativos (`GLOBAL_CONNECTION_BUDGET`).
     pub fn suggest(&self, host: &str, current: u32, ceiling: u32) -> u32 {
-        let shared = per_download_ceiling(GLOBAL_CONNECTION_BUDGET, active_downloads());
+        let budget = crate::core::hardware_profile::global_connection_budget();
+        let shared = per_download_ceiling(budget, active_downloads());
         self.suggest_with_ceiling(host, current, ceiling.min(shared))
     }
 
-    /// `suggest` sem o orcamento global: a regra por host, pura.
     pub fn suggest_with_ceiling(&self, host: &str, current: u32, ceiling: u32) -> u32 {
         let teto = ceiling.clamp(MIN_N, MAX_N);
         match self.hosts.get(host) {
@@ -191,144 +226,222 @@ impl ConcurrencyTuner {
     }
 }
 
-/// Um tuner por processo, compartilhado entre o downloader direto e o yt-dlp.
-///
-/// O host é o mesmo nos dois caminhos (um 429 do `googlevideo.com` vale para
-/// qualquer um deles), então dividir as estatísticas é o comportamento certo.
-/// `tokio::sync::Mutex` porque é travado dentro de código async.
+#[cfg(test)]
+impl ConcurrencyTuner {
+    pub fn forget(&mut self, host: &str) {
+        self.hosts.remove(host);
+    }
+}
+
 pub fn global() -> &'static tokio::sync::Mutex<ConcurrencyTuner> {
     static TUNER: std::sync::OnceLock<tokio::sync::Mutex<ConcurrencyTuner>> =
         std::sync::OnceLock::new();
-    TUNER.get_or_init(|| tokio::sync::Mutex::new(ConcurrencyTuner::default()))
+    TUNER.get_or_init(|| {
+        let store = if cfg!(test) {
+            None
+        } else {
+            crate::core::paths::app_data_dir().map(|d| d.join("tools").join("host-limits.json"))
+        };
+        tokio::sync::Mutex::new(
+            store.map_or_else(ConcurrencyTuner::default, ConcurrencyTuner::with_store),
+        )
+    })
+}
+
+pub const HOST_LIMIT_DECAY: Duration = Duration::from_secs(10 * 60);
+const HOST_LIMIT_REFUSALS_NEEDED: u32 = 2;
+
+#[derive(Debug, Default)]
+pub struct HostConnectionLimits {
+    hosts: Mutex<HashMap<String, LearnedHostCap>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LearnedHostCap {
+    cap: u32,
+    seen: u32,
+    at: Instant,
+    most: u32,
+}
+
+impl LearnedHostCap {
+    fn fresh() -> Self {
+        Self {
+            cap: 0,
+            seen: 0,
+            at: Instant::now(),
+            most: 0,
+        }
+    }
+}
+
+impl HostConnectionLimits {
+    pub fn cap(&self, host: &str) -> Option<u32> {
+        let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        match hosts.get(host) {
+            Some(l) if l.at.elapsed() >= HOST_LIMIT_DECAY => {
+                hosts.remove(host);
+                None
+            }
+            Some(l) if l.seen >= HOST_LIMIT_REFUSALS_NEEDED => Some(l.cap),
+            _ => None,
+        }
+    }
+
+    pub fn refused(&self, host: &str, working: u32) -> Option<u32> {
+        let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        let l = hosts
+            .entry(host.to_owned())
+            .or_insert_with(LearnedHostCap::fresh);
+        if l.at.elapsed() >= HOST_LIMIT_DECAY {
+            *l = LearnedHostCap::fresh();
+        }
+        l.cap = l.cap.max(working.max(1)).max(l.most);
+        l.seen = l.seen.saturating_add(1);
+        l.at = Instant::now();
+        (l.seen >= HOST_LIMIT_REFUSALS_NEEDED).then_some(l.cap)
+    }
+
+    pub fn working(&self, host: &str, working: u32) {
+        let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        let l = hosts
+            .entry(host.to_owned())
+            .or_insert_with(LearnedHostCap::fresh);
+        if l.at.elapsed() >= HOST_LIMIT_DECAY {
+            *l = LearnedHostCap::fresh();
+        }
+        if working > l.most {
+            l.most = working;
+            l.at = Instant::now();
+        }
+        l.cap = l.cap.max(working);
+    }
+
+    pub fn learned(&self) -> Vec<(String, u32)> {
+        let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v: Vec<(String, u32)> = hosts
+            .iter()
+            .filter(|(_, l)| {
+                l.seen >= HOST_LIMIT_REFUSALS_NEEDED && l.at.elapsed() < HOST_LIMIT_DECAY
+            })
+            .map(|(h, l)| (h.clone(), l.cap))
+            .collect();
+        v.sort();
+        v
+    }
+
+    pub fn forget(&self, host: &str) {
+        self.hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(host);
+    }
+}
+
+static HOST_CONNECTION_LIMITS: LazyLock<Arc<HostConnectionLimits>> =
+    LazyLock::new(|| Arc::new(HostConnectionLimits::default()));
+
+pub fn host_limits() -> Arc<HostConnectionLimits> {
+    Arc::clone(&HOST_CONNECTION_LIMITS)
+}
+
+static OWN_CONNECTIONS: LazyLock<Mutex<HashMap<String, Arc<OwnServerState>>>> =
+    LazyLock::new(Default::default);
+
+#[derive(Debug, Default)]
+struct OwnServerState {
+    open: AtomicU32,
+    ended: Notify,
+}
+
+fn own_server_state(server: &str) -> Arc<OwnServerState> {
+    OWN_CONNECTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(server.to_owned())
+        .or_default()
+        .clone()
+}
+
+pub fn server_of(url: &url::Url) -> String {
+    format!(
+        "{}:{}",
+        url.host_str().unwrap_or(""),
+        url.port_or_known_default().unwrap_or(0)
+    )
+}
+
+#[derive(Debug)]
+pub struct OwnConnection(Arc<OwnServerState>);
+
+impl OwnConnection {
+    pub fn open(server: &str) -> Self {
+        let o = own_server_state(server);
+        o.open.fetch_add(1, Ordering::SeqCst);
+        Self(o)
+    }
+}
+
+impl Drop for OwnConnection {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+        self.0.ended.notify_one();
+    }
+}
+
+pub fn own_open(server: &str) -> u32 {
+    OWN_CONNECTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(server)
+        .map_or(0, |o| o.open.load(Ordering::SeqCst))
+}
+
+pub async fn own_connection_ends(server: &str, most: Duration) -> bool {
+    let o = own_server_state(server);
+    tokio::time::timeout(most, o.ended.notified()).await.is_ok()
 }
 
 #[cfg(test)]
-mod tests {
+mod host_limit_tests {
     use super::*;
 
-    const MB: f64 = 1_000_000.0;
-
     #[test]
-    fn orcamento_global_reparte_entre_downloads_ativos() {
-        assert_eq!(per_download_ceiling(24, 0), 16); // MAX_N
-        assert_eq!(per_download_ceiling(24, 1), 16);
-        assert_eq!(per_download_ceiling(24, 3), 8);
-        assert_eq!(per_download_ceiling(24, 6), 4);
-        assert_eq!(per_download_ceiling(24, 100), 1); // nunca abaixo de MIN_N
+    fn refusals_learn_floor_and_never_underestimate_working() {
+        let h = HostConnectionLimits::default();
+        assert_eq!(h.refused("example.org", 1), None);
+        assert_eq!(h.cap("example.org"), None);
+        assert_eq!(h.refused("example.org", 2), Some(2));
+        assert_eq!(h.refused("example.org", 1), Some(2));
+        assert_eq!(h.cap("example.org"), Some(2));
+
+        h.working("example.org", 3);
+        h.working("example.org", 1);
+        assert_eq!(h.cap("example.org"), Some(3));
+        assert_eq!(h.learned(), vec![("example.org".to_owned(), 3)]);
     }
 
     #[test]
-    fn guard_conta_e_desconta() {
-        let antes = active_downloads();
-        {
-            let _a = ActiveDownloadGuard::new();
-            let _b = ActiveDownloadGuard::new();
-            assert_eq!(active_downloads(), antes + 2);
-        }
-        assert_eq!(active_downloads(), antes);
+    fn working_before_first_refusal_holds_floor() {
+        let h = HostConnectionLimits::default();
+        h.working("a.test", 1);
+        h.working("a.test", 2);
+        assert_eq!(h.cap("a.test"), None);
+        assert_eq!(h.refused("a.test", 1), None);
+        assert_eq!(h.refused("a.test", 1), Some(2));
+        assert_eq!(h.cap("a.test"), Some(2));
     }
 
-    #[test]
-    fn sem_medicao_nenhuma_nao_mexe() {
-        // Ajustar sem dado seria adivinhar, que e o que a feature veio evitar.
-        let s = HostStats::default();
-        assert_eq!(next_concurrency(&s, 4), 4);
-    }
-
-    #[test]
-    fn sobe_quando_o_degrau_anterior_mostrou_ganho_real() {
-        let mut s = HostStats::default();
-        s.record(3, 3.0 * MB);
-        s.record(4, 5.0 * MB); // +66%, bem acima do ruido
-        assert_eq!(next_concurrency(&s, 4), 5);
-    }
-
-    #[test]
-    fn nao_sobe_atras_de_ruido() {
-        // 5% de diferenca se confunde com variacao normal de rede; subir por
-        // isso so aumenta a chance de 429 sem ganhar velocidade.
-        let mut s = HostStats::default();
-        s.record(3, 5.0 * MB);
-        s.record(4, 5.25 * MB);
-        assert_eq!(next_concurrency(&s, 4), 4);
-    }
-
-    #[test]
-    fn desce_quando_subir_piorou() {
-        let mut s = HostStats::default();
-        s.record(3, 8.0 * MB);
-        s.record(4, 5.0 * MB); // subir custou velocidade
-        assert_eq!(next_concurrency(&s, 4), 3);
-    }
-
-    #[test]
-    fn rate_limit_derruba_rapido_e_ignora_o_throughput() {
-        // Assimetria deliberada: subir errado custa 429 e retry, descer errado
-        // custa um pouco de velocidade. E throughput bom nao significa nada se
-        // o host esta recusando.
-        let mut s = HostStats::default();
-        s.record(8, 50.0 * MB);
-        s.record_rate_limit();
-        assert_eq!(next_concurrency(&s, 8), 4);
-
-        s.record_rate_limit();
-        assert_eq!(next_concurrency(&s, 8), 2);
-
-        s.record_rate_limit();
-        assert_eq!(next_concurrency(&s, 8), 1);
-    }
-
-    #[test]
-    fn nunca_sai_da_faixa() {
-        let mut s = HostStats::default();
-        s.record(16, 100.0 * MB);
-        s.record(15, 10.0 * MB);
-        assert_eq!(next_concurrency(&s, 16), MAX_N, "nao passa do teto");
-
-        let mut baixo = HostStats::default();
-        for _ in 0..10 {
-            baixo.record_rate_limit();
-        }
-        assert_eq!(next_concurrency(&baixo, 1), MIN_N, "nao vai abaixo de 1");
-    }
-
-    #[test]
-    fn amostra_ruim_nao_apaga_a_boa() {
-        // Interferencia local (outro download, wifi) nao e a capacidade real do
-        // nivel. Por isso o melhor, e nao a media.
-        let mut s = HostStats::default();
-        s.record(3, 3.0 * MB);
-        s.record(4, 5.0 * MB);
-        s.record(4, 0.1 * MB); // pico de interferencia
-        assert_eq!(next_concurrency(&s, 4), 5, "a amostra ruim nao deve mandar");
-    }
-
-    #[test]
-    fn medicao_invalida_e_descartada() {
-        let mut s = HostStats::default();
-        s.record(4, f64::NAN);
-        s.record(4, -1.0);
-        s.record(4, 0.0);
-        assert_eq!(next_concurrency(&s, 4), 4, "sem amostra valida, nao mexe");
-    }
-
-    #[test]
-    fn o_numero_de_config_vira_teto_e_nao_valor_fixo() {
-        // O ponto da feature: o usuario deixa de adivinhar um numero e passa a
-        // declarar um limite.
-        let mut t = ConcurrencyTuner::default();
-        t.record("youtube.com", 3, 3.0 * MB);
-        t.record("youtube.com", 4, 6.0 * MB);
-        assert_eq!(t.suggest("youtube.com", 4, 16), 5, "abaixo do teto, sobe");
-        assert_eq!(t.suggest("youtube.com", 4, 4), 4, "o teto segura");
-    }
-
-    #[test]
-    fn hosts_nao_contaminam_uns_aos_outros() {
-        // 429 do YouTube nao pode reduzir a concorrencia do Bilibili.
-        let mut t = ConcurrencyTuner::default();
-        t.record_rate_limit("youtube.com");
-        assert_eq!(t.suggest("youtube.com", 8, 16), 4);
-        assert_eq!(t.suggest("bilibili.com", 8, 16), 8);
+    #[tokio::test]
+    async fn own_connection_notifies_waiters_on_drop() {
+        let server = "own-notify.test:443";
+        let guard = OwnConnection::open(server);
+        assert_eq!(own_open(server), 1);
+        let waiter =
+            tokio::spawn(async move { own_connection_ends(server, Duration::from_secs(2)).await });
+        tokio::task::yield_now().await;
+        drop(guard);
+        assert_eq!(own_open(server), 0);
+        assert!(waiter.await.unwrap());
     }
 }

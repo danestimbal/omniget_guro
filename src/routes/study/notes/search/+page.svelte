@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { goto } from "$app/navigation";
-  import { page as routePage } from "$app/stores";
+  import { page as routePage } from "$app/state";
   import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
 
@@ -101,7 +101,7 @@
   }
 
   onMount(async () => {
-    const initial = $routePage.url.searchParams.get("q");
+    const initial = routePage.url.searchParams.get("q");
     if (initial) {
       query = initial;
     }
@@ -124,7 +124,7 @@
   <div class="search-bar">
     <input
       type="search"
-      placeholder="Digite para buscar… (acentos ignorados)"
+      placeholder="Type to search… (accents ignored)"
       bind:this={inputRef}
       bind:value={query}
     />
@@ -146,7 +146,7 @@
 
   {#if !query}
     <div class="empty-state">
-      <h2>Comece a digitar</h2>
+      <h2>Start typing</h2>
       <p>
         {$t("study.notes.search.start_a")} <code>*</code> {$t("study.notes.search.start_b")}
         <code>"frase"</code> {$t("study.notes.search.start_c")}
@@ -198,7 +198,7 @@
 
       {#if !searching && pageHits.length === 0 && blockHits.length === 0}
         <div class="empty-state">
-          <p>Nenhum resultado para "<strong>{query}</strong>".</p>
+          <p>No results for "<strong>{query}</strong>".</p>
         </div>
       {/if}
     </div>

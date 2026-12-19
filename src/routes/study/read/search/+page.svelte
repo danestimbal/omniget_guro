@@ -137,7 +137,7 @@
     <div class="state">Buscando…</div>
   {:else if !searched}
     <div class="empty">
-      <p>Digite uma palavra ou frase pra buscar.</p>
+      <p>Type a word or phrase to search.</p>
       <p class="hint">
         A busca cobre highlights, notas e o texto dos livros indexados.
       </p>

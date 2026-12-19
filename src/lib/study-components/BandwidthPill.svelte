@@ -11,8 +11,6 @@
     for (const item of downloads.values()) {
       if (item.kind === "generic" && (item.status === "downloading" || item.status === "seeding")) {
         sum += item.speed;
-      } else if (item.kind === "course" && item.status === "downloading") {
-        sum += item.speed;
       }
     }
     return sum;

@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 
 import {
   MAX_PENDING_REQUESTS,
+  getResponseTotalSize,
+  inferSubtitleMeta,
+  isSubtitleResource,
   mergeStoredMedia,
+  parseContentRangeTotal,
+  responseSupportsRange,
   trimPendingRequests,
 } from "../src/media-sniffer.js";
 
@@ -57,8 +62,6 @@ test("mergeStoredMedia fills an empty page from storage", () => {
 });
 
 test("mergeStoredMedia never drops a detection that arrived first", () => {
-  // The exact shape of a service-worker wake-up: the request that woke the
-  // worker is recorded while the storage read is still in flight.
   const live = { url: "https://cdn.example.com/a.m3u8", detectedAt: 2000, live: true };
   const stored = { url: "https://cdn.example.com/a.m3u8", detectedAt: 1000, live: false };
   const target = new Map([["https://example.com/watch", new Map([[live.url, live]])]]);
@@ -71,7 +74,6 @@ test("mergeStoredMedia never drops a detection that arrived first", () => {
   const page = target.get("https://example.com/watch");
   assert.equal(added, 1);
   assert.equal(page.size, 2);
-  // The live entry is the fresher one and must survive the restore.
   assert.equal(page.get(live.url), live);
   assert.equal(page.get(live.url).live, true);
 });
@@ -83,4 +85,39 @@ test("mergeStoredMedia leaves other pages untouched", () => {
 
   assert.equal(target.get("https://other.com/page"), other);
   assert.equal(target.size, 2);
+});
+
+test("parseContentRangeTotal and getResponseTotalSize extract full file size from 206 responses", () => {
+  const headers = [
+    { name: "Content-Length", value: "1048576" },
+    { name: "Content-Range", value: "bytes 0-1048575/52428800" },
+  ];
+  assert.equal(parseContentRangeTotal(headers), 52428800);
+  assert.equal(getResponseTotalSize(headers), 52428800);
+  assert.equal(responseSupportsRange(headers), true);
+  assert.equal(parseContentRangeTotal([{ name: "Content-Range", value: "bytes 0-100/*" }]), 0);
+  assert.equal(
+    getResponseTotalSize([{ name: "Content-Length", value: "2048" }]),
+    2048
+  );
+  assert.equal(responseSupportsRange([{ name: "Accept-Ranges", value: "bytes" }]), true);
+  assert.equal(responseSupportsRange([{ name: "Accept-Ranges", value: "none" }]), false);
+});
+
+test("isSubtitleResource and inferSubtitleMeta detect external subtitle tracks", () => {
+  assert.equal(isSubtitleResource("https://cdn.udemy.com/captions/en.vtt", ""), true);
+  assert.equal(isSubtitleResource("https://cdn.example.com/tracks/lecture.srt?sig=1", ""), true);
+  assert.equal(isSubtitleResource("https://cdn.example.com/captions/sub.ttml", ""), true);
+  assert.equal(isSubtitleResource("https://cdn.example.com/sub?id=42", "text/vtt; charset=utf-8"), true);
+  assert.equal(isSubtitleResource("https://cdn.example.com/sub?id=42", "application/ttml+xml"), true);
+  assert.equal(isSubtitleResource("https://cdn.example.com/video.mp4", "video/mp4"), false);
+  assert.equal(isSubtitleResource("https://cdn.example.com/master.m3u8", "application/x-mpegurl"), false);
+
+  const vttMeta = inferSubtitleMeta("https://cdn.example.com/subs/captions_pt-BR.vtt?lang=pt-BR", "text/vtt");
+  assert.equal(vttMeta.format, "vtt");
+  assert.equal(vttMeta.lang, "pt-BR");
+
+  const srtMeta = inferSubtitleMeta("https://cdn.example.com/subs/lecture.en.srt", "application/x-subrip");
+  assert.equal(srtMeta.format, "srt");
+  assert.equal(srtMeta.lang, "en");
 });

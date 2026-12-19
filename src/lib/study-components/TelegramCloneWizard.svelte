@@ -18,10 +18,10 @@
   let {
     open = $bindable(false),
     chats,
-  } = $props<{
+  }: {
     open: boolean;
     chats: ChatLite[];
-  }>();
+  } = $props();
 
   let view = $state<"list" | "new">("list");
   let sessions = $state<TelegramCloneSession[]>([]);
@@ -140,7 +140,7 @@
       view = "list";
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       starting = false;
     }
@@ -151,7 +151,7 @@
       await telegramClonePause({ sessionId: s.id });
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     }
   }
 
@@ -175,7 +175,7 @@
       });
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     }
   }
 
@@ -184,7 +184,7 @@
       await telegramCloneCancel({ sessionId: s.id });
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     }
   }
 
@@ -193,7 +193,7 @@
       await telegramCloneDelete({ sessionId: s.id });
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     }
   }
 
@@ -221,13 +221,13 @@
     onclick={(e) => { if (e.target === e.currentTarget) close(); }}
     onkeydown={(e) => { if (e.key === "Escape") close(); }}
   >
-    <aside class="panel" role="dialog" aria-modal="true" aria-label="Clonar canais">
+    <aside class="panel" role="dialog" aria-modal="true" aria-label="Clone channels">
       <header class="panel-header">
         <div>
           <h2>{$t("study.telegram.clone.title")}</h2>
           <p class="subtitle">{$t("study.telegram.clone.subtitle")}</p>
         </div>
-        <button type="button" class="icon-btn" onclick={close} aria-label="Fechar">
+        <button type="button" class="icon-btn" onclick={close} aria-label="Close">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M18 6L6 18" />
             <path d="M6 6l12 12" />
@@ -313,12 +313,12 @@
                   <input type="number" class="input" min="0" max="60000" bind:value={delayMs} />
                 </label>
                 <label class="field">
-                  <span class="field-label">Tamanho do lote</span>
+                  <span class="field-label">Batch size</span>
                   <input type="number" class="input" min="1" max="100" bind:value={batchSize} />
                 </label>
                 <label class="checkbox-row">
                   <input type="checkbox" bind:checked={limitEnabled} />
-                  <span>Limitar quantidade</span>
+                  <span>Limit quantity</span>
                 </label>
                 {#if limitEnabled}
                   <label class="field">

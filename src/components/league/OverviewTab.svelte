@@ -91,8 +91,6 @@
     }
   }
 
-  // Raffles: a lane, a champion, a skin. Small, honest randomness for the
-  // player who wants the queue itself to decide.
   let drawnLane = $state<Lane | null>(null);
   let drawnSecond = $state<Lane | "FILL" | null>(null);
   let raffleError = $state("");
@@ -261,6 +259,8 @@
   {#if restartError}
     <div class="action-error" role="alert">{restartError}</div>
   {/if}
+  <details class="repair-details">
+    <summary>{$t("league.connection_diagnostics")}</summary>
   <div class="repair-row">
     {#if restartConfirming}
       <span class="repair-note">{$t("league.restart_ux_warning")}</span>
@@ -270,6 +270,7 @@
       <button class="button subtle" onclick={() => (restartConfirming = true)}>{$t("league.restart_ux")}</button>
     {/if}
   </div>
+  </details>
   {#if phase === "ChampSelect" && champSelect}
     <section class="card">
       <div class="card-head">
@@ -467,6 +468,9 @@
 {/if}
 
 <style>
+  .repair-details { color: var(--text-muted); font-size: var(--text-sm); }
+  .repair-details summary { cursor: pointer; padding: 8px 0; }
+  .repair-details summary:focus-visible { outline: var(--focus-ring); }
   .skin-row {
     display: flex;
     flex-wrap: wrap;

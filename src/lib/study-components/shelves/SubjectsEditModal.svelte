@@ -96,7 +96,7 @@ import { t } from "$lib/i18n";
     <button
       type="button"
       class="backdrop-btn"
-      aria-label="Fechar"
+      aria-label="Close"
       onclick={onClose}
     ></button>
     <div class="modal" role="document">
@@ -135,14 +135,14 @@ import { t } from "$lib/i18n";
         {/if}
       </div>
       <footer class="foot">
-        <button type="button" class="btn ghost" onclick={onClose}>Cancelar</button>
+        <button type="button" class="btn ghost" onclick={onClose}>Cancel</button>
         <button
           type="button"
           class="btn primary"
           disabled={!dirty || saving}
           onclick={save}
         >
-          {saving ? "Salvando…" : "Salvar"}
+          {saving ? "Saving…" : "Save"}
         </button>
       </footer>
     </div>

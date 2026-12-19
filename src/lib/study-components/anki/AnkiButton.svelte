@@ -11,7 +11,7 @@
     type = "button" as "button" | "submit",
     children,
     onclick,
-  } = $props<{
+  }: {
     variant?: Variant;
     size?: Size;
     icon?: string;
@@ -20,7 +20,7 @@
     type?: "button" | "submit";
     children?: any;
     onclick?: (e: MouseEvent) => void;
-  }>();
+  } = $props();
 </script>
 
 <button

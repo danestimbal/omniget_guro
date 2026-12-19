@@ -1,8 +1,8 @@
 <script lang="ts">
   import { readText } from "@tauri-apps/plugin-clipboard-manager";
-  import HomeMoreMenu from "$components/home/HomeMoreMenu.svelte";
-  import type { MoreAction } from "$lib/home/omnibox-controller";
-  import { isUrl } from "$lib/home/omnibox-controller";
+  import HomeMoreMenu from "#components/home/HomeMoreMenu.svelte";
+  import { isUrl, type MoreAction } from "$lib/home/omnibox-controller";
+  import { linksFromPaste } from "$lib/home/paste-links";
   import { shortcut } from "$lib/platform";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import { t } from "$lib/i18n";
@@ -22,34 +22,36 @@
     busyLabel?: string;
     showSubmit?: boolean;
     inputEl?: HTMLInputElement | null;
-    onInput: () => void;
+    onInput: (pasted?: boolean) => void;
     onSubmit: () => void;
     onMore: (action: MoreAction) => void;
   } = $props();
 
   let hasText = $derived(url.trim().length > 0);
 
-  // One click from the clipboard to a detected link: the value comes before
-  // any typing (RCD: value first). Falls back to the web clipboard in dev.
   async function pasteFromClipboard() {
+    const target = inputEl;
+    const previous = url;
     let text = "";
     try {
       text = (await readText()) ?? "";
     } catch {
       try { text = await navigator.clipboard.readText(); } catch {}
     }
+    if (!target?.isConnected || url !== previous) return;
     const trimmed = text.trim();
-    if (!trimmed || !trimmed.split(/\s+/).some(isUrl)) {
+    if (!linksFromPaste(trimmed).length) {
       showToast("info", $t("home.paste_empty") as string);
       inputEl?.focus();
       return;
     }
     url = trimmed;
-    onInput();
+    onInput(true);
     inputEl?.focus();
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" && hasText) {
       e.preventDefault();
       onSubmit();
@@ -65,12 +67,13 @@
   <input
     bind:this={inputEl}
     class="url-input"
+    dir={hasText ? isUrl(url.trim()) ? "ltr" : "auto" : undefined}
     type="text"
     placeholder={$t("omnibox.placeholder")}
     aria-label={$t("omnibox.placeholder")}
     aria-busy={busy}
     bind:value={url}
-    oninput={onInput}
+    oninput={(event) => onInput(event instanceof InputEvent && event.inputType === "insertFromPaste")}
     onkeydown={onKey}
     autocomplete="off"
     autocorrect="off"
@@ -90,7 +93,7 @@
   {:else}
     <button type="button" class="paste" onclick={pasteFromClipboard}>
       <span>{$t("home.paste")}</span>
-      <kbd>{shortcut("V")}</kbd>
+      <kbd dir="ltr">{shortcut("V")}</kbd>
     </button>
   {/if}
   {#if busy}
@@ -109,7 +112,8 @@
     gap: 8px;
     width: 100%;
     height: 58px;
-    padding: 0 10px 0 11px;
+    padding-block: 0;
+    padding-inline: 11px 10px;
     border-radius: 20px;
     background: var(--surface);
     box-shadow:
@@ -134,12 +138,11 @@
     background: transparent;
     color: var(--text);
     font: inherit;
-    font-size: 17px;
+    font-size: var(--text-lg);
     letter-spacing: -0.01em;
     outline: none;
   }
 
-  /* the field's ring is on the whole bar (focus-within), not on the bare input */
   .url-input:focus-visible {
     outline: none;
   }
@@ -162,7 +165,6 @@
 
   .clear:hover { color: var(--text-muted); }
 
-  /* the page's one call to action once there is a link */
   .go {
     display: grid;
     place-items: center;
@@ -182,7 +184,6 @@
   .go:hover { background: var(--cta-hover); }
   .go:active { background: var(--cta-press); transform: scale(0.95); }
 
-  /* the arrow draws itself in (21st Placeholders And Vanish Input, #1420) */
   .go-arrow {
     stroke-dasharray: 40;
     stroke-dashoffset: 40;
@@ -194,7 +195,7 @@
     align-items: center;
     gap: 8px;
     height: 36px;
-    padding: 0 8px 0 14px;
+    padding-inline: 14px 8px;
     flex-shrink: 0;
     border: none;
     border-radius: 999px;
@@ -227,7 +228,6 @@
     outline-offset: var(--focus-ring-offset);
   }
 
-  /* checking: a light that runs around the field (21st Border Beam, #1268) */
   .beam {
     position: absolute;
     inset: 0;
@@ -235,8 +235,8 @@
     padding: 1.5px;
     pointer-events: none;
     background: conic-gradient(from var(--beam-angle, 0deg), transparent 0 70%, var(--accent) 85%, transparent 100%);
-    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+    mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
     -webkit-mask-composite: xor;
     mask-composite: exclude;
     animation: beam 1.4s linear infinite;
@@ -248,7 +248,6 @@
     inherits: false;
   }
 
-  /* shimmering status text (21st Text Shimmer, #1641) */
   .busy-label {
     margin: 10px 0 0;
     text-align: center;

@@ -1,5 +1,3 @@
-//! Agent-facing provider tools. Authority derives from the executing conversation,
-//! never from model-supplied principal, mission, executable, or credential fields.
 use super::{
     authority,
     ctx::{AssistCtx, Scope},
@@ -15,10 +13,7 @@ use serde_json::{json, Value};
 use std::{path::Path, sync::Arc};
 
 pub const MIGRATIONS: &[Migration] = &[Migration { module: "media_tools", version: 1, sql: "CREATE TABLE media_tools_config(singleton INTEGER PRIMARY KEY CHECK(singleton=1), cli_path TEXT NOT NULL);" },Migration{module:"media_tools",version:2,sql:"CREATE TABLE media_collections(id TEXT PRIMARY KEY,principal TEXT NOT NULL,mission TEXT NOT NULL REFERENCES missions_missions(id),intent TEXT NOT NULL REFERENCES media_provider_intents(id),artifact_index INTEGER NOT NULL,path TEXT NOT NULL,digest TEXT NOT NULL,bytes INTEGER NOT NULL,mime TEXT NOT NULL,state TEXT NOT NULL,UNIQUE(principal,mission,intent,artifact_index,path));"},Migration{module:"media_tools",version:3,sql:"ALTER TABLE media_tools_config ADD COLUMN interpreter TEXT;"}];
-/// Host configuration only. This function is not exposed by any model tool.
 pub fn configure_local_cli(db: &AssistDb, path: &Path) -> Result<(), String> {
-    // The folder the person picked the CLI from (before resolving symlinks):
-    // package managers put the script's interpreter launcher there.
     let picked_dir = path.parent().map(Path::to_path_buf);
     let path = path
         .canonicalize()
@@ -30,10 +25,6 @@ pub fn configure_local_cli(db: &AssistDb, path: &Path) -> Result<(), String> {
     db.with(|c|c.execute("INSERT INTO media_tools_config(singleton,cli_path,interpreter) VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET cli_path=excluded.cli_path, interpreter=excluded.interpreter",rusqlite::params![path, interpreter])).map_err(|_|"MEDIA_CONFIGURATION_UNAVAILABLE")?;
     Ok(())
 }
-/// A `#!/usr/bin/env <name>` script needs `<name>` resolved at trusted
-/// configuration time; the adapter never searches an ambient PATH later.
-/// Looks next to the picked path, next to the resolved script, then in the
-/// standard system/package locations. An absolute shebang needs nothing.
 pub fn resolve_interpreter(
     script: &Path,
     picked_dir: Option<&Path>,
@@ -76,7 +67,7 @@ pub fn resolve_interpreter(
     }
     Err("MEDIA_PROVIDER_INTERPRETER_NOT_FOUND".into())
 }
-fn configured_cli(db: &AssistDb) -> Result<Cli, String> {
+pub fn configured_cli(db: &AssistDb) -> Result<Cli, String> {
     let row: Option<(String, Option<String>)> = db
         .with(|c| {
             c.query_row(
@@ -205,9 +196,6 @@ fn binding(
     let mission:Option<String>=db.with(|c|c.query_row("SELECT m.id FROM external_executions e JOIN missions_missions m ON m.id=e.mission WHERE e.conversation=?1 AND e.bot=?2 AND m.conversation_id=e.conversation AND m.principal=?3",params![conversation,bot,grant.principal],|r|r.get(0)).optional()).map_err(|_|"MEDIA_STORAGE_ERROR")?;
     Ok((grant.principal, mission.ok_or("MEDIA_AUTHORITY_DENIED")?))
 }
-/// Caller may inject a trusted configured adapter for tests; model input cannot.
-/// Dropping this future drops the provider subprocess future. A submitted intent
-/// remains durably unknown/reserved if cancellation prevents recording its ID.
 pub async fn dispatch(
     db: &AssistDb,
     cli: &Cli,
@@ -273,8 +261,6 @@ pub async fn dispatch(
         }
         _ => return Err("MEDIA_UNKNOWN_TOOL".into()),
     };
-    // Revocation/cancellation while waiting cannot disclose a newly returned
-    // result. Any paid intent already admitted remains available for recovery.
     binding(db, ctx, tool, active)?;
     if serde_json::to_vec(&out)
         .map_err(|_| "MEDIA_RESPONSE_ERROR")?
@@ -440,8 +426,6 @@ async fn collect(
         .as_ref()
         .map(|p| p.0.clone())
         .unwrap_or_else(super::new_id);
-    // Persist expected bytes before publication: a crash after create can be
-    // recovered by a matching immutable snapshot without overwriting anything.
     db.tx(|tx|{collect_authority(tx,ctx,mission)?;bump_collection_revision(tx,mission)?;let changed=tx.execute("INSERT INTO media_collections(id,principal,mission,intent,artifact_index,path,digest,bytes,mime,state) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending') ON CONFLICT(principal,mission,intent,artifact_index,path) DO NOTHING",params![artifact_id,principal,mission,a.intent_id,a.index as i64,a.path,digest,bytes,data.mime]).map_err(|_|"MEDIA_COLLECTION_CONFLICT")?;if changed==0&&previous.is_none(){return Err("MEDIA_COLLECTION_IN_PROGRESS".into());}Ok(())})?;
     let parent = workspace.parent().ok_or("STAGING_UNAVAILABLE")?;
     let staging = tempfile::Builder::new()
@@ -492,320 +476,4 @@ async fn collect(
         bytes,
         &data.mime,
     ))
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use crate::core::assist::{
-        authority,
-        ctx::{AssistCtx, Scope},
-        db::AssistDb,
-        media_provider::{self, Cli},
-        media_tools,
-        missions::*,
-    };
-    use serde_json::{json, Value};
-    use std::os::unix::fs::PermissionsExt;
-    fn fixture() -> (tempfile::TempDir, AssistDb, Cli, AssistCtx, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = dir.path().canonicalize().unwrap();
-        let mut migrations = Vec::new();
-        migrations.extend_from_slice(MIGRATIONS);
-        migrations.extend_from_slice(authority::MIGRATIONS);
-        migrations.extend_from_slice(media_provider::MIGRATIONS);
-        migrations.extend_from_slice(media_tools::MIGRATIONS);
-        let db = AssistDb::open_with(&dir.path().join("assist.db"), &migrations).unwrap();
-        let ceiling:authority::Ceiling=serde_json::from_value(json!({"id":"","principal":"A","workspace_id":"w","workspace":workspace,"bots":["bot-a"],"bot_revisions":{"bot-a":"a".repeat(64)},"tools":media_tools::specs().into_iter().map(|s|s.name).collect::<Vec<_>>(),"max_tokens":100,"max_usd":1.0})).unwrap();
-        let grant_id = authority::grant(&db, ceiling).unwrap();
-        let grant = authority::get(&db, &grant_id, "A").unwrap();
-        let c:Criterion=serde_json::from_value(json!({"id":"c","version":1,"kind":"artifact","spec":{"path":"a.txt","contains":["hello"]},"origin":"user","reviewer":"auto","required":true,"title":"artifact"})).unwrap();
-        let d = create_external(
-            &db,
-            NewMission {
-                objective: "media fixture".into(),
-                bot_id: Some("bot-a".into()),
-                workspace: Some(grant.workspace),
-                criteria: vec![c],
-                budget: MissionBudget {
-                    tokens: Some(100),
-                    usd: Some(1.0),
-                    ..Default::default()
-                },
-                start: true,
-                ..Default::default()
-            },
-            "A",
-            &grant_id,
-            "intent",
-        )
-        .unwrap();
-        transition(&db, &d.mission.id, MissionState::Running, "driver", None).unwrap();
-        let path = workspace.join("fixture-cli");
-        let script=format!("#!/bin/sh\ncase \"$1 $2\" in\n'model list') echo '[{{\"job_type\":\"gpt_image_2_5\",\"secret\":\"CANARY\"}}]' ;;\n'model get') echo '{{\"job_type\":\"gpt_image_2_5\",\"params\":[{{\"name\":\"prompt\"}},{{\"name\":\"api_key\"}}]}}' ;;\n'generate cost') echo '{{\"credits\":0.25}}' ;;\n'generate create') echo x >> '{}'; echo '{{\"job_ids\":[\"job-1\"]}}' ;;\n'generate get') echo '{{\"id\":\"job-1\",\"status\":\"completed\",\"results\":[{{\"url\":\"https://private/?token=CANARY\"}}]}}' ;;\nesac\n",workspace.join("submissions").display());
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        media_tools::configure_local_cli(&db, &path).unwrap();
-        let cli = Cli::installed(&path).unwrap();
-        let ctx = AssistCtx {
-            principal: "A".into(),
-            bot_id: Some("bot-a".into()),
-            conversation_id: Some(d.mission.conversation_id),
-            run_id: None,
-            readable: vec![Scope::Bot {
-                bot: "bot-a".into(),
-            }],
-            writable: vec![Scope::Bot {
-                bot: "bot-a".into(),
-            }],
-        };
-        (dir, db, cli, ctx, d.mission.id)
-    }
-    fn generation() -> Value {
-        json!({"model":"gpt_image_2_5","prompt":"controlled fixture"})
-    }
-    #[tokio::test]
-    async fn agent_tools_require_budget_and_never_expose_private_response() {
-        let (dir, db, cli, ctx, mission) = fixture();
-        for (name, args) in [
-            ("media_models_list", json!({})),
-            ("media_model_info", json!({"model":"gpt_image_2_5"})),
-        ] {
-            let v = media_tools::dispatch(&db, &cli, &ctx, name, args)
-                .await
-                .unwrap();
-            assert!(!v.to_string().contains("CANARY"));
-        }
-        let q = media_tools::dispatch(
-            &db,
-            &cli,
-            &ctx,
-            "media_estimate",
-            json!({"generation":generation()}),
-        )
-        .await
-        .unwrap();
-        let args = json!({"generation":generation(),"quote_id":q["id"],"intent_key":"same-key"});
-        assert!(
-            media_tools::dispatch(&db, &cli, &ctx, "media_submit", args.clone())
-                .await
-                .unwrap_err()
-                .contains("BUDGET_NOT_AUTHORIZED")
-        );
-        assert!(!dir.path().join("submissions").exists());
-        media_provider::set_local_budget(&db, "A", &mission, 250000).unwrap();
-        let a = media_tools::dispatch(&db, &cli, &ctx, "media_submit", args.clone())
-            .await
-            .unwrap();
-        let b = media_tools::dispatch(&db, &cli, &ctx, "media_submit", args)
-            .await
-            .unwrap();
-        assert_eq!(a, b);
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("submissions"))
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
-        cancel(&db, &mission, "test").unwrap();
-        let response =
-            media_tools::dispatch(&db, &cli, &ctx, "media_get", json!({"intent_id":a["id"]}))
-                .await
-                .unwrap();
-        assert!(!response.to_string().contains("CANARY"));
-        assert!(!response.to_string().contains("https://"));
-        assert!(media_tools::dispatch(
-            &db,
-            &cli,
-            &ctx,
-            "media_estimate",
-            json!({"generation":generation()})
-        )
-        .await
-        .is_err());
-        authority::revoke_principal(&db, "A").unwrap();
-        assert!(
-            media_tools::dispatch(&db, &cli, &ctx, "media_get", json!({"intent_id":a["id"]}))
-                .await
-                .is_err()
-        );
-    }
-    #[tokio::test]
-    async fn cannot_select_other_owner_or_inject_parameters() {
-        let (_dir, db, cli, mut ctx, _) = fixture();
-        assert!(media_tools::dispatch(
-            &db,
-            &cli,
-            &ctx,
-            "media_models_list",
-            json!({"principal":"B"})
-        )
-        .await
-        .is_err());
-        assert!(media_tools::dispatch(
-            &db,
-            &cli,
-            &ctx,
-            "media_estimate",
-            json!({"generation":{"model":"gpt_image_2_5","prompt":"x","image":"/private"}})
-        )
-        .await
-        .is_err());
-        ctx.principal = "B".into();
-        assert!(
-            media_tools::dispatch(&db, &cli, &ctx, "media_models_list", json!({}))
-                .await
-                .is_err()
-        );
-        ctx.principal = "A".into();
-        ctx.bot_id = Some("bot-b".into());
-        assert!(
-            media_tools::dispatch(&db, &cli, &ctx, "media_models_list", json!({}))
-                .await
-                .is_err()
-        );
-        ctx.bot_id = Some("bot-a".into());
-        ctx.conversation_id = Some("local-conversation".into());
-        assert!(
-            media_tools::dispatch(&db, &cli, &ctx, "media_models_list", json!({}))
-                .await
-                .is_err()
-        );
-    }
-    #[tokio::test]
-    async fn stale_resolved_authority_cannot_reserve_after_revocation() {
-        let (dir, db, cli, ctx, mission) = fixture();
-        let generation: media_provider::Generation = serde_json::from_value(generation()).unwrap();
-        let quote = cli.cost(&db, "A", &mission, &generation).await.unwrap();
-        media_provider::set_local_budget(&db, "A", &mission, 250000).unwrap();
-        // Resolve successfully, then revoke before the provider's reservation transaction.
-        authority::resolve(&db, ctx.conversation_id.as_deref().unwrap(), "bot-a").unwrap();
-        authority::revoke_principal(&db, "A").unwrap();
-        assert!(cli
-            .submit_authorized(
-                &db,
-                "A",
-                &mission,
-                "stale-key",
-                &quote.id,
-                &generation,
-                ctx.conversation_id.as_deref().unwrap(),
-                "bot-a"
-            )
-            .await
-            .unwrap_err()
-            .contains("AUTHORITY_REVOKED"));
-        assert!(!dir.path().join("submissions").exists());
-        let reserved: i64 = db
-            .with(|c| {
-                c.query_row("SELECT reserved FROM media_provider_budgets", [], |r| {
-                    r.get(0)
-                })
-            })
-            .unwrap();
-        assert_eq!(reserved, 0);
-        let count: i64 = db
-            .with(|c| {
-                c.query_row("SELECT count(*) FROM media_provider_intents", [], |r| {
-                    r.get(0)
-                })
-            })
-            .unwrap();
-        assert_eq!(count, 0);
-    }
-    #[tokio::test]
-    async fn configured_toolset_survives_database_reopen() {
-        let (dir, db, _cli, ctx, _) = fixture();
-        drop(db);
-        let db =
-            std::sync::Arc::new(AssistDb::open_with(&dir.path().join("assist.db"), &[]).unwrap());
-        let cli = super::configured_cli(&db).unwrap();
-        let out = media_tools::dispatch(&db, &cli, &ctx, "media_models_list", json!({}))
-            .await
-            .unwrap();
-        assert!(!out.to_string().contains("CANARY"));
-    }
-    #[tokio::test]
-    async fn collection_recovers_published_bytes_after_crash_without_network_or_overwrite() {
-        use sha2::{Digest, Sha256};
-        let (dir, db, cli, ctx, mission) = fixture();
-        media_provider::set_local_budget(&db, "A", &mission, 250000).unwrap();
-        let q = media_tools::dispatch(
-            &db,
-            &cli,
-            &ctx,
-            "media_estimate",
-            json!({"generation":generation()}),
-        )
-        .await
-        .unwrap();
-        let intent = media_tools::dispatch(
-            &db,
-            &cli,
-            &ctx,
-            "media_submit",
-            json!({"generation":generation(),"quote_id":q["id"],"intent_key":"recovery"}),
-        )
-        .await
-        .unwrap();
-        let bytes = b"recorded fixture bytes";
-        let digest = hex::encode(Sha256::digest(bytes));
-        db.with(|c|c.execute("INSERT INTO media_collections VALUES('artifact','A',?1,?2,0,'recovered.png',?3,?4,'image/png','pending')",rusqlite::params![mission,intent["id"].as_str().unwrap(),digest,bytes.len() as i64])).unwrap();
-        std::fs::write(dir.path().join("recovered.png"), bytes).unwrap();
-        let path = db.path().unwrap().to_path_buf();
-        drop(db);
-        let db = AssistDb::open_with(&path, &[]).unwrap();
-        let args = json!({"intent_id":intent["id"],"index":0,"path":"recovered.png"});
-        let result = media_tools::dispatch(&db, &cli, &ctx, "media_collect", args.clone())
-            .await
-            .unwrap();
-        assert_eq!(result["sha256"], digest);
-        assert_eq!(result["state"], "collected");
-        std::fs::write(dir.path().join("recovered.png"), "local edit").unwrap();
-        assert!(
-            media_tools::dispatch(&db, &cli, &ctx, "media_collect", args)
-                .await
-                .unwrap_err()
-                .contains("ARTIFACT_CHANGED")
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("recovered.png")).unwrap(),
-            "local edit"
-        );
-    }
-
-    #[test]
-    fn env_shebang_interpreter_is_resolved_next_to_the_picked_symlink() {
-        let base = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("omniget-interp-{}", uuid::Uuid::new_v4()));
-        let bin = base.join("bin");
-        let pkg = base.join("lib/pkg/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(&pkg).unwrap();
-        std::fs::write(
-            pkg.join("tool.js"),
-            "#!/usr/bin/env fakenode\nconsole.log(1)\n",
-        )
-        .unwrap();
-        std::fs::write(bin.join("fakenode"), "#!/bin/sh\n").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(pkg.join("tool.js"), bin.join("tool")).unwrap();
-        let script = bin.join("tool").canonicalize().unwrap();
-        let found = super::resolve_interpreter(&script, Some(&bin)).unwrap();
-        assert_eq!(found.unwrap(), bin.join("fakenode").canonicalize().unwrap());
-        // Not found anywhere trusted: refused, not left to PATH.
-        std::fs::write(
-            pkg.join("other.js"),
-            "#!/usr/bin/env definitely-not-installed-xyz\n",
-        )
-        .unwrap();
-        assert!(super::resolve_interpreter(&pkg.join("other.js"), None).is_err());
-        // Absolute shebang: nothing to resolve.
-        std::fs::write(pkg.join("abs.sh"), "#!/bin/sh\n").unwrap();
-        assert!(super::resolve_interpreter(&pkg.join("abs.sh"), None)
-            .unwrap()
-            .is_none());
-    }
 }

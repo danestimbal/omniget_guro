@@ -33,7 +33,7 @@
     "message": "現在のページは OmniGet 拡張機能でサポートされているメディアページではありません。"
   },
   "error_invalid_url_detail": {
-    "message": "動画、リール、投稿、再生リスト、またはコースの直接ページからもう一度お試しください。"
+    "message": "動画、リール、投稿、または再生リストの直接ページからもう一度お試しください。"
   },
   "error_launch_failed_title": {
     "message": "ブラウザから OmniGet を起動できませんでした"
@@ -155,9 +155,6 @@
   },
   "popup_get_app": {
     "message": "OmniGet を入手"
-  },
-  "popup_lbl_course": {
-    "message": "コースを OmniGet に送信"
   },
   "popup_lbl_playlist": {
     "message": "プレイリストを OmniGet に送信"
@@ -286,5 +283,23 @@
   },
   "popup_manifest_gone": {
     "message": "そのプレイリストは再読み込みされたページで見つかりました。ページを開き直してください"
+  },
+  "context_menu_download": {
+    "message": "OmniGet でダウンロード"
+  },
+  "context_menu_download_page": {
+    "message": "このページを OmniGet でダウンロード"
+  },
+  "context_menu_download_selection": {
+    "message": "選択範囲のリンクを OmniGet でダウンロード"
+  },
+  "popup_bridge_refused": {
+    "message": "OmniGet がリクエストを拒否しました。OmniGet の拡張機能設定を確認してください。"
+  },
+  "popup_link_handler_failed": {
+    "message": "ブラウザーが OmniGet のリンクを開けませんでした。OmniGet を起動してもう一度お試しください。"
+  },
+  "popup_sent_via_link": {
+    "message": "リンクで送信しました。何も開かない場合は OmniGet を起動してもう一度お試しください。"
   }
 }

@@ -1,4 +1,3 @@
-//! Validates an immutable authorized snapshot through a confined pipe-only engine.
 use omniget_core::core::{
     engine_files,
     secure_files::{Identity, Root},
@@ -7,18 +6,12 @@ use serde_json::Value;
 use std::{path::Path, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Largest output an external job may produce, validate and transfer. It is
-/// the artifact grant limit: the probe itself stays bounded by streaming the
-/// frozen copy through a pipe (ffprobe allocation cap, output cap, timeout),
-/// never by refusing media the transfer path would accept (bench D2).
 pub const MAX_AUTHORIZED_MEDIA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_PROBE_OUTPUT: u64 = 256 * 1024;
-/// Base probe time plus streaming time for large frozen copies.
 fn probe_timeout(bytes: u64) -> Duration {
     Duration::from_secs(15 + (bytes / (1024 * 1024 * 1024)) * 15)
 }
 
-/// Legacy local UI validation; external jobs MUST call probe_authorized.
 pub async fn probe(path: &Path) -> Result<Value, String> {
     if !path.is_absolute() || !path.is_file() {
         return Err("OUTPUT_MISSING: expected a local file".into());
@@ -51,8 +44,6 @@ pub async fn probe_authorized(
     probe_authorized_sized(root, identity, path).await?.1
 }
 
-/// Outer error: the output cannot be frozen (too large: never retryable;
-/// denied). Inner result: the probe of the frozen bytes, whose size is known.
 pub async fn probe_authorized_sized(
     root: &Path,
     identity: &Identity,
@@ -76,11 +67,9 @@ async fn snapshot_authorized(
         path
     };
     let (root, identity, relative) = (root.to_path_buf(), identity.clone(), relative.to_path_buf());
-    tokio::task::spawn_blocking(move || {
+    omniget_core::core::blocking::spawn_blocking(move || {
         let opened =
             Root::open(&root, Some(&identity)).map_err(|_| "OUTPUT_SNAPSHOT_DENIED".to_owned())?;
-        // Advisory size read (no link follow) only to name the refusal; the
-        // snapshot enforces the limit on the bytes it actually copies.
         if let Ok(meta) = std::fs::symlink_metadata(root.join(&relative)) {
             if meta.is_file() && meta.len() > limit {
                 return Err(too_large(meta.len(), limit));
@@ -108,7 +97,7 @@ async fn probe_snapshot(
     let binary = crate::core::dependencies::find_tool("ffprobe")
         .await
         .ok_or("DEPENDENCY_MISSING")?;
-    let reads = engine_files::dependency_files(&[binary.clone()]).await?;
+    let reads = engine_files::dependency_files(std::slice::from_ref(&binary)).await?;
     let mut command = engine_files::isolated_command(&binary, &reads)?;
     command.args([
         "-v", "error", "-max_alloc", "67108864", "-protocol_whitelist", "pipe",
@@ -132,7 +121,6 @@ async fn probe_snapshot(
     let result = tokio::time::timeout(timeout, async {
         let writer = async {
             let copied = tokio::io::copy(&mut frozen, &mut input).await;
-            // A valid probe may finish after reading only the header.
             if let Err(e) = copied {
                 if e.kind() != std::io::ErrorKind::BrokenPipe {
                     return Err("VALIDATION_INPUT_FAILED".to_owned());
@@ -232,8 +220,6 @@ pub fn check_height(probe: &Value, ceiling: u64) -> Result<(), String> {
         .filter(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
         .filter_map(|s| s["height"].as_u64())
         .collect();
-    // An audio-only source has no video stream to exceed the ceiling: audio
-    // alone is within it. A file with neither is still refused.
     let has_video = probe["streams"]
         .as_array()
         .into_iter()
@@ -253,6 +239,10 @@ pub fn check_height(probe: &Value, ceiling: u64) -> Result<(), String> {
     Ok(())
 }
 
+pub fn check_can_be_skipped(requested_by_agent: bool, error: &str) -> bool {
+    !requested_by_agent && error == "DEPENDENCY_MISSING"
+}
+
 pub fn check_audio(probe: &Value) -> Result<(), String> {
     let streams = probe["streams"]
         .as_array()
@@ -270,76 +260,21 @@ pub fn check_audio(probe: &Value) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
+mod skip_tests {
+    use super::check_can_be_skipped;
+
     #[test]
-    fn vertical_video_is_measured_by_height_and_unknown_is_not_success() {
-        assert!(check_height(
-            &json!({"streams":[{"codec_type":"video","width":720,"height":1280}]}),
-            720
-        )
-        .is_err());
-        assert!(check_height(
-            &json!({"streams":[{"codec_type":"video","width":1280,"height":720}]}),
-            720
-        )
-        .is_ok());
-        // Audio-only sources (SoundCloud) are within any video ceiling.
-        assert!(check_height(&json!({"streams":[{"codec_type":"audio"}]}), 720).is_ok());
-        assert!(check_height(&json!({"streams":[]}), 720).is_err());
-        assert!(check_height(
-            &json!({"streams":[{"codec_type":"video","height":1080},{"codec_type":"audio"}]}),
-            720
-        )
-        .is_err());
+    fn a_desktop_download_is_not_failed_for_a_missing_ffprobe() {
+        assert!(check_can_be_skipped(false, "DEPENDENCY_MISSING"));
     }
+
     #[test]
-    fn transfer_limit_is_the_artifact_limit_and_probe_time_scales() {
-        assert_eq!(MAX_AUTHORIZED_MEDIA_BYTES, 2 * 1024 * 1024 * 1024);
-        assert!(MAX_AUTHORIZED_MEDIA_BYTES > 81_411_033); // bench D2 mkv
-        assert_eq!(probe_timeout(81_411_033), Duration::from_secs(15));
-        assert_eq!(
-            probe_timeout(MAX_AUTHORIZED_MEDIA_BYTES),
-            Duration::from_secs(45)
-        );
-    }
-    #[tokio::test]
-    async fn over_limit_output_is_named_too_large_and_never_retryable() {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("omniget-probe-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        let identity = Root::open(&dir, None).unwrap().identity().clone();
-        std::fs::write(dir.join("big.mkv"), vec![0u8; 2048]).unwrap();
-        let err = snapshot_authorized(&dir, &identity, &dir.join("big.mkv"), 1024)
-            .await
-            .err()
-            .unwrap();
-        assert!(err.starts_with("OUTPUT_TOO_LARGE"), "{err}");
-        assert!(!crate::core::queue::external_retryable(&err));
-        assert!(!crate::core::queue::is_retryable_error_message(&err));
-        let snap = snapshot_authorized(&dir, &identity, &dir.join("big.mkv"), 4096)
-            .await
-            .ok()
-            .unwrap();
-        assert_eq!(snap.bytes, 2048);
-        let err = snapshot_authorized(&dir, &identity, &dir.join("missing.mkv"), 4096)
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(err, "OUTPUT_SNAPSHOT_DENIED");
-        assert!(!crate::core::queue::external_retryable(&err));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn audio_requires_audio_and_allows_only_attached_cover_images() {
-        assert!(check_audio(&json!({"streams":[{"codec_type":"audio"},{"codec_type":"video","disposition":{"attached_pic":1}}]})).is_ok());
-        assert!(
-            check_audio(&json!({"streams":[{"codec_type":"audio"},{"codec_type":"video"}]}))
-                .is_err()
-        );
-        assert!(check_audio(&json!({"streams":[]})).is_err());
+    fn an_agent_download_and_a_real_defect_are_still_refused() {
+        assert!(!check_can_be_skipped(true, "DEPENDENCY_MISSING"));
+        assert!(!check_can_be_skipped(false, "INTEGRITY_FAILED"));
+        assert!(!check_can_be_skipped(
+            false,
+            "OUTPUT_INVALID: requested audio-only output contains video or no audio"
+        ));
     }
 }

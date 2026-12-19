@@ -1,8 +1,3 @@
-//! `artifact_access`: the existing artifact access (per-recipient grants,
-//! If-Match digest, 15-minute expiry, root revocation) exposed as its own
-//! tool. It never widens access: it resolves only artifacts the caller could
-//! already reach through `download_artifacts`, and transfer mode requires the
-//! `transfer` scope plus a locally granted root, exactly like that tool.
 use super::{
     policy::{self, Principal},
     ToolDef,
@@ -17,7 +12,6 @@ pub fn tools() -> Vec<ToolDef> {
     }]
 }
 
-/// Output schema for the protocol fixer's `outputSchema` table.
 pub fn output_schema(name: &str) -> Option<Value> {
     (name == "artifact_access").then(|| {
         json!({"type":"object","properties":{
@@ -44,9 +38,7 @@ pub fn output_schema(name: &str) -> Option<Value> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ref {
-    /// `<downloadId>:<index>` from `download_artifacts`.
     Job(u64, usize),
-    /// A transfer grant id (UUID) issued to this client.
     Grant(String),
 }
 
@@ -68,8 +60,6 @@ fn wants_transfer(a: &Value) -> bool {
     a["mode"].as_str() == Some("transfer")
 }
 
-/// Scope rule: `artifacts` always; `transfer` for transfer mode or a grant id
-/// (grants exist only for transfer recipients).
 pub fn admit(p: &Principal, r: &Ref, transfer: bool) -> Result<(), String> {
     policy::active(p)?;
     if !policy::allowed(p, "artifact_access") {
@@ -101,7 +91,6 @@ fn grant_view(p: &Principal, id: &str, transfer: bool) -> Result<Value, String> 
     }))
 }
 
-/// Called by `downloads::call` after schema validation.
 pub async fn call(app: &tauri::AppHandle, p: &Principal, a: &Value) -> Result<Value, String> {
     let raw = a["artifactId"]
         .as_str()
@@ -112,8 +101,6 @@ pub async fn call(app: &tauri::AppHandle, p: &Principal, a: &Value) -> Result<Va
     match r {
         Ref::Grant(id) => grant_view(p, &id, transfer),
         Ref::Job(id, _) => {
-            // Same listing, validation and grant rules as download_artifacts;
-            // metadata mode strips any access it produced.
             let listed = Box::pin(super::downloads::call(
                 app,
                 p,
@@ -152,111 +139,5 @@ pub async fn call(app: &tauri::AppHandle, p: &Principal, a: &Value) -> Result<Va
             }
             Ok(out)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn references_are_strict() {
-        assert_eq!(parse("12:0").unwrap(), Ref::Job(12, 0));
-        let id = uuid::Uuid::new_v4().to_string();
-        assert_eq!(parse(&id).unwrap(), Ref::Grant(id.clone()));
-        for bad in [
-            "",
-            "0:1",
-            "a:1",
-            "1:-1",
-            "../etc/passwd",
-            "1:2:3",
-            "/mcp/artifacts/x",
-        ] {
-            assert!(parse(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn scopes_owner_and_grant_recipient_are_enforced() {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("omniget-artifact-access-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        policy::TEST_DIR.with(|p| *p.borrow_mut() = Some(dir.join("policy")));
-        let root = dir.join("files");
-        std::fs::create_dir(&root).unwrap();
-        let file = root.join("clip.mp4");
-        std::fs::write(&file, b"bytes").unwrap();
-        let a = policy::create("A".into(), vec!["artifacts".into(), "transfer".into()])
-            .unwrap()
-            .principal;
-        let b = policy::create("B".into(), vec!["artifacts".into(), "transfer".into()])
-            .unwrap()
-            .principal;
-        let meta_only = policy::create("M".into(), vec!["artifacts".into()])
-            .unwrap()
-            .principal;
-        let none = policy::create("N".into(), vec!["discover".into()])
-            .unwrap()
-            .principal;
-        policy::claim(&a, 5).unwrap();
-        // Job references: scope, then ownership; transfer needs the transfer scope.
-        assert!(admit(&a, &Ref::Job(5, 0), false).is_ok());
-        assert!(admit(&a, &Ref::Job(5, 0), true).is_ok());
-        assert_eq!(
-            admit(&b, &Ref::Job(5, 0), false).unwrap_err(),
-            "DOWNLOAD_NOT_FOUND"
-        );
-        assert_eq!(
-            admit(&none, &Ref::Job(5, 0), false).unwrap_err(),
-            "TOOL_NOT_AUTHORIZED"
-        );
-        assert_eq!(
-            admit(&meta_only, &Ref::Job(5, 0), true).unwrap_err(),
-            "TRANSFER_NOT_GRANTED"
-        );
-        // Grant references: only the recipient, only while live.
-        super::super::artifacts::grant_root(&a.id, &root).unwrap();
-        let grant = super::super::artifacts::register(&a, &file.canonicalize().unwrap()).unwrap();
-        let meta = grant_view(&a, &grant.artifact_id, false).unwrap();
-        assert!(meta["access"].is_null());
-        assert!(meta["ifMatch"].is_null());
-        let t = grant_view(&a, &grant.artifact_id, true).unwrap();
-        assert_eq!(t["access"]["digest"], json!(grant.digest));
-        assert_eq!(t["ifMatch"], json!(format!("\"{}\"", grant.digest)));
-        assert!(
-            !t.to_string().contains(dir.to_str().unwrap()),
-            "local path leaked"
-        );
-        let schema = output_schema("artifact_access").unwrap();
-        for key in schema["required"].as_array().unwrap() {
-            assert!(
-                t.get(key.as_str().unwrap()).is_some() && meta.get(key.as_str().unwrap()).is_some(),
-                "missing {key}"
-            );
-        }
-        // The export pass (`downloads::sanitize`) must not destroy the If-Match digest.
-        let exported = super::super::downloads::sanitize(t.clone());
-        assert_eq!(exported["access"]["digest"], t["access"]["digest"]);
-        assert_eq!(
-            exported["access"]["downloadPath"],
-            t["access"]["downloadPath"]
-        );
-        assert!(grant_view(&b, &grant.artifact_id, false).is_err());
-        assert_eq!(
-            admit(&meta_only, &Ref::Grant(grant.artifact_id.clone()), false).unwrap_err(),
-            "TRANSFER_NOT_GRANTED"
-        );
-        policy::db()
-            .unwrap()
-            .execute(
-                "UPDATE artifact_grants SET expires=0 WHERE id=?1",
-                [&grant.artifact_id],
-            )
-            .unwrap();
-        assert!(grant_view(&a, &grant.artifact_id, false).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

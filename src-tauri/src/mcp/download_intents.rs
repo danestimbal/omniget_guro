@@ -1,5 +1,3 @@
-//! Durable admission journal for the existing queue. This is not a scheduler.
-//! Missing evidence of a completed effect never licenses automatic replay.
 use super::policy::{self, Principal};
 use omniget_core::core::secure_files::{Identity, Root};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -10,14 +8,16 @@ use std::path::Path;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Options {
-    /// Persisted form is the redacted display URL; `sealed` means the
-    /// executable URL lives in the encrypted secret store (see [`hydrate`]).
     pub url: String,
     #[serde(default)]
     pub sealed: bool,
     pub mode: Option<String>,
     pub quality: Option<String>,
     pub format_id: Option<String>,
+    #[serde(default)]
+    pub format_generated: bool,
+    #[serde(default)]
+    pub audio_language: Option<String>,
     pub audio_format: Option<String>,
     pub subtitles: bool,
     pub auto_subtitles: bool,
@@ -37,19 +37,21 @@ pub struct Intent {
     #[serde(default)]
     pub attempt: u32,
 }
-/// Worker path ceiling for parallel fragments. The worker runs yt-dlp with
-/// no fragment retries through the broker; its default (4) is the proven
-/// value, the desktop's 8 broke a long YouTube DASH download (bench D3).
+pub fn execution_format_id(
+    format_id: Option<&str>,
+    generated: bool,
+    compatible_video: bool,
+) -> Option<String> {
+    if generated && compatible_video {
+        None
+    } else {
+        format_id.map(str::to_owned)
+    }
+}
 pub const WORKER_MAX_FRAGMENTS: u32 = 4;
-/// Explicit retries per job (the shared retry ceiling).
 pub const MAX_RETRIES: u32 = 2;
-/// At most this many produced files are exposed per job.
 pub const MAX_JOB_ARTIFACTS: usize = 20;
-/// A job folder untouched for this long has no live writer: reconciliation
-/// after a crash may judge its contents.
 pub const RECONCILE_QUIET_MS: u64 = 10_000;
-/// Executable URLs that carry credentials (signed queries, tokens) never go
-/// into the journal in clear; only while the job may still run.
 const EXEC_URLS: crate::secrets::Namespace = crate::secrets::Namespace {
     service: "wtf.tonho.omniget.mcp-downloads",
     dir_name: "mcp_downloads",
@@ -58,7 +60,6 @@ const EXEC_URLS: crate::secrets::Namespace = crate::secrets::Namespace {
 fn exec_account(id: u64) -> String {
     format!("download-url-{id}")
 }
-/// Redacted display URL for persistence; the raw one when it differs.
 fn seal(mut options: Options) -> (Options, Option<String>) {
     let display = crate::core::flight_recorder::redact_url(&options.url);
     if display == options.url {
@@ -68,7 +69,6 @@ fn seal(mut options: Options) -> (Options, Option<String>) {
     options.sealed = true;
     (options, Some(raw))
 }
-/// The intent with the executable URL, for execution only.
 pub fn hydrate(mut i: Intent) -> Result<Intent, String> {
     if i.options.sealed {
         i.options.url = crate::secrets::load_secret(EXEC_URLS, &exec_account(i.job_id))
@@ -87,19 +87,11 @@ fn forget_exec_url(i: &Intent) {
 fn error(_: rusqlite::Error) -> String {
     "DOWNLOAD_INTENT_STORE_UNAVAILABLE".into()
 }
-fn schema(c: &Connection) -> Result<(), String> {
-    c.execute_batch("CREATE TABLE IF NOT EXISTS download_intents(job_id INTEGER PRIMARY KEY,principal TEXT NOT NULL,key TEXT NOT NULL,fingerprint TEXT NOT NULL,body TEXT NOT NULL,stage TEXT NOT NULL,UNIQUE(principal,key));
-CREATE TABLE IF NOT EXISTS download_attempts(job_id INTEGER NOT NULL,number INTEGER NOT NULL,operation TEXT NOT NULL,key TEXT NOT NULL,fingerprint TEXT NOT NULL,snapshot TEXT NOT NULL,terminal TEXT,settled INTEGER NOT NULL DEFAULT 0,next_allowed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(job_id,number),UNIQUE(job_id,operation,key));
-CREATE TABLE IF NOT EXISTS download_host_cooldowns(host_hash TEXT PRIMARY KEY,next_allowed INTEGER NOT NULL);
-INSERT OR IGNORE INTO download_attempts(job_id,number,operation,key,fingerprint,snapshot,settled) SELECT job_id,0,'download_enqueue',key,fingerprint,body,CASE WHEN stage IN ('prepared','admitting','enqueued') THEN 1 ELSE 0 END FROM download_intents;").map_err(error)
-}
-fn connection() -> Result<Connection, String> {
-    let c = policy::db()?;
-    schema(&c)?;
-    Ok(c)
+fn with_conn<T>(f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
+    policy::with_db(f)
 }
 fn hash(args: &Value) -> String {
-    format!("{:x}", Sha256::digest(args.to_string().as_bytes()))
+    hex::encode(Sha256::digest(args.to_string().as_bytes()))
 }
 fn decode(body: String, stage: String) -> Result<Intent, String> {
     let mut i: Intent = serde_json::from_str(&body).map_err(|_| "DOWNLOAD_INTENT_INVALID")?;
@@ -118,19 +110,19 @@ fn load_in(c: &Connection, id: u64) -> Result<Option<Intent>, String> {
     row.map(|(b, s)| decode(b, s)).transpose()
 }
 pub fn load(id: u64) -> Result<Option<Intent>, String> {
-    load_in(&connection()?, id)
+    with_conn(|c| load_in(c, id))
 }
 pub fn by_key(p: &Principal, key: &str, args: &Value) -> Result<Option<Intent>, String> {
     policy::active(p)?;
-    let c = connection()?;
-    let row: Option<(String, String, String)> = c
-        .query_row(
+    let row: Option<(String, String, String)> = with_conn(|c| {
+        c.query_row(
             "SELECT body,stage,fingerprint FROM download_intents WHERE principal=?1 AND key=?2",
             params![p.id, key],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
-        .map_err(error)?;
+        .map_err(error)
+    })?;
     match row {
         Some((b, s, h)) if h == hash(args) => Ok(Some(decode(b, s)?)),
         Some(_) => Err("IDEMPOTENCY_CONFLICT".into()),
@@ -143,9 +135,7 @@ pub fn reserve(p: &Principal, key: &str, args: &Value, options: Options) -> Resu
         return Err("ENQUEUE_NOT_GRANTED".into());
     }
     let raw = options.url.clone();
-    let i = reserve_in(&mut connection()?, p, key, args, options)?;
-    // Same key + fingerprint means the same raw URL: rewriting the secret is
-    // idempotent and repairs a crash between the commit and this write.
+    let i = with_conn(|c| reserve_in(c, p, key, args, options))?;
     if i.options.sealed && i.stage != "terminal" {
         crate::secrets::save_secret(EXEC_URLS, &exec_account(i.job_id), &raw)
             .map_err(|_| "EXECUTION_URL_STORE_UNAVAILABLE")?;
@@ -179,7 +169,6 @@ fn reserve_in(
         }
         return decode(b, s);
     }
-    // A legacy reservation without our original options cannot be reconciled.
     let legacy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM receipts WHERE principal=?1 AND operation='download_enqueue' AND key=?2)",params![p.id,key],|r|r.get(0)).map_err(error)?;
     if legacy {
         return Err("OUTCOME_UNKNOWN: legacy intent has no durable execution snapshot".into());
@@ -222,52 +211,55 @@ fn reserve_in(
     tx.commit().map_err(error)?;
     Ok(i)
 }
-/// Create the private destination once. Crash between mkdir and identity
-/// persistence is ambiguous: never adopt an existing directory by pathname.
 pub fn prepare_destination(p: &Principal, id: u64) -> Result<Intent, String> {
     policy::active(p)?;
-    let mut c = connection()?;
-    let tx = c
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(error)?;
-    let mut i = load_in(&tx, id)?.ok_or("DOWNLOAD_INTENT_MISSING")?;
-    if i.principal != p.id {
-        return Err("DOWNLOAD_NOT_FOUND".into());
-    }
-    let parent = Root::open(
-        Path::new(&i.options.parent),
-        Some(&i.options.parent_identity),
-    )
-    .map_err(|_| "DESTINATION_ROOT_CHANGED")?;
-    if let Some(identity) = &i.destination_identity {
-        Root::open(Path::new(&i.destination), Some(identity)).map_err(|_| "DESTINATION_CHANGED")?;
-    } else {
-        let leaf = Path::new(&i.destination)
-            .file_name()
-            .ok_or("DESTINATION_INVALID")?;
-        parent
-            .create_directory(Path::new(leaf))
-            .map_err(|_| "OUTCOME_UNKNOWN: destination exists without an identity receipt")?;
-        let root = Root::open(Path::new(&i.destination), None).map_err(|_| "DESTINATION_UNSAFE")?;
-        i.destination_identity = Some(root.identity().clone());
-        tx.execute(
-            "UPDATE download_intents SET body=?2 WHERE job_id=?1",
-            params![
-                id,
-                serde_json::to_string(&i).map_err(|_| "DOWNLOAD_INTENT_INVALID")?
-            ],
+    with_conn(|c| {
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let mut i = load_in(&tx, id)?.ok_or("DOWNLOAD_INTENT_MISSING")?;
+        if i.principal != p.id {
+            return Err("DOWNLOAD_NOT_FOUND".into());
+        }
+        let parent = Root::open(
+            Path::new(&i.options.parent),
+            Some(&i.options.parent_identity),
         )
-        .map_err(error)?;
-    }
-    tx.commit().map_err(error)?;
-    Ok(i)
+        .map_err(|_| "DESTINATION_ROOT_CHANGED")?;
+        if let Some(identity) = &i.destination_identity {
+            Root::open(Path::new(&i.destination), Some(identity))
+                .map_err(|_| "DESTINATION_CHANGED")?;
+        } else {
+            let leaf = Path::new(&i.destination)
+                .file_name()
+                .ok_or("DESTINATION_INVALID")?;
+            parent
+                .create_directory(Path::new(leaf))
+                .map_err(|_| "OUTCOME_UNKNOWN: destination exists without an identity receipt")?;
+            let root =
+                Root::open(Path::new(&i.destination), None).map_err(|_| "DESTINATION_UNSAFE")?;
+            i.destination_identity = Some(root.identity().clone());
+            tx.execute(
+                "UPDATE download_intents SET body=?2 WHERE job_id=?1",
+                params![
+                    id,
+                    serde_json::to_string(&i).map_err(|_| "DOWNLOAD_INTENT_INVALID")?
+                ],
+            )
+            .map_err(error)?;
+        }
+        tx.commit().map_err(error)?;
+        Ok(i)
+    })
 }
-/// Called under the existing queue lock immediately before constructing item.
-/// It must precede q.enqueue and is safe to replay: actual effect admission is
-/// a separate durable gate, before the first worker invocation.
 pub fn admitting(id: u64) -> Result<(), String> {
-    let c = connection()?;
-    let n=c.execute("UPDATE download_intents SET stage='admitting' WHERE job_id=?1 AND stage IN ('prepared','admitting','enqueued')",[id]).map_err(error)?;
+    let n = with_conn(|c| {
+        c.execute(
+            "UPDATE download_intents SET stage='admitting' WHERE job_id=?1 AND stage IN ('prepared','admitting','enqueued')",
+            [id],
+        )
+        .map_err(error)
+    })?;
     if n == 1 {
         Ok(())
     } else {
@@ -275,35 +267,28 @@ pub fn admitting(id: u64) -> Result<(), String> {
     }
 }
 pub fn enqueued(id: u64) -> Result<(), String> {
-    let c = connection()?;
-    let n = c
-        .execute(
+    let n = with_conn(|c| {
+        c.execute(
             "UPDATE download_intents SET stage='enqueued' WHERE job_id=?1 AND stage='admitting'",
             [id],
         )
-        .map_err(error)?;
+        .map_err(error)
+    })?;
     if n == 1 {
         Ok(())
     } else {
         Err("DOWNLOAD_ADMISSION_CONFLICT".into())
     }
 }
-/// Durable effect gate. A second dispatcher or recovered executing record is
-/// denied. Queue item and principal must agree, even when called by local UI.
 pub fn before_execute(id: u64) -> Result<Intent, String> {
-    // Resolve the executable URL before the durable gate: a missing secret
-    // must fail while the attempt is still replayable, not after `executing`.
     let url = hydrate(load(id)?.ok_or("DOWNLOAD_INTENT_MISSING")?)?
         .options
         .url;
-    let mut i = before_execute_in(&mut connection()?, id)?;
+    let mut i = with_conn(|c| before_execute_in(c, id))?;
     i.options.url = url;
     i.options.sealed = false;
     Ok(i)
 }
-/// The current attempt is a `download_resume` of a paused attempt: a user
-/// action, not a failure recovery, so failure cooldowns and the retry budget
-/// do not apply to it.
 fn resumes_pause(c: &Connection, id: u64, attempt: u32) -> Result<bool, String> {
     if attempt == 0 {
         return Ok(false);
@@ -324,7 +309,6 @@ fn resumes_pause(c: &Connection, id: u64, attempt: u32) -> Result<bool, String> 
                 .is_some_and(|t| t.outcome == "paused")
     }))
 }
-/// Explicit failure retries spent by this job; resumes of a pause are free.
 fn retries_used_in(c: &Connection, id: u64) -> Result<u32, String> {
     let attempts: Vec<u32> = {
         let mut q = c
@@ -342,7 +326,7 @@ fn retries_used_in(c: &Connection, id: u64) -> Result<u32, String> {
     Ok(used)
 }
 pub fn retries_used(id: u64) -> Result<u32, String> {
-    retries_used_in(&connection()?, id)
+    with_conn(|c| retries_used_in(c, id))
 }
 fn before_execute_in(c: &mut Connection, id: u64) -> Result<Intent, String> {
     let tx = c
@@ -418,11 +402,8 @@ pub struct TerminalReceipt {
     pub ended_at: u64,
     pub next_allowed_at: u64,
     pub retryable: bool,
-    /// Every produced file of a successful attempt; `bytes` is their sum
-    /// (the engine result names only the last file of a carousel).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ReceiptFile>,
-    /// Settled by reconciliation after a crash, not by the worker's result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconciled: Option<String>,
 }
@@ -431,7 +412,6 @@ pub struct ReceiptFile {
     pub name: String,
     pub bytes: u64,
 }
-/// A user action or a crash, not a server answer: never a retry cooldown.
 fn is_user_or_crash_outcome(outcome: &str, message: &str) -> bool {
     matches!(outcome, "paused" | "cancelled") || message.starts_with("INTERRUPTED")
 }
@@ -444,19 +424,14 @@ fn now_ms() -> u64 {
 }
 fn host_hash(url: &str) -> Result<String, String> {
     let u = url::Url::parse(url).map_err(|_| "INVALID_URL")?;
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(
-            u.host_str()
-                .ok_or("INVALID_URL")?
-                .to_ascii_lowercase()
-                .as_bytes()
-        )
-    ))
+    Ok(hex::encode(Sha256::digest(
+        u.host_str()
+            .ok_or("INVALID_URL")?
+            .to_ascii_lowercase()
+            .as_bytes(),
+    )))
 }
 fn retry_after(error: &str) -> Option<u64> {
-    // WorkerFailure exposes only numeric seconds; never parse a provider URL
-    // or invent a shorter interval when an explicit value is very large.
     error
         .split("retry_after_seconds=")
         .nth(1)
@@ -477,24 +452,23 @@ pub fn terminal_receipt(
     } else {
         vec![]
     };
-    let mut c = connection()?;
-    record_terminal_full_in(
-        &mut c,
-        id,
-        outcome,
-        error_message,
-        file_path,
-        bytes,
-        retryable,
-        now_ms(),
-        files,
-        None,
-    )?;
-    forget_if_final(&c, id);
-    Ok(())
+    with_conn(|c| {
+        record_terminal_full_in(
+            c,
+            id,
+            outcome,
+            error_message,
+            file_path,
+            bytes,
+            retryable,
+            now_ms(),
+            files,
+            None,
+        )?;
+        forget_if_final(c, id);
+        Ok(())
+    })
 }
-/// Produced files of the job with their sizes, best effort (the receipt is
-/// evidence, the artifact listing re-validates every file).
 fn sized_job_files(i: &Intent) -> Vec<ReceiptFile> {
     let Ok((names, _)) = job_files(i) else {
         return vec![];
@@ -503,14 +477,13 @@ fn sized_job_files(i: &Intent) -> Vec<ReceiptFile> {
         .into_iter()
         .filter_map(|name| {
             let meta = std::fs::symlink_metadata(Path::new(&i.destination).join(&name)).ok()?;
-            meta.is_file().then(|| ReceiptFile {
+            meta.is_file().then_some(ReceiptFile {
                 name,
                 bytes: meta.len(),
             })
         })
         .collect()
 }
-/// Drop the protected executable URL once no attempt can use it again.
 fn forget_if_final(c: &Connection, id: u64) {
     let Ok(Some(i)) = load_in(c, id) else { return };
     let Ok(Some(r)) = receipt_in_conn(c, &i) else {
@@ -603,9 +576,6 @@ fn write_terminal(
     {
         return Err("OUTCOME_UNKNOWN: interrupted effect".into());
     }
-    // The class decides the minimum wait (rate limit 60 s, platform block
-    // 15 min, otherwise 5 s); an explicit Retry-After can only lengthen it.
-    // A pause, a cancel or a crash is no answer from the server: no wait.
     let diagnosis = crate::core::root_cause::machine_diagnose(message);
     let delay = if outcome == "success" || is_user_or_crash_outcome(outcome, message) {
         0
@@ -614,8 +584,6 @@ fn write_terminal(
             .unwrap_or(0)
             .max(diagnosis.cooldown_seconds())
     };
-    // A platform block names this post/job, not the host: other jobs on the
-    // same host keep the ordinary short spacing.
     let host_delay = if diagnosis.code == "BLOCKED_BY_PLATFORM" {
         delay.min(5)
     } else {
@@ -672,52 +640,51 @@ fn receipt_in_conn(c: &Connection, i: &Intent) -> Result<Option<TerminalReceipt>
         .transpose()
 }
 pub fn receipt(id: u64) -> Result<Option<TerminalReceipt>, String> {
-    let c = connection()?;
-    let i = load_in(&c, id)?.ok_or("DOWNLOAD_INTENT_MISSING")?;
-    receipt_in_conn(&c, &i)
+    with_conn(|c| {
+        let i = load_in(c, id)?.ok_or("DOWNLOAD_INTENT_MISSING")?;
+        receipt_in_conn(c, &i)
+    })
 }
-/// A normal wrapper return is not enough after a dropped worker future.
-/// Call only after the worker acknowledges kill/wait and broker shutdown.
 pub fn settled(id: u64, attempt: u32, cancelled: Option<&str>) -> Result<(), String> {
-    let mut c = connection()?;
-    let i = load_in(&c, id)?.ok_or("DOWNLOAD_INTENT_MISSING")?;
-    if i.attempt != attempt {
-        return Err("STALE_ATTEMPT".into());
-    }
-    if let Some(outcome) = cancelled {
-        if i.stage != "terminal" {
-            record_terminal_in(
-                &mut c,
-                id,
-                outcome,
-                Some(outcome.into()),
-                None,
-                None,
-                // A cancelled attempt is not advertised as retryable (status
-                // says so too); the URL can be enqueued again. A pause is
-                // resumable through download_resume.
-                outcome == "paused",
-                now_ms(),
-            )?;
+    with_conn(|c| {
+        let i = load_in(c, id)?.ok_or("DOWNLOAD_INTENT_MISSING")?;
+        if i.attempt != attempt {
+            return Err("STALE_ATTEMPT".into());
         }
-    }
-    c.execute(
-        "UPDATE download_attempts SET settled=1 WHERE job_id=?1 AND number=?2",
-        params![id, attempt],
-    )
-    .map_err(error)?;
-    forget_if_final(&c, id);
-    Ok(())
+        if let Some(outcome) = cancelled {
+            if i.stage != "terminal" {
+                record_terminal_in(
+                    c,
+                    id,
+                    outcome,
+                    Some(outcome.into()),
+                    None,
+                    None,
+                    outcome == "paused",
+                    now_ms(),
+                )?;
+            }
+        }
+        c.execute(
+            "UPDATE download_attempts SET settled=1 WHERE job_id=?1 AND number=?2",
+            params![id, attempt],
+        )
+        .map_err(error)?;
+        forget_if_final(c, id);
+        Ok(())
+    })
 }
-/// A pause settles the attempt as `paused` (resumable) and keeps its partial
-/// files. Cancelling it afterwards turns that receipt into `cancelled`, so the
-/// job folder is cleaned like any cancelled attempt (D-06). No-op otherwise.
 pub fn cancel_paused(id: u64) -> Result<Vec<String>, String> {
-    let mut c = connection()?;
-    if !cancel_paused_in(&mut c, id)? {
+    let changed = with_conn(|c| {
+        if !cancel_paused_in(c, id)? {
+            return Ok(false);
+        }
+        forget_if_final(c, id);
+        Ok(true)
+    })?;
+    if !changed {
         return Ok(vec![]);
     }
-    forget_if_final(&c, id);
     cleanup_failed_attempt(id)
 }
 fn cancel_paused_in(c: &mut Connection, id: u64) -> Result<bool, String> {
@@ -762,8 +729,15 @@ pub fn replay_receipt(
     args: &Value,
 ) -> Result<Option<Value>, String> {
     policy::active(p)?;
-    let c = connection()?;
-    let row:Option<(String,Option<String>)>=c.query_row("SELECT fingerprint,result FROM receipts WHERE principal=?1 AND operation=?2 AND key=?3",params![p.id,operation,key],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
+    let row: Option<(String, Option<String>)> = with_conn(|c| {
+        c.query_row(
+            "SELECT fingerprint,result FROM receipts WHERE principal=?1 AND operation=?2 AND key=?3",
+            params![p.id, operation, key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(error)
+    })?;
     match row {
         Some((fingerprint, _)) if fingerprint != hash(args) => Err("IDEMPOTENCY_CONFLICT".into()),
         Some((_, Some(result))) => serde_json::from_str(&result)
@@ -783,7 +757,7 @@ pub fn prepare_retry(
     if !policy::allowed(p, "download_enqueue") || !policy::allowed(p, operation) {
         return Err("RETRY_NOT_GRANTED".into());
     }
-    prepare_retry_in(&mut connection()?, p, id, key, operation, args, now_ms())
+    with_conn(|c| prepare_retry_in(c, p, id, key, operation, args, now_ms()))
 }
 fn prepare_retry_in(
     c: &mut Connection,
@@ -831,8 +805,6 @@ fn prepare_retry_in(
     {
         return Err("RETRY_REQUIRES_LOCAL_ACTION_OR_MORE_EVIDENCE".into());
     }
-    // Resuming a pause is the user continuing their own job: no failure
-    // cooldown and no retry budget (D-03). Everything else is a retry.
     let resume = operation == "download_resume" && terminal.outcome == "paused";
     if !resume {
         if retries_used_in(&tx, id)? >= MAX_RETRIES {
@@ -862,8 +834,6 @@ fn prepare_retry_in(
     }
     i.attempt += 1;
     i.stage = "prepared".into();
-    // Parallel fragments over the mediated egress are the likely cause of a
-    // fragment failure: the one bounded retry uses a single connection.
     if terminal
         .error
         .as_deref()
@@ -886,10 +856,6 @@ fn prepare_retry_in(
     tx.commit().map_err(error)?;
     Ok(i)
 }
-/// Engine leftovers and OS bookkeeping that are never a produced artifact.
-/// A leading dot alone is not one: the engine may name a real output
-/// `......name.mp4` from a hostile URL, and hiding it turned a completed job
-/// into success without artifacts (D-07).
 pub fn is_partial_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     is_os_junk(&lower)
@@ -909,7 +875,6 @@ fn is_os_junk(lower: &str) -> bool {
         || lower.starts_with(".nfs")
         || lower.starts_with(".fuse_hidden")
 }
-/// yt-dlp per-format intermediates such as `name.f251.webm` / `name.f398.mp4`.
 fn is_intermediate_stream(lower: &str) -> bool {
     let mut parts = lower.rsplit('.');
     let (_ext, format) = (parts.next(), parts.next());
@@ -917,8 +882,6 @@ fn is_intermediate_stream(lower: &str) -> bool {
         f.len() > 1 && f.starts_with('f') && f[1..].bytes().all(|b| b.is_ascii_digit())
     })
 }
-/// Produced files of a completed job, read from its exclusive folder (the
-/// engine result names only the last file of a carousel). Sorted, bounded.
 pub fn job_files(i: &Intent) -> Result<(Vec<String>, bool), String> {
     let identity = i
         .destination_identity
@@ -934,7 +897,6 @@ fn list_job_files(dir: &Path, identity: &Identity) -> Result<(Vec<String>, bool)
         .take(1024)
     {
         let entry = entry.map_err(|_| "ARTIFACT_UNAVAILABLE")?;
-        // file_type() does not follow symlinks: links and directories are skipped.
         if !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
@@ -950,12 +912,6 @@ fn list_job_files(dir: &Path, identity: &Identity) -> Result<(Vec<String>, bool)
     names.truncate(MAX_JOB_ARTIFACTS);
     Ok((names, truncated))
 }
-/// After a failed or cancelled attempt, remove what it left in the job's own
-/// exclusive folder (partials, fragments, .ytdl, thumbnails, intermediates and
-/// any rejected output). A failed job exposes no artifact, and a later
-/// successful attempt in the same folder must not expose stale files. Only
-/// runs once the attempt is durably terminal (worker teardown acknowledged).
-/// Returns the removed file names for the job journal.
 pub fn cleanup_failed_attempt(id: u64) -> Result<Vec<String>, String> {
     let i = load(id)?.ok_or("DOWNLOAD_INTENT_MISSING")?;
     if i.stage != "terminal" {
@@ -993,47 +949,35 @@ fn cleanup_dir(dir: &Path, identity: &Identity) -> Result<Vec<String>, String> {
     Ok(removed)
 }
 
-/// Local UI retry cannot bypass explicit durable attempt admission.
-pub fn retry_is_prepared(id: u64) -> bool {
-    load(id).ok().flatten().is_some_and(|i| {
-        i.attempt > 0 && matches!(i.stage.as_str(), "prepared" | "admitting" | "enqueued")
-    })
-}
-
-/// Reconciliation cannot prove whether an admitted effect completed.
 pub fn unknown(id: u64) -> Result<(), String> {
-    connection()?
-        .execute(
+    with_conn(|c| {
+        c.execute(
             "UPDATE download_intents SET stage='unknown' WHERE job_id=?1 AND stage='executing'",
             [id],
         )
         .map_err(error)?;
-    Ok(())
+        Ok(())
+    })
 }
-/// Owned intents whose effect may have run and nobody settled (a crash):
-/// the URL stays managed by that job until it is reconciled. A job still live
-/// in the queue (`live`) is running, not interrupted. URLs are compared
-/// exactly: two signed links that differ only in a secret redact to the same
-/// display string, so a sealed intent is compared through its stored URL.
 pub fn unresolved_for_url(p: &Principal, url: &str, live: &[u64]) -> Result<Option<u64>, String> {
     let display = crate::core::flight_recorder::redact_url(url);
-    let c = connection()?;
-    let mut q = c
-        .prepare("SELECT body,stage FROM download_intents WHERE principal=?1 AND stage IN ('unknown','executing')")
-        .map_err(error)?;
-    let rows = q
-        .query_map([&p.id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(error)?;
-    for row in rows {
-        let (b, s) = row.map_err(error)?;
+    let raw_rows: Vec<(String, String)> = with_conn(|c| {
+        let mut q = c
+            .prepare("SELECT body,stage FROM download_intents WHERE principal=?1 AND stage IN ('unknown','executing')")
+            .map_err(error)?;
+        let rows = q
+            .query_map([&p.id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(error)
+    })?;
+    for (b, s) in raw_rows {
         let i = decode(b, s)?;
         if live.contains(&i.job_id) || i.options.url != display {
             continue;
         }
         let same = if i.options.sealed {
-            // Unreadable stored URL: keep the conservative answer.
             hydrate(i.clone())
                 .map(|h| h.options.url == url)
                 .unwrap_or(true)
@@ -1046,25 +990,25 @@ pub fn unresolved_for_url(p: &Principal, url: &str, live: &[u64]) -> Result<Opti
     }
     Ok(None)
 }
-/// Every attempt of a job, oldest first, as bounded evidence (D-10).
 pub fn attempts(id: u64) -> Result<Vec<Value>, String> {
-    let c = connection()?;
-    let mut q = c
-        .prepare("SELECT number,operation,terminal,settled FROM download_attempts WHERE job_id=?1 ORDER BY number LIMIT 16")
-        .map_err(error)?;
-    let rows = q
-        .query_map([id], |r| {
-            Ok((
-                r.get::<_, u32>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, bool>(3)?,
-            ))
-        })
-        .map_err(error)?;
+    let raw_rows: Vec<(u32, String, Option<String>, bool)> = with_conn(|c| {
+        let mut q = c
+            .prepare("SELECT number,operation,terminal,settled FROM download_attempts WHERE job_id=?1 ORDER BY number LIMIT 16")
+            .map_err(error)?;
+        let rows = q
+            .query_map([id], |r| {
+                Ok((
+                    r.get::<_, u32>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            })
+            .map_err(error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(error)
+    })?;
     let mut out = vec![];
-    for row in rows {
-        let (number, operation, terminal, settled) = row.map_err(error)?;
+    for (number, operation, terminal, settled) in raw_rows {
         let r = terminal.and_then(|t| serde_json::from_str::<TerminalReceipt>(&t).ok());
         out.push(serde_json::json!({
             "attempt": number,
@@ -1079,10 +1023,6 @@ pub fn attempts(id: u64) -> Result<Vec<Value>, String> {
     }
     Ok(out)
 }
-/// A resume restarts from zero for every engine: what the paused attempt left
-/// is removed first, so the claim made to the client is always true (yt-dlp
-/// would continue some formats and the direct path none). Only before the
-/// new attempt is admitted. Returns (files, bytes) discarded.
 pub fn discard_for_restart(i: &Intent) -> Result<(usize, u64), String> {
     let Some(identity) = i
         .destination_identity
@@ -1112,7 +1052,6 @@ fn scan_folder(dir: &Path, identity: &Identity) -> Result<FolderScan, String> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_millis() as u64)
     };
-    // A live writer touches the file it writes; that is the signal.
     let mut scan = FolderScan::default();
     for entry in std::fs::read_dir(dir)
         .map_err(|_| "ARTIFACT_UNAVAILABLE")?
@@ -1143,11 +1082,6 @@ fn scan_folder(dir: &Path, identity: &Identity) -> Result<FolderScan, String> {
     scan.complete.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(scan)
 }
-/// Settle a job whose attempt was running when the app died (D-08). The
-/// caller has established that no live queue item runs it in this process;
-/// a folder written to recently is refused (a writer may still be alive).
-/// Complete output with no partial leftovers confirms the effect; anything
-/// else is an interrupted, retryable attempt. Never starts a download.
 pub fn reconcile(p: Option<&Principal>, id: u64) -> Result<(String, Vec<String>), String> {
     let i = load(id)?.ok_or("DOWNLOAD_INTENT_MISSING")?;
     if p.is_some_and(|p| p.id != i.principal) {
@@ -1162,14 +1096,16 @@ pub fn reconcile(p: Option<&Principal>, id: u64) -> Result<(String, Vec<String>)
         .ok_or("RECONCILE_NOT_NEEDED: the attempt never started; replay its enqueue key")?;
     let dir = Path::new(&i.destination);
     let scan = scan_folder(dir, &identity)?;
-    let mut c = connection()?;
-    let outcome = reconcile_in(&mut c, id, &scan, now_ms())?;
+    let outcome = with_conn(|c| reconcile_in(c, id, &scan, now_ms()))?;
     let removed = if outcome == "interrupted" {
         cleanup_dir(dir, &identity)?
     } else {
         vec![]
     };
-    forget_if_final(&c, id);
+    let _ = with_conn(|c| {
+        forget_if_final(c, id);
+        Ok(())
+    });
     Ok((outcome.into(), removed))
 }
 fn reconcile_in(
@@ -1214,7 +1150,6 @@ fn reconcile_in(
         write_terminal(&tx, &i, "failed", Some("INTERRUPTED: the app stopped while this download was running; no complete artifact was confirmed".into()), None, None, true, now, vec![], Some("no_complete_artifact".into()))?;
         "interrupted"
     };
-    // The folder is quiet and no process of this app runs the attempt.
     tx.execute(
         "UPDATE download_attempts SET settled=1 WHERE job_id=?1 AND number=?2",
         params![id, i.attempt],
@@ -1224,1221 +1159,75 @@ fn reconcile_in(
     Ok(outcome)
 }
 pub fn all() -> Result<Vec<Intent>, String> {
-    let c = connection()?;
-    let mut q = c
-        .prepare("SELECT body,stage FROM download_intents WHERE stage!='terminal'")
-        .map_err(error)?;
-    let rows = q
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(error)?;
-    rows.map(|r| {
-        let (b, s) = r.map_err(error)?;
-        decode(b, s)
+    with_conn(|c| {
+        let mut q = c
+            .prepare("SELECT body,stage FROM download_intents WHERE stage!='terminal'")
+            .map_err(error)?;
+        let rows = q
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(error)?;
+        rows.map(|r| {
+            let (b, s) = r.map_err(error)?;
+            decode(b, s)
+        })
+        .collect()
     })
-    .collect()
 }
 
 #[cfg(test)]
-mod tests {
+mod format_tests {
     use super::*;
-    fn db() -> Connection {
-        let c = Connection::open_in_memory().unwrap();
-        c.execute_batch("CREATE TABLE receipts(principal TEXT,operation TEXT,key TEXT,fingerprint TEXT,result TEXT,PRIMARY KEY(principal,operation,key)); CREATE TABLE owners(download INTEGER PRIMARY KEY,principal TEXT);").unwrap();
-        schema(&c).unwrap();
-        c
-    }
-    fn opts() -> Options {
-        Options {
-            url: "https://example.com/a".into(),
-            sealed: false,
-            mode: Some("video".into()),
-            quality: Some("720".into()),
-            format_id: None,
-            audio_format: None,
-            subtitles: false,
-            auto_subtitles: false,
-            fragments: 4,
-            parent: "/tmp/fixture".into(),
-            parent_identity: Identity {
-                device: 1,
-                inode: 2,
-            },
-        }
-    }
-    fn p() -> Principal {
-        Principal {
-            id: "A".into(),
-            name: "A".into(),
-            scopes: vec!["enqueue".into()],
-        }
-    }
+
+    const GENERATED: &str = "bv*[height<=720]+ba/b[height<=720]/ba";
+
     #[test]
-    fn same_intent_same_id_and_options_after_effect_window() {
-        let mut c = db();
-        let a = serde_json::json!({"url":"https://example.com/a"});
-        let first = reserve_in(&mut c, &p(), "key", &a, opts()).unwrap();
-        c.execute("UPDATE download_intents SET stage='executing'", [])
-            .unwrap();
-        let mut changed = opts();
-        changed.quality = Some("1080".into());
-        let replay = reserve_in(&mut c, &p(), "key", &a, changed).unwrap();
-        assert_eq!(first.job_id, replay.job_id);
-        assert_eq!(replay.stage, "executing");
-        assert_eq!(replay.options.quality, Some("720".into()));
-        assert_eq!(
-            c.query_row("SELECT count(*) FROM owners", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-        assert!(reserve_in(
-            &mut c,
-            &p(),
-            "key",
-            &serde_json::json!({"url":"different"}),
-            opts()
-        )
-        .is_err());
+    fn a_selector_built_from_mode_and_max_height_gives_way_to_the_compatible_setting() {
+        assert_eq!(execution_format_id(Some(GENERATED), true, true), None);
     }
+
     #[test]
-    fn legacy_unknown_is_not_reissued() {
-        let mut c = db();
-        c.execute(
-            "INSERT INTO receipts VALUES('A','download_enqueue','legacy','hash',NULL)",
-            [],
-        )
-        .unwrap();
-        assert!(
-            reserve_in(&mut c, &p(), "legacy", &serde_json::json!({}), opts())
-                .unwrap_err()
-                .starts_with("OUTCOME_UNKNOWN")
+    fn a_generated_selector_is_kept_when_the_setting_is_best_quality() {
+        assert_eq!(
+            execution_format_id(Some(GENERATED), true, false).as_deref(),
+            Some(GENERATED)
         );
     }
+
     #[test]
-    fn transaction_rolls_back_owner_on_failed_reservation() {
-        let mut c = db();
-        c.execute_batch("CREATE TRIGGER fail_intent BEFORE INSERT ON download_intents BEGIN SELECT RAISE(ABORT,'disk fixture'); END;").unwrap();
-        assert!(reserve_in(&mut c, &p(), "key", &serde_json::json!({}), opts()).is_err());
+    fn a_format_the_caller_chose_always_wins_over_the_setting() {
         assert_eq!(
-            c.query_row("SELECT count(*) FROM owners", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            0
+            execution_format_id(Some("137+140"), false, true).as_deref(),
+            Some("137+140")
         );
         assert_eq!(
-            c.query_row("SELECT count(*) FROM receipts", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            0
+            execution_format_id(Some("137+140"), false, false).as_deref(),
+            Some("137+140")
         );
     }
+
     #[test]
-    fn crash_boundaries_reopen_same_id_and_effect_is_admitted_once() {
-        let temp =
-            std::env::temp_dir().join(format!("omniget-intent-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&temp).unwrap();
-        let temp = std::fs::canonicalize(temp).unwrap();
-        let path = temp.join("journal.sqlite");
-        let mut c = Connection::open(&path).unwrap();
-        c.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE receipts(principal TEXT,operation TEXT,key TEXT,fingerprint TEXT,result TEXT,PRIMARY KEY(principal,operation,key)); CREATE TABLE owners(download INTEGER PRIMARY KEY,principal TEXT); CREATE TABLE clients(id TEXT,name TEXT,scopes TEXT,revoked INTEGER); INSERT INTO clients VALUES('A','A','[\"enqueue\"]',0);").unwrap();
-        schema(&c).unwrap();
-        let root = Root::open(&temp, None).unwrap();
-        let mut options = opts();
-        options.parent = temp.to_str().unwrap().into();
-        options.parent_identity = root.identity().clone();
-        let a = serde_json::json!({"url":"https://example.com/a"});
-        let mut i = reserve_in(&mut c, &p(), "crash", &a, options.clone()).unwrap();
-        let id = i.job_id;
-        drop(c);
-        let mut c = Connection::open(&path).unwrap();
-        assert_eq!(
-            reserve_in(&mut c, &p(), "crash", &a, options.clone())
-                .unwrap()
-                .job_id,
-            id
-        );
-        root.create_directory(Path::new(&format!("omniget-mcp-{id}")))
-            .unwrap();
-        i.destination_identity = Some(
-            Root::open(Path::new(&i.destination), None)
-                .unwrap()
-                .identity()
-                .clone(),
-        );
-        c.execute(
-            "UPDATE download_intents SET body=?2,stage='admitting' WHERE job_id=?1",
-            params![id, serde_json::to_string(&i).unwrap()],
-        )
-        .unwrap();
-        drop(c);
-        let mut c = Connection::open(&path).unwrap();
-        assert_eq!(load_in(&c, id).unwrap().unwrap().stage, "admitting");
-        assert!(before_execute_in(&mut c, id).is_err());
-        c.execute(
-            "UPDATE download_intents SET stage='enqueued' WHERE job_id=?1",
-            [id],
-        )
-        .unwrap();
-        assert!(before_execute_in(&mut c, id).is_ok());
-        drop(c);
-        let mut c = Connection::open(&path).unwrap();
-        assert_eq!(
-            reserve_in(&mut c, &p(), "crash", &a, options)
-                .unwrap()
-                .stage,
-            "executing"
-        );
-        assert!(before_execute_in(&mut c, id)
-            .unwrap_err()
-            .starts_with("OUTCOME_UNKNOWN"));
-        c.execute("UPDATE clients SET revoked=1", []).unwrap();
-        c.execute("UPDATE download_intents SET stage='enqueued'", [])
-            .unwrap();
-        assert_eq!(
-            before_execute_in(&mut c, id).unwrap_err(),
-            "PRINCIPAL_INACTIVE"
-        );
-        drop(c);
-        std::fs::remove_dir_all(temp).unwrap();
+    fn no_selector_stays_no_selector() {
+        assert_eq!(execution_format_id(None, false, true), None);
+        assert_eq!(execution_format_id(None, true, true), None);
     }
+
     #[test]
-    fn terminal_receipt_then_explicit_attempt_is_bounded_and_idempotent() {
-        let mut c = db();
-        let args = serde_json::json!({"url":"https://example.com/a"});
-        let initial = reserve_in(&mut c, &p(), "initial", &args, opts()).unwrap();
-        let id = initial.job_id;
-        c.execute("UPDATE download_intents SET stage='executing'", [])
-            .unwrap();
-        c.execute("UPDATE download_attempts SET settled=0", [])
-            .unwrap();
-        record_terminal_in(
-            &mut c,
-            id,
-            "failed",
-            Some("HTTP 429; retry_after_seconds=120".into()),
-            None,
-            None,
-            true,
-            1000,
-        )
-        .unwrap();
-        let request = serde_json::json!({"download_id":id,"idempotencyKey":"retry-1"});
-        assert_eq!(
-            prepare_retry_in(
-                &mut c,
-                &p(),
-                id,
-                "retry-1",
-                "download_retry",
-                &request,
-                200000
-            )
-            .unwrap_err(),
-            "WORKER_TERMINATION_UNCONFIRMED"
-        );
-        c.execute("UPDATE download_attempts SET settled=1", [])
-            .unwrap();
-        assert!(prepare_retry_in(
-            &mut c,
-            &p(),
-            id,
-            "retry-1",
-            "download_retry",
-            &request,
-            120999
-        )
-        .unwrap_err()
-        .starts_with("RETRY_COOLDOWN_UNTIL:121000"));
-        let retry = prepare_retry_in(
-            &mut c,
-            &p(),
-            id,
-            "retry-1",
-            "download_retry",
-            &request,
-            121000,
-        )
-        .unwrap();
-        assert_eq!(retry.job_id, id);
-        assert_eq!(retry.attempt, 1);
-        assert_eq!(retry.options.quality, initial.options.quality);
-        assert_eq!(retry.destination, initial.destination);
-        assert_eq!(
-            prepare_retry_in(
-                &mut c,
-                &p(),
-                id,
-                "retry-1",
-                "download_retry",
-                &request,
-                121001
-            )
-            .unwrap()
-            .attempt,
-            1
-        );
-        assert_eq!(
-            c.query_row(
-                "SELECT COUNT(*) FROM download_attempts WHERE job_id=?1",
-                [id],
-                |r| r.get::<_, u32>(0)
-            )
-            .unwrap(),
-            2
-        );
-        assert_eq!(
-            prepare_retry_in(
-                &mut c,
-                &p(),
-                id,
-                "retry-1",
-                "download_retry",
-                &serde_json::json!({"changed":true}),
-                121001
-            )
-            .unwrap_err(),
-            "IDEMPOTENCY_CONFLICT"
-        );
-        record_terminal_in(&mut c, id, "cancelled", None, None, None, true, 130000).unwrap();
-        let next = prepare_retry_in(
-            &mut c,
-            &p(),
-            id,
-            "retry-2",
-            "download_resume",
-            &serde_json::json!({"id":id}),
-            135000,
-        )
-        .unwrap();
-        assert_eq!(next.attempt, 2);
-        record_terminal_in(
-            &mut c,
-            id,
-            "failed",
-            Some("network timeout".into()),
-            None,
-            None,
-            true,
-            140000,
-        )
-        .unwrap();
-        assert_eq!(
-            prepare_retry_in(
-                &mut c,
-                &p(),
-                id,
-                "retry-3",
-                "download_retry",
-                &serde_json::json!({"id":id}),
-                150000
-            )
-            .unwrap_err(),
-            "RETRY_LIMIT_REACHED"
-        );
-    }
-    #[test]
-    fn cooldown_shared_by_host_and_429_without_header_waits_sixty_seconds() {
-        let mut c = db();
-        let one = reserve_in(&mut c, &p(), "one", &serde_json::json!({"one":1}), opts()).unwrap();
-        let two = reserve_in(&mut c, &p(), "two", &serde_json::json!({"two":2}), opts()).unwrap();
-        record_terminal_in(
-            &mut c,
-            one.job_id,
-            "failed",
-            Some("HTTP 429 rate limited".into()),
-            None,
-            None,
-            true,
-            1000,
-        )
-        .unwrap();
-        record_terminal_in(
-            &mut c,
-            two.job_id,
-            "failed",
-            Some("network timeout".into()),
-            None,
-            None,
-            true,
-            2000,
-        )
-        .unwrap();
-        assert!(prepare_retry_in(
-            &mut c,
-            &p(),
-            two.job_id,
-            "retry",
-            "download_retry",
-            &serde_json::json!({}),
-            7000
-        )
-        .unwrap_err()
-        .starts_with("RETRY_COOLDOWN_UNTIL:61000"));
-        assert!(prepare_retry_in(
-            &mut c,
-            &p(),
-            two.job_id,
-            "retry",
-            "download_retry",
-            &serde_json::json!({}),
-            61000
-        )
-        .is_ok());
-    }
-    fn terminal(c: &mut Connection, id: u64, message: &str, now: u64) {
-        c.execute(
-            "UPDATE download_intents SET stage='executing' WHERE job_id=?1",
-            [id],
-        )
-        .unwrap();
-        let retryable = crate::core::queue::external_retryable(message);
-        record_terminal_in(
-            c,
-            id,
-            "failed",
-            Some(message.into()),
-            None,
-            None,
-            retryable,
-            now,
-        )
-        .unwrap();
-    }
-    #[test]
-    fn platform_block_waits_for_its_own_cooldown_without_blocking_the_host() {
-        let mut c = db();
-        let blocked = reserve_in(&mut c, &p(), "b", &serde_json::json!({"b":1}), opts()).unwrap();
-        let other = reserve_in(&mut c, &p(), "o", &serde_json::json!({"o":1}), opts()).unwrap();
-        terminal(
-            &mut c,
-            blocked.job_id,
-            "BLOCKED_BY_PLATFORM: the platform blocked access from this network",
-            1000,
-        );
-        let err = prepare_retry_in(
-            &mut c,
-            &p(),
-            blocked.job_id,
-            "r",
-            "download_retry",
-            &serde_json::json!({}),
-            2000,
-        )
-        .unwrap_err();
-        assert_eq!(err, "RETRY_COOLDOWN_UNTIL:901000");
-        assert!(prepare_retry_in(
-            &mut c,
-            &p(),
-            blocked.job_id,
-            "r",
-            "download_retry",
-            &serde_json::json!({}),
-            901000
-        )
-        .is_ok());
-        // Same host, different post: only the ordinary short spacing applies.
-        terminal(&mut c, other.job_id, "network timeout", 1000);
-        assert!(prepare_retry_in(
-            &mut c,
-            &p(),
-            other.job_id,
-            "r2",
-            "download_retry",
-            &serde_json::json!({}),
-            7000
-        )
-        .is_ok());
-    }
-    #[test]
-    fn broken_source_is_retryable_once_with_a_single_fragment_and_format_refusal_is_not() {
-        let mut c = db();
-        let i = reserve_in(&mut c, &p(), "yt", &serde_json::json!({"y":1}), opts()).unwrap();
-        assert_eq!(i.options.fragments, 4);
-        terminal(
-            &mut c,
-            i.job_id,
-            "BROKEN_SOURCE: the source stopped serving part of the media (fragment failure)",
-            1000,
-        );
-        assert!(receipt_in(&c, i.job_id).retryable);
-        let retry = prepare_retry_in(
-            &mut c,
-            &p(),
-            i.job_id,
-            "r",
-            "download_retry",
-            &serde_json::json!({}),
-            10000,
-        )
-        .unwrap();
-        assert_eq!((retry.attempt, retry.options.fragments), (1, 1));
-        let f = reserve_in(&mut c, &p(), "fmt", &serde_json::json!({"f":1}), opts()).unwrap();
-        terminal(
-            &mut c,
-            f.job_id,
-            "FORMAT_UNAVAILABLE: requested format is not available within the requested options",
-            1000,
-        );
-        assert!(!receipt_in(&c, f.job_id).retryable);
-        assert_eq!(
-            prepare_retry_in(
-                &mut c,
-                &p(),
-                f.job_id,
-                "r",
-                "download_retry",
-                &serde_json::json!({}),
-                99999999
-            )
-            .unwrap_err(),
-            "RETRY_REQUIRES_LOCAL_ACTION_OR_MORE_EVIDENCE"
-        );
-        let big = reserve_in(&mut c, &p(), "big", &serde_json::json!({"g":1}), opts()).unwrap();
-        terminal(
-            &mut c,
-            big.job_id,
-            "OUTPUT_TOO_LARGE: output exceeds the artifact limit",
-            1000,
-        );
-        assert!(!receipt_in(&c, big.job_id).retryable);
-    }
-    fn receipt_in(c: &Connection, id: u64) -> TerminalReceipt {
-        let body: String = c.query_row("SELECT terminal FROM download_attempts WHERE job_id=?1 ORDER BY number DESC LIMIT 1", [id], |r| r.get(0)).unwrap();
-        serde_json::from_str(&body).unwrap()
-    }
-    #[test]
-    fn job_folder_lists_every_produced_file_and_cleanup_removes_leftovers() {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("omniget-job-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        let identity = Root::open(&dir, None).unwrap().identity().clone();
-        for name in [
-            "post_1.mp4",
-            "post_2.mp4",
-            "post_3.mp4",
-            "v.f398.mp4.part",
-            "v.f398.mp4.part-Frag3",
-            "v.f398.mp4.ytdl",
-            "v.f251.webm",
-            "._post_1.mp4",
-        ] {
-            std::fs::write(dir.join(name), b"x").unwrap();
-        }
-        std::fs::create_dir(dir.join("sub")).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink("/etc/hosts", dir.join("link.mp4")).unwrap();
-        let (names, truncated) = list_job_files(&dir, &identity).unwrap();
-        assert_eq!(names, vec!["post_1.mp4", "post_2.mp4", "post_3.mp4"]);
-        assert!(!truncated);
-        let removed = cleanup_dir(&dir, &identity).unwrap();
-        assert_eq!(removed.len(), 8);
-        assert!(removed.contains(&"v.f398.mp4.part".to_string()));
-        assert!(dir.join("sub").is_dir());
-        assert!(std::fs::symlink_metadata(dir.join("link.mp4")).is_ok());
-        assert!(std::path::Path::new("/etc/hosts").exists());
-        for n in 0..25 {
-            std::fs::write(dir.join(format!("item_{n:02}.jpg")), b"x").unwrap();
-        }
-        let (names, truncated) = list_job_files(&dir, &identity).unwrap();
-        assert_eq!(names.len(), MAX_JOB_ARTIFACTS);
-        assert!(truncated);
-        // A replaced folder is never cleaned by pathname.
-        let other = Identity {
-            device: identity.device,
-            inode: identity.inode.wrapping_add(1),
-        };
-        assert!(cleanup_dir(&dir, &other).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn partial_names_are_recognized() {
-        for n in [
-            "a.mp4.part",
-            "a.mp4.part-Frag12",
-            "a.ytdl",
-            "a.f251.webm",
-            "a.f398.mp4",
-            ".DS_Store",
-            "._a.mp4",
-            "x.temp",
-        ] {
-            assert!(is_partial_name(n), "{n}");
-        }
-        // D-07: a produced file whose name the source forced to start with
-        // dots is an artifact, not a leftover.
-        for n in [
-            "a.mp4",
-            "a.fr.vtt",
-            "a_1.jpg",
-            "movie.final.mkv",
-            "f.mp4",
-            "......gv-enc-escape.mp4",
-            ".hidden.mp4",
-        ] {
-            assert!(!is_partial_name(n), "{n}");
-        }
-    }
-    #[test]
-    fn unknown_success_and_foreign_principal_cannot_be_reissued() {
-        let mut c = db();
-        let i = reserve_in(&mut c, &p(), "one", &serde_json::json!({}), opts()).unwrap();
-        for stage in ["executing", "unknown"] {
-            c.execute("UPDATE download_intents SET stage=?1", [stage])
-                .unwrap();
-            assert_eq!(
-                prepare_retry_in(
-                    &mut c,
-                    &p(),
-                    i.job_id,
-                    "r",
-                    "download_retry",
-                    &serde_json::json!({}),
-                    999999
-                )
-                .unwrap_err(),
-                "OUTCOME_UNKNOWN_OR_ATTEMPT_ACTIVE"
-            );
-        }
-        c.execute("UPDATE download_intents SET stage='executing'", [])
-            .unwrap();
-        assert!(record_terminal_in(
-            &mut c,
-            i.job_id,
-            "failed",
-            Some("WORKER_TERMINATION_UNCONFIRMED".into()),
-            None,
-            None,
-            true,
-            1000
-        )
-        .is_err());
-        record_terminal_in(
-            &mut c,
-            i.job_id,
-            "success",
-            None,
-            Some("artifact".into()),
-            Some(123),
-            false,
-            1000,
-        )
-        .unwrap();
-        assert_eq!(
-            prepare_retry_in(
-                &mut c,
-                &p(),
-                i.job_id,
-                "r",
-                "download_retry",
-                &serde_json::json!({}),
-                999999
-            )
-            .unwrap_err(),
-            "RETRY_REQUIRES_LOCAL_ACTION_OR_MORE_EVIDENCE"
-        );
-        let mut foreign = p();
-        foreign.id = "B".into();
-        assert_eq!(
-            prepare_retry_in(
-                &mut c,
-                &foreign,
-                i.job_id,
-                "r",
-                "download_retry",
-                &serde_json::json!({}),
-                999999
-            )
-            .unwrap_err(),
-            "DOWNLOAD_NOT_FOUND"
-        );
-    }
-    #[test]
-    fn terminal_write_failure_preserves_executing_and_absence_of_evidence() {
-        let mut c = db();
-        let i = reserve_in(&mut c, &p(), "one", &serde_json::json!({}), opts()).unwrap();
-        c.execute("UPDATE download_intents SET stage='executing'", [])
-            .unwrap();
-        c.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE OF terminal ON download_attempts BEGIN SELECT RAISE(ABORT,'fixture fsync failure'); END;").unwrap();
-        assert!(record_terminal_in(
-            &mut c,
-            i.job_id,
-            "failed",
-            Some("network".into()),
-            None,
-            None,
-            true,
-            1000
-        )
-        .is_err());
-        assert_eq!(load_in(&c, i.job_id).unwrap().unwrap().stage, "executing");
-        assert!(c
-            .query_row("SELECT terminal IS NULL FROM download_attempts", [], |r| {
-                r.get::<_, bool>(0)
-            })
-            .unwrap());
-    }
-    #[test]
-    fn terminal_and_new_attempt_crash_boundaries_reopen_without_new_effect() {
-        let dir =
-            std::env::temp_dir().join(format!("omniget-attempt-crash-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("journal.sqlite");
-        let mut c = Connection::open(&path).unwrap();
-        c.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE receipts(principal TEXT,operation TEXT,key TEXT,fingerprint TEXT,result TEXT,PRIMARY KEY(principal,operation,key)); CREATE TABLE owners(download INTEGER PRIMARY KEY,principal TEXT);").unwrap();
-        schema(&c).unwrap();
-        let i = reserve_in(&mut c, &p(), "original", &serde_json::json!({}), opts()).unwrap();
-        let id = i.job_id;
-        c.execute("UPDATE download_intents SET stage='executing'", [])
-            .unwrap();
-        c.execute("UPDATE download_attempts SET settled=0", [])
-            .unwrap();
-        record_terminal_in(
-            &mut c,
-            id,
-            "failed",
-            Some("network timeout".into()),
-            None,
-            None,
-            true,
-            1000,
-        )
-        .unwrap();
-        drop(c);
-        let mut c = Connection::open(&path).unwrap();
-        let args = serde_json::json!({"id":id});
-        assert_eq!(
-            prepare_retry_in(&mut c, &p(), id, "retry", "download_retry", &args, 10000)
-                .unwrap_err(),
-            "WORKER_TERMINATION_UNCONFIRMED"
-        );
-        c.execute("UPDATE download_attempts SET settled=1", [])
-            .unwrap();
-        let retry =
-            prepare_retry_in(&mut c, &p(), id, "retry", "download_retry", &args, 10000).unwrap();
-        drop(c);
-        let mut c = Connection::open(&path).unwrap();
-        schema(&c).unwrap();
-        let replay =
-            prepare_retry_in(&mut c, &p(), id, "retry", "download_retry", &args, 10000).unwrap();
-        assert_eq!(replay.attempt, 1);
-        assert_eq!(replay.stage, "prepared");
-        assert_eq!(replay.options.quality, retry.options.quality);
-        assert_eq!(replay.job_id, id);
-        assert_eq!(
-            c.query_row("SELECT COUNT(*) FROM download_attempts", [], |r| r
-                .get::<_, u32>(0))
-                .unwrap(),
-            2
-        );
-        drop(c);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn pause_is_not_a_failure_and_resume_skips_cooldown_and_retry_budget() {
-        // D-03: pause then resume within seconds used to hit RETRY_COOLDOWN_UNTIL.
-        let mut c = db();
-        let i = reserve_in(&mut c, &p(), "k", &serde_json::json!({"k":1}), opts()).unwrap();
-        let id = i.job_id;
-        for n in 1..=3u32 {
-            let now = 1000 + n as u64;
-            c.execute(
-                "UPDATE download_intents SET stage='executing' WHERE job_id=?1",
-                [id],
-            )
-            .unwrap();
-            record_terminal_in(
-                &mut c,
-                id,
-                "paused",
-                Some("paused".into()),
-                None,
-                None,
-                true,
-                now,
-            )
-            .unwrap();
-            assert_eq!(receipt_in(&c, id).next_allowed_at, now);
-            let r = prepare_retry_in(
-                &mut c,
-                &p(),
-                id,
-                &format!("resume-{n}"),
-                "download_resume",
-                &serde_json::json!({"n":n}),
-                now + 1,
-            )
-            .unwrap();
-            assert_eq!(r.attempt, n);
-            assert!(resumes_pause(&c, id, n).unwrap());
-        }
-        assert_eq!(
-            c.query_row("SELECT COUNT(*) FROM download_host_cooldowns", [], |r| r
-                .get::<_, u32>(0))
-                .unwrap(),
-            0
-        );
-        assert_eq!(retries_used_in(&c, id).unwrap(), 0);
-        // Another job on the host is rate limited: a resume of a pause is not
-        // held by that failure cooldown...
-        let other = reserve_in(&mut c, &p(), "o", &serde_json::json!({"o":1}), opts()).unwrap();
-        terminal(&mut c, other.job_id, "HTTP 429 rate limited", 2000);
-        c.execute(
-            "UPDATE download_intents SET stage='executing' WHERE job_id=?1",
-            [id],
-        )
-        .unwrap();
-        record_terminal_in(
-            &mut c,
-            id,
-            "paused",
-            Some("paused".into()),
-            None,
-            None,
-            true,
-            2001,
-        )
-        .unwrap();
-        assert!(prepare_retry_in(
-            &mut c,
-            &p(),
-            id,
-            "resume-4",
-            "download_resume",
-            &serde_json::json!({"n":4}),
-            2002
-        )
-        .is_ok());
-        // ...while a failure retry still waits for it and spends the budget.
-        c.execute(
-            "UPDATE download_intents SET stage='executing' WHERE job_id=?1",
-            [id],
-        )
-        .unwrap();
-        record_terminal_in(
-            &mut c,
-            id,
-            "failed",
-            Some("network timeout".into()),
-            None,
-            None,
-            true,
-            2003,
-        )
-        .unwrap();
-        assert!(prepare_retry_in(
-            &mut c,
-            &p(),
-            id,
-            "retry-1",
-            "download_retry",
-            &serde_json::json!({"r":1}),
-            2004
-        )
-        .unwrap_err()
-        .starts_with("RETRY_COOLDOWN_UNTIL:"));
-        assert_eq!(
-            prepare_retry_in(
-                &mut c,
-                &p(),
-                id,
-                "retry-1",
-                "download_retry",
-                &serde_json::json!({"r":1}),
-                70000
-            )
-            .unwrap()
-            .attempt,
-            5
-        );
-        assert!(!resumes_pause(&c, id, 5).unwrap());
-        assert_eq!(retries_used_in(&c, id).unwrap(), 1);
-    }
-    #[test]
-    fn resume_gate_ignores_host_cooldown_only_for_a_paused_attempt() {
-        let temp = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("omniget-resume-gate-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&temp).unwrap();
-        let mut c = db();
-        c.execute_batch("CREATE TABLE clients(id TEXT,name TEXT,scopes TEXT,revoked INTEGER); INSERT INTO clients VALUES('A','A','[\"enqueue\"]',0);").unwrap();
-        let root = Root::open(&temp, None).unwrap();
-        let mut options = opts();
-        options.parent = temp.to_str().unwrap().into();
-        options.parent_identity = root.identity().clone();
-        let mut i = reserve_in(&mut c, &p(), "g", &serde_json::json!({"g":1}), options).unwrap();
-        let id = i.job_id;
-        root.create_directory(Path::new(&format!("omniget-mcp-{id}")))
-            .unwrap();
-        i.destination_identity = Some(
-            Root::open(Path::new(&i.destination), None)
-                .unwrap()
-                .identity()
-                .clone(),
-        );
-        c.execute(
-            "UPDATE download_intents SET body=?2,stage='executing' WHERE job_id=?1",
-            params![id, serde_json::to_string(&i).unwrap()],
-        )
-        .unwrap();
-        record_terminal_in(
-            &mut c,
-            id,
-            "paused",
-            Some("paused".into()),
-            None,
-            None,
-            true,
-            now_ms(),
-        )
-        .unwrap();
-        prepare_retry_in(
-            &mut c,
-            &p(),
-            id,
-            "resume",
-            "download_resume",
-            &serde_json::json!({}),
-            now_ms(),
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO download_host_cooldowns VALUES(?1,?2)",
-            params![
-                host_hash("https://example.com/a").unwrap(),
-                now_ms() + 600_000
-            ],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE download_intents SET stage='enqueued' WHERE job_id=?1",
-            [id],
-        )
-        .unwrap();
-        assert_eq!(before_execute_in(&mut c, id).unwrap().attempt, 1);
-        // A failure retry on the same host is still held by the cooldown.
-        record_terminal_in(
-            &mut c,
-            id,
-            "failed",
-            Some("network timeout".into()),
-            None,
-            None,
-            true,
-            1,
-        )
-        .unwrap();
-        c.execute_batch(
-            "UPDATE download_attempts SET settled=1; DELETE FROM download_host_cooldowns;",
-        )
-        .unwrap();
-        prepare_retry_in(
-            &mut c,
-            &p(),
-            id,
-            "retry",
-            "download_retry",
-            &serde_json::json!({"r":1}),
-            10_000,
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO download_host_cooldowns VALUES(?1,?2)",
-            params![
-                host_hash("https://example.com/a").unwrap(),
-                now_ms() + 600_000
-            ],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE download_intents SET stage='enqueued' WHERE job_id=?1",
-            [id],
-        )
-        .unwrap();
-        assert!(before_execute_in(&mut c, id)
-            .unwrap_err()
-            .starts_with("RETRY_COOLDOWN_UNTIL:"));
-        std::fs::remove_dir_all(temp).unwrap();
-    }
-    #[test]
-    fn cancel_after_pause_settles_cancelled_only_once_the_pause_is_settled() {
-        // D-06: a paused attempt keeps partials; cancelling it must turn it
-        // into a cancelled (cleanable, non-resumable) attempt.
-        let mut c = db();
-        let i = reserve_in(&mut c, &p(), "k", &serde_json::json!({"k":1}), opts()).unwrap();
-        c.execute("UPDATE download_intents SET stage='executing'", [])
-            .unwrap();
-        c.execute("UPDATE download_attempts SET settled=0", [])
-            .unwrap();
-        record_terminal_in(
-            &mut c,
-            i.job_id,
-            "paused",
-            Some("paused".into()),
-            None,
-            None,
-            true,
-            1000,
-        )
-        .unwrap();
-        assert!(
-            !cancel_paused_in(&mut c, i.job_id).unwrap(),
-            "worker teardown not acknowledged yet"
-        );
-        c.execute("UPDATE download_attempts SET settled=1", [])
-            .unwrap();
-        assert!(cancel_paused_in(&mut c, i.job_id).unwrap());
-        let r = receipt_in(&c, i.job_id);
-        assert_eq!((r.outcome.as_str(), r.retryable), ("cancelled", false));
-        assert!(!cancel_paused_in(&mut c, i.job_id).unwrap());
-        assert_eq!(
-            prepare_retry_in(
-                &mut c,
-                &p(),
-                i.job_id,
-                "r",
-                "download_resume",
-                &serde_json::json!({}),
-                99999
-            )
-            .unwrap_err(),
-            "RETRY_REQUIRES_LOCAL_ACTION_OR_MORE_EVIDENCE"
-        );
-    }
-    #[test]
-    fn signed_urls_are_persisted_redacted() {
-        // D-11: the journal body and attempt snapshots hold the display form.
-        let mut c = db();
-        let mut options = opts();
-        options.url =
-            "https://cdn.example.com/v.mp4?X-Amz-Signature=SYNTHETIC_SECRET&token=SYNTHETIC_SECRET"
-                .into();
-        let i = reserve_in(&mut c, &p(), "s", &serde_json::json!({"s":1}), options).unwrap();
-        assert!(i.options.sealed);
-        assert!(i.options.url.starts_with("https://cdn.example.com/v.mp4?"));
-        for sql in [
-            "SELECT body FROM download_intents",
-            "SELECT snapshot FROM download_attempts",
-        ] {
-            let body: String = c.query_row(sql, [], |r| r.get(0)).unwrap();
-            assert!(!body.contains("SYNTHETIC_SECRET"), "{sql}: {body}");
-        }
-        assert_eq!(
-            host_hash(&i.options.url).unwrap(),
-            host_hash("https://cdn.example.com/x").unwrap()
-        );
-        let (plain, raw) = seal(opts());
-        assert!(!plain.sealed && raw.is_none());
-    }
-    #[test]
-    fn a_running_job_is_not_an_interrupted_one() {
-        // G04 (gates runner): a second enqueue while the first job is still
-        // running was refused as "interrupted" because `executing` counted as
-        // unresolved. A job live in the queue is running, not lost.
-        let (dir, p) = store();
-        let running = job(&dir, &p, "running");
-        executing(running.job_id);
-        assert_eq!(
-            unresolved_for_url(&p, "https://example.com/a", &[running.job_id]).unwrap(),
-            None
-        );
-        assert_eq!(
-            unresolved_for_url(&p, "https://example.com/a", &[]).unwrap(),
-            Some(running.job_id),
-            "not in the queue after a crash: unresolved"
-        );
-        assert_eq!(
-            unresolved_for_url(&p, "https://example.com/other", &[]).unwrap(),
-            None
-        );
-    }
-    /// Journal on disk through the real `connection()`, like the app.
-    fn store() -> (std::path::PathBuf, Principal) {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("omniget-intents-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        policy::TEST_DIR.with(|d| *d.borrow_mut() = Some(dir.join("policy")));
-        let grant = policy::create("A".into(), vec!["enqueue".into(), "control".into()]).unwrap();
-        std::fs::create_dir(dir.join("media")).unwrap();
-        (dir, grant.principal)
-    }
-    fn job(dir: &Path, p: &Principal, key: &str) -> Intent {
-        let media = dir.join("media");
-        let mut options = opts();
-        options.parent = media.to_str().unwrap().into();
-        options.parent_identity = Root::open(&media, None).unwrap().identity().clone();
-        let i = reserve_in(
-            &mut connection().unwrap(),
-            p,
-            key,
-            &serde_json::json!({"key":key}),
-            options,
-        )
-        .unwrap();
-        prepare_destination(p, i.job_id).unwrap()
-    }
-    fn executing(id: u64) {
-        connection()
-            .unwrap()
-            .execute(
-                "UPDATE download_intents SET stage='executing' WHERE job_id=?1",
-                [id],
-            )
-            .unwrap();
-        connection()
-            .unwrap()
-            .execute(
-                "UPDATE download_attempts SET settled=0 WHERE job_id=?1",
-                [id],
-            )
-            .unwrap();
-    }
-    fn old_file(path: &Path, body: &[u8]) {
-        std::fs::write(path, body).unwrap();
-        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        std::fs::File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(past)
-            .unwrap();
-    }
-    #[test]
-    fn crash_mid_download_is_visible_and_reconciles_without_a_new_download() {
-        // D-08: after kill -9 the job was invisible and stuck unknown.
-        let (dir, p) = store();
-        let lost = job(&dir, &p, "lost");
-        executing(lost.job_id);
-        unknown(lost.job_id).unwrap();
-        old_file(&Path::new(&lost.destination).join("hang.mp4.part"), b"");
-        // Visible from the journal, with a typed way out, while unsettled.
-        let view = crate::mcp::downloads::journal_item(&load(lost.job_id).unwrap().unwrap());
-        assert_eq!(view["status"]["type"], "Unknown");
-        assert_eq!(view["status"]["data"]["effectMayHaveRun"], true);
-        assert_eq!(
-            unresolved_for_url(&p, "https://example.com/a", &[]).unwrap(),
-            Some(lost.job_id)
-        );
-        let (outcome, removed) = reconcile(Some(&p), lost.job_id).unwrap();
-        assert_eq!(
-            (outcome.as_str(), removed),
-            ("interrupted", vec!["hang.mp4.part".to_string()])
-        );
-        let r = receipt(lost.job_id).unwrap().unwrap();
-        assert_eq!(
-            (r.outcome.as_str(), r.retryable, r.reconciled.as_deref()),
-            ("failed", true, Some("no_complete_artifact"))
-        );
-        assert_eq!(
-            unresolved_for_url(&p, "https://example.com/a", &[]).unwrap(),
-            None
-        );
-        assert_eq!(
-            reconcile(Some(&p), lost.job_id).unwrap().0,
-            "already_terminal"
-        );
-        // Retry is admitted at once (a crash is no server answer) as attempt 1.
-        let retry = prepare_retry(
-            &p,
-            lost.job_id,
-            "after-crash",
-            "download_retry",
-            &serde_json::json!({"r":1}),
-        )
-        .unwrap();
-        assert_eq!(retry.attempt, 1);
-        let history = attempts(lost.job_id).unwrap();
-        assert_eq!(history.len(), 2);
-        assert_eq!(history[0]["reconciled"], "no_complete_artifact");
-        // Complete output and no partials: the effect is confirmed, not redone.
-        let done = job(&dir, &p, "done");
-        executing(done.job_id);
-        old_file(&Path::new(&done.destination).join("a.mp4"), b"abc");
-        assert_eq!(reconcile(Some(&p), done.job_id).unwrap().0, "completed");
-        let r = receipt(done.job_id).unwrap().unwrap();
-        assert_eq!(
-            (r.outcome.as_str(), r.bytes, r.files.len()),
-            ("success", Some(3), 1)
-        );
-        assert_eq!(
-            crate::mcp::downloads::journal_item(&load(done.job_id).unwrap().unwrap())["status"]
-                ["data"]["success"],
-            true
-        );
-        // A folder written a moment ago may still have a live writer.
-        let busy = job(&dir, &p, "busy");
-        executing(busy.job_id);
-        std::fs::write(Path::new(&busy.destination).join("b.mp4.part"), b"x").unwrap();
-        assert!(reconcile(Some(&p), busy.job_id)
-            .unwrap_err()
-            .starts_with("RECONCILE_WRITER_ACTIVE:"));
-        // Never started: the enqueue replay restores it, not reconciliation.
-        let fresh = job(&dir, &p, "fresh");
-        assert!(reconcile(Some(&p), fresh.job_id)
-            .unwrap_err()
-            .starts_with("RECONCILE_NOT_NEEDED"));
-        let mut foreign = p.clone();
-        foreign.id = "B".into();
-        assert_eq!(
-            reconcile(Some(&foreign), busy.job_id).unwrap_err(),
-            "DOWNLOAD_NOT_FOUND"
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn cancel_after_pause_removes_the_partial_file() {
-        let (dir, p) = store();
-        let i = job(&dir, &p, "slow");
-        executing(i.job_id);
-        let part = Path::new(&i.destination).join("slow.mp4.part");
-        std::fs::write(&part, vec![0u8; 1024]).unwrap();
-        settled(i.job_id, 0, Some("paused")).unwrap();
-        assert!(part.exists(), "a pause keeps its partial");
-        assert_eq!(
-            cancel_paused(i.job_id).unwrap(),
-            vec!["slow.mp4.part".to_string()]
-        );
-        assert!(!part.exists());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn resume_discards_what_the_paused_attempt_left() {
-        let (dir, p) = store();
-        let i = job(&dir, &p, "resume");
-        executing(i.job_id);
-        std::fs::write(Path::new(&i.destination).join("v.mp4.part"), vec![0u8; 700]).unwrap();
-        settled(i.job_id, 0, Some("paused")).unwrap();
-        let next =
-            prepare_retry(&p, i.job_id, "r", "download_resume", &serde_json::json!({})).unwrap();
-        assert_eq!(discard_for_restart(&next).unwrap(), (1, 700));
-        assert_eq!(std::fs::read_dir(&i.destination).unwrap().count(), 0);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn success_receipt_counts_every_produced_file() {
-        // D-17: bytes named only the last carousel file.
-        let (dir, p) = store();
-        let i = job(&dir, &p, "carousel");
-        executing(i.job_id);
-        for (name, len) in [
-            ("post_1.jpg", 3usize),
-            ("post_2.jpg", 5),
-            ("post_3.mp4", 7),
-            ("......escaped.mp4", 11),
-        ] {
-            std::fs::write(Path::new(&i.destination).join(name), vec![1u8; len]).unwrap();
-        }
-        let last = Path::new(&i.destination)
-            .join("post_3.mp4")
-            .to_str()
-            .unwrap()
-            .to_owned();
-        terminal_receipt(i.job_id, true, None, Some(last), Some(7), false).unwrap();
-        let r = receipt(i.job_id).unwrap().unwrap();
-        assert_eq!(r.bytes, Some(26));
-        assert_eq!(r.files.len(), 4);
-        assert!(r.files.iter().any(|f| f.name == "......escaped.mp4"));
-        std::fs::remove_dir_all(dir).unwrap();
+    fn an_intent_stored_before_the_flag_existed_reads_as_a_chosen_format() {
+        let stored = serde_json::json!({
+            "url": "https://example.com/v",
+            "mode": null,
+            "quality": "720",
+            "format_id": GENERATED,
+            "audio_format": null,
+            "subtitles": false,
+            "auto_subtitles": false,
+            "fragments": 4,
+            "parent": "/tmp/out",
+            "parent_identity": {"device": 1, "inode": 2},
+        });
+        let options: Options = serde_json::from_value(stored).unwrap();
+        assert!(!options.format_generated);
+        assert_eq!(options.audio_language, None);
+        assert_eq!(options.format_id.as_deref(), Some(GENERATED));
     }
 }

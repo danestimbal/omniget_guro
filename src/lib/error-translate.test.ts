@@ -1,85 +1,54 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import { translateBackendError } from "./error-translate";
+import { classifyError } from "./home/friendly-error";
 
-const mockT = (key: string) => `T[${key}]`;
+const t = (key: string) => key;
+const withValues = (key: string, vars: Record<string, string | number>) => `${key}:${JSON.stringify(vars)}`;
 
 describe("translateBackendError", () => {
-  it("returns common.unknown_error for empty input", () => {
-    expect(translateBackendError("", mockT)).toBe("T[common.unknown_error]");
-  });
-
-  it("maps known backend strings exactly", () => {
-    expect(
-      translateBackendError("Video unavailable or removed.", mockT),
-    ).toBe("T[errors.video_unavailable]");
-    expect(translateBackendError("This video is private.", mockT)).toBe(
-      "T[errors.video_private]",
+  it("names the failing step and what to change", () => {
+    const out = translateBackendError(
+      "Post-processing failed at the merge step (open_input): Error opening input files: Result too large",
+      t,
+      withValues,
     );
+    expect(out).toContain("errors.postprocess_step:");
+    expect(out).toContain("errors.postprocess_step_name.merge");
+    expect(out).toContain("errors.postprocess_advice.open_input");
+    expect(out).toContain("Result too large");
+  });
+
+  it("finds the step message inside the wider queue error", () => {
+    expect(
+      translateBackendError("x (Post-processing failed at the embed_thumbnail step (generic): boom)", t),
+    ).toContain("errors.postprocess_step_name.embed_thumbnail");
+  });
+
+  it("reports the line of an invalid archive file", () => {
+    expect(translateBackendError("ArchiveInvalidLine|4|hello there you", t, withValues)).toContain('"line":"4"');
+  });
+
+  it("translates the Facebook login message", () => {
     expect(
       translateBackendError(
-        "Server returned error 429 (too many requests). Try again later.",
-        mockT,
+        "Facebook did not show this post without a login. Import cookies for this site in Settings → Cookies, then retry.",
+        t,
       ),
-    ).toBe("T[errors.rate_limited]");
+    ).toBe("errors.facebook_login");
+  });
+});
+
+describe("classifyError", () => {
+  it("treats login wording from Facebook and Instagram as a login problem", () => {
+    expect(classifyError("You must be logged in to view this")).toBe("login");
+    expect(classifyError("This video is only available for registered users")).toBe("login");
+    expect(classifyError("Facebook did not show this post without a login.")).toBe("login");
   });
 
-  it("maps the platform opt-out refusal", () => {
-    expect(
-      translateBackendError(
-        "The owner of this site asked OmniGet not to support it.",
-        mockT,
-      ),
-    ).toBe("T[errors.platform_opted_out]");
-  });
-
-  it("strips the 'Failed to get formats:' prefix before matching", () => {
-    expect(
-      translateBackendError(
-        "Failed to get formats: Video unavailable or removed.",
-        mockT,
-      ),
-    ).toBe("T[errors.video_unavailable]");
-  });
-
-  it("falls back to heuristic cookie_database match", () => {
-    expect(
-      translateBackendError("Could not copy Chrome cookie database", mockT),
-    ).toBe("T[errors.cookie_database]");
-  });
-
-  it("falls back to heuristic size_mismatch match", () => {
-    expect(
-      translateBackendError("Got a size mismatch on chunk 3", mockT),
-    ).toBe("T[errors.size_mismatch]");
-  });
-
-  it("falls back to heuristic disk_full match", () => {
-    expect(translateBackendError("Disk full on volume D:", mockT)).toBe(
-      "T[errors.disk_full]",
-    );
-    expect(
-      translateBackendError("write error when flushing buffer", mockT),
-    ).toBe("T[errors.disk_full]");
-  });
-
-  it("falls back to heuristic tiktok_blocked match", () => {
-    expect(
-      translateBackendError("TikTok is blocking requests from this IP", mockT),
-    ).toBe("T[errors.tiktok_blocked]");
-  });
-
-  it("returns the original stripped message when no mapping matches", () => {
-    expect(translateBackendError("some unknown error detail", mockT)).toBe(
-      "some unknown error detail",
-    );
-  });
-
-  it("preserves punctuation in unmapped messages after strip", () => {
-    expect(
-      translateBackendError(
-        "Failed to get formats: weird backend msg: x=1",
-        mockT,
-      ),
-    ).toBe("weird backend msg: x=1");
+  it("answers at once for a long unbalanced post-processing detail", () => {
+    const msg = `Post-processing failed at the merge step (generic): ${"(".repeat(40000)}`;
+    const started = performance.now();
+    translateBackendError(msg, (k) => k);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });

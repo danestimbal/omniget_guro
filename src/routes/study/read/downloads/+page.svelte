@@ -129,7 +129,7 @@
       showToast(
         "ok",
         r.removed === 0
-          ? "Nada pra limpar"
+          ? "Nothing to clear"
           : r.removed === 1
             ? "1 entrada removida"
             : `${r.removed} entradas removidas`,
@@ -223,14 +223,14 @@
 
 <section class="study-page">
   <PageHero
-    title="Downloads de livros"
+    title="Book downloads"
     subtitle={loading
-      ? "Carregando…"
+      ? "Loading…"
       : counts.active > 0
         ? counts.active === 1
           ? "1 ativo"
           : `${counts.active} ativos`
-        : "Nenhum download ativo"}
+        : "No active downloads"}
   />
 
   {#if toast}
@@ -287,13 +287,13 @@
   {#if error}
     <div class="state err">{error}</div>
   {:else if loading}
-    <div class="state">Carregando…</div>
+    <div class="state">Loading…</div>
   {:else if downloads.length === 0}
     <div class="empty">
-      <p>Nenhum download {filter !== "all" ? "neste filtro" : "ainda"}.</p>
+      <p>No downloads {filter !== "all" ? "in this filter" : "yet"}.</p>
       {#if filter === "all"}
         <p class="hint">
-          Use <a href="/study/read/discover">Descobrir</a> pra encontrar livros.
+          Use <a href="/study/read/discover">Discover</a> to find books.
         </p>
       {/if}
     </div>
@@ -345,7 +345,7 @@
                 onclick={() => cancel(d)}
                 disabled={acting === d.id}
               >
-                {acting === d.id ? "…" : "Cancelar"}
+                {acting === d.id ? "…" : "Cancel"}
               </button>
             {/if}
             <button
@@ -370,12 +370,12 @@
     onclick={(e) => { if (e.target === e.currentTarget) torrentsTarget = null; }}
   >
     <div class="modal modal-wide" role="dialog" aria-modal="true">
-      <h3>Mirrors torrent</h3>
+      <h3>Torrent mirrors</h3>
       <p class="modal-hint">{torrentsTarget.title}</p>
       {#if torrentsLoading}
-        <p class="muted small">Buscando mirrors…</p>
+        <p class="muted small">Looking for mirrors…</p>
       {:else if torrents.length === 0}
-        <p class="muted small">Nenhum mirror torrent encontrado.</p>
+        <p class="muted small">No torrent mirrors found.</p>
       {:else}
         <ul class="torrent-list">
           {#each torrents as t (t.magnet)}
@@ -394,7 +394,7 @@
                 class="btn ghost sm"
                 onclick={() => copyMagnet(t)}
               >
-                Copiar magnet
+                Copy magnet link
               </button>
             </li>
           {/each}
@@ -406,7 +406,7 @@
           class="btn primary"
           onclick={() => (torrentsTarget = null)}
         >
-          Fechar
+          Close
         </button>
       </div>
     </div>
@@ -417,7 +417,7 @@
   bind:open={confirmClearOpen}
   title={$t("study.read.downloads.clear_finished_title")}
   message={$t("study.read.downloads.clear_finished_body")}
-  confirmLabel="Limpar"
+  confirmLabel="Clear"
   variant="danger"
   onConfirm={clearFinished}
 />

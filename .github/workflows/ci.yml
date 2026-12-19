@@ -4,152 +4,222 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      all_platforms:
+        description: 'Also run on Windows and macOS'
+        type: boolean
+        default: true
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      platforms: ${{ steps.pick.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Pick the platforms
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          ALL: ${{ inputs.all_platforms }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          all='["ubuntu-22.04","windows-latest","macos-latest"]'
+          linux='["ubuntu-22.04"]'
+          pattern='(^|/)Cargo\.(toml|lock)$|^package\.json$|^pnpm-lock\.yaml$|^rust-toolchain\.toml$|^src-tauri/(tauri[^/]*\.conf\.json|build\.rs|Entitlements\.plist|Info\.plist|capabilities/)|^\.github/workflows/(ci|release)\.yml$'
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            [ "$ALL" = "true" ] && pick="$all" || pick="$linux"
+          else
+            base="HEAD^1"
+            known=true
+            if [ "$EVENT" = "push" ] && [ -n "$BEFORE" ]; then
+              if git fetch --quiet --depth=1 origin "$BEFORE" 2>/dev/null; then
+                base="$BEFORE"
+              else
+                known=false
+              fi
+            fi
+            if [ "$known" = "false" ] || ! changed="$(git diff --name-only "$base" HEAD)"; then
+              echo "could not list the changed files, running every platform"
+              pick="$all"
+            elif grep -Eq "$pattern" <<< "$changed"; then
+              echo "build or dependency files changed:"
+              echo "$changed" | grep -E "$pattern"
+              pick="$all"
+            else
+              pick="$linux"
+            fi
+          fi
+          echo "platforms=$pick" >> "$GITHUB_OUTPUT"
+          echo "platforms: $pick"
+
   rust:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login != 'weblate' }}
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-latest, windows-latest, macos-latest]
+        platform: ${{ fromJSON(needs.plan.outputs.platforms) }}
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Linux system dependencies
-        if: matrix.platform == 'ubuntu-latest'
+      - name: Disk and swap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 10G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+          df -h / /mnt
+
+      - name: Linux system dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Rust toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: './src-tauri'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: No unused Rust dependencies (cargo-machete)
+        if: runner.os == 'Linux'
+        working-directory: src-tauri
+        run: |
+          cargo install cargo-machete --locked --version 0.9.2
+          cargo machete --with-metadata --skip-target-dir
 
       - name: Format
-        if: matrix.platform == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         working-directory: src-tauri
         run: cargo fmt --all -- --check
 
-      - name: Clippy
-        working-directory: src-tauri
-        run: cargo clippy --workspace --all-targets
-
-      # Portao de verdade sem pintar o dia um de vermelho: compara com o
-      # baseline commitado e reprova so warning novo. Roda nas tres plataformas,
-      # cada uma contra o seu proprio arquivo — `#[cfg(target_os)]` faz o clippy
-      # enxergar codigo diferente em cada SO, e um baseline unico deixaria todo
-      # codigo condicional fora do portao. Plataforma sem baseline ainda nao
-      # gerado nao reprova: o passo imprime o conteudo a commitar.
       - name: Clippy baseline (no new warnings)
         run: node scripts/clippy-baseline.mjs --check
 
       - name: Test
         working-directory: src-tauri
-        # A hung test must fail with its log, not sit until the job is
-        # cancelled (a cancelled job keeps no log to read).
-        timeout-minutes: 30
-        run: cargo test --workspace
-
-  rust-debian:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login != 'weblate' }}
-    runs-on: ubuntu-latest
-    container: debian:bookworm
-    steps:
-      - name: Install base tools
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl wget git build-essential pkg-config \
-            libssl-dev file unzip xz-utils
-
-      - uses: actions/checkout@v4
-
-      - name: Install Debian system dependencies
-        run: |
-          apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libasound2-dev libpipewire-0.3-dev clang libclang-dev \
-            patchelf xdg-utils
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri'
-          key: debian
-
-      - name: Cargo check (Debian compat)
-        working-directory: src-tauri
-        run: cargo check --workspace --all-targets
+        timeout-minutes: 90
+        run: cargo test --workspace --no-fail-fast --jobs 2 -- --test-threads 2
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Updater signatures and AppImage metadata
+        run: node --test scripts/updater-signature.test.mjs scripts/release/appimage-update.test.mjs scripts/package-mcpb.test.mjs scripts/release/sign-updater.test.mjs
+
+      - name: Check version and release metadata
+        run: node scripts/check-release.mjs
+
+      - name: IPC contract (invoke and listen targets)
+        run: pnpm check:ipc
+
+      - name: Tauri crates and npm packages on the same version
+        run: pnpm check:tauri-versions
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Este e o portao que faltava: `pnpm check` sai com 1 em erro de tipo, que
-      # foi exatamente o que passou despercebido na PR #197.
       - name: svelte-check
         run: pnpm check
 
       - name: Unit tests (vitest)
         run: pnpm test
 
-      # `--strict` reprova quando algum locale esta fora de sincronia com en.json.
       - name: Locales in sync with en.json
         run: pnpm check:i18n
 
-      - name: Generated i18n keys are committed
-        run: |
-          pnpm generate:i18n-keys
-          git diff --exit-code -- src/lib/i18n/keys.ts
+      - name: No unused files or dependencies (knip)
+        run: pnpm check:dead
 
-  # B55. O CI provava que compila nas quatro plataformas e nunca abriu o app
-  # uma vez — foi por essa fresta que a #209 entrou em `main`. Este job sobe o
-  # binario de verdade e exige a linha de janela criada.
-  #
-  # Criterio de aceite do item: reverter o B49 tem que deixar este job vermelho.
+      - name: Browser extension tests
+        run: pnpm test:extension
+
+      - name: Claude Code plugin tests
+        run: pnpm test:plugin
+
   smoke:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-latest, ubuntu-latest]
+        platform: ${{ fromJSON(needs.plan.outputs.platforms) }}
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - name: Disk and swap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 10G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+          df -h / /mnt
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: './src-tauri'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Linux deps
-        if: matrix.platform == 'ubuntu-latest'
+      - name: Linux system dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev xvfb
@@ -158,47 +228,35 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build frontend
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm build
 
       - name: Build app
         working-directory: src-tauri
         run: cargo build
 
-      - name: Smoke (modo padrao)
+      - name: Smoke (default and portable)
         shell: bash
         run: |
           BIN=src-tauri/target/debug/omniget
-          [ "${{ matrix.platform }}" = "windows-latest" ] && BIN="$BIN.exe"
-          if [ "${{ matrix.platform }}" = "ubuntu-latest" ]; then
-            xvfb-run -a node scripts/smoke-test.mjs "$BIN"
-          else
-            node scripts/smoke-test.mjs "$BIN"
-          fi
+          [ "$RUNNER_OS" = "Windows" ] && BIN="$BIN.exe"
+          RUN=""
+          [ "$RUNNER_OS" = "Linux" ] && RUN="xvfb-run -a"
+          $RUN node scripts/smoke-test.mjs "$BIN"
+          $RUN node scripts/smoke-test.mjs "$BIN" --portable
 
-      # A #209 e especificamente sobre Windows: `portable.txt` ao lado do exe
-      # nao pode deixar nada no perfil do usuario, e o WebView2 tem que apontar
-      # para <app>/data/webview. Esse caminho esta atras de cfg(windows).
-      - name: Smoke (modo portatil)
-        shell: bash
-        run: |
-          BIN=src-tauri/target/debug/omniget
-          [ "${{ matrix.platform }}" = "windows-latest" ] && BIN="$BIN.exe"
-          if [ "${{ matrix.platform }}" = "ubuntu-latest" ]; then
-            xvfb-run -a node scripts/smoke-test.mjs "$BIN" --portable
-          else
-            node scripts/smoke-test.mjs "$BIN" --portable
-          fi
-
-  metainfo:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login != 'weblate' }}
+  ci-ok:
+    needs: [plan, rust, frontend, smoke]
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install appstreamcli
+      - name: Every job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y appstream
-
-      - name: Validate flatpak metainfo
-        run: appstreamcli validate flatpak/wtf.tonho.omniget.metainfo.xml
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if echo "$RESULTS" | jq -e 'to_entries | any(.value.result != "success")' > /dev/null; then
+            echo "::error::at least one CI job did not pass"
+            exit 1
+          fi

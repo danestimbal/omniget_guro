@@ -8,7 +8,9 @@ use serde::Serialize;
 use tracing;
 
 pub struct LoadedPlugin {
-    _lib: Option<libloading::Library>,
+    /// Never unloaded: fields drop in order, so dropping this first would leave
+    /// `plugin` calling into unmapped code, and plugin threads may still run.
+    _lib: std::mem::ManuallyDrop<libloading::Library>,
     pub plugin: Box<dyn OmnigetPlugin>,
     pub manifest: PluginManifest,
 }
@@ -179,10 +181,8 @@ impl PluginManager {
     }
 
     pub fn unregister(&mut self, plugin_id: &str) -> anyhow::Result<()> {
-        if let Some(mut loaded) = self.loaded.remove(plugin_id) {
+        if let Some(loaded) = self.loaded.remove(plugin_id) {
             loaded.plugin.shutdown();
-            let _leaked_lib = loaded._lib.take();
-            std::mem::forget(_leaked_lib);
         }
         self.load_errors.remove(plugin_id);
         self.installed.retain(|p| p.id != plugin_id);
@@ -430,7 +430,7 @@ fn load_single_plugin(
     }
 
     Ok(LoadedPlugin {
-        _lib: Some(lib),
+        _lib: std::mem::ManuallyDrop::new(lib),
         plugin,
         manifest,
     })
@@ -631,5 +631,108 @@ mod plugin_id_tests {
         // `remove_dir_all` do `unregister` apagaria caminho arbitrario.
         assert!(manager.plugin_dir("../../etc").is_err());
         assert!(manager.plugin_dir("..").is_err());
+    }
+}
+
+/// Loads the real, separately built Study plugin. The plugin is a binary that
+/// can no longer be rebuilt, so this is what tells us a dependency or compiler
+/// bump broke it. Point GUROHUB_PLUGIN_TEST_DIR at a disposable copy.
+#[cfg(test)]
+mod real_plugin_tests {
+    use super::*;
+
+    struct TestHost(PathBuf);
+
+    impl PluginHost for TestHost {
+        fn emit_event(&self, _: &str, _: serde_json::Value) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn show_toast(&self, _: &str, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn plugin_data_dir(&self, id: &str) -> PathBuf {
+            self.0.join(id).join("data")
+        }
+        fn plugin_frontend_dir(&self, id: &str) -> PathBuf {
+            self.0.join(id).join("frontend")
+        }
+        fn get_settings(&self, _: &str) -> serde_json::Value {
+            serde_json::json!({})
+        }
+        fn save_settings(&self, _: &str, _: serde_json::Value) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn proxy_config(&self) -> Option<omniget_plugin_sdk::ProxyConfig> {
+            None
+        }
+        fn tool_path(&self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn default_output_dir(&self) -> PathBuf {
+            self.0.join("out")
+        }
+        fn external_data_cache(&self, id: &str, namespace: &str) -> anyhow::Result<PathBuf> {
+            let dir = self.0.join("cache").join(id).join(namespace);
+            fs::create_dir_all(&dir)?;
+            Ok(dir)
+        }
+    }
+
+    #[test]
+    #[ignore = "needs GUROHUB_PLUGIN_TEST_DIR"]
+    fn study_loads_and_answers_commands() {
+        let dir = PathBuf::from(std::env::var("GUROHUB_PLUGIN_TEST_DIR").unwrap());
+        let host: Arc<dyn PluginHost> = Arc::new(TestHost(dir.clone()));
+        let mut manager = PluginManager::new(dir);
+        manager
+            .load_one("study", host)
+            .unwrap_or_else(|e| panic!("{}: {}", e.kind, e.message));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut failed = Vec::new();
+        for command in [
+            "study:courses:list",
+            "study:courses:playlists:list",
+            "study:anki:decks:list",
+            "study:anki:notetypes:list",
+            "study:music:albums:list",
+            "study:music:playlists:list",
+            "study:library:notifications:list",
+        ] {
+            let out = rt.block_on(manager.handle_command("study", command, serde_json::json!({})));
+            println!("{command} -> {:.160}", format!("{out:?}"));
+            if out.is_err() {
+                failed.push(command);
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+
+        // Values allocated by the plugin must survive being cloned, changed and
+        // freed by the host, over and over, from several threads.
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let rt = tokio::runtime::Runtime::new().unwrap();
+                    for i in 0..250 {
+                        let args = serde_json::json!({
+                            "n": i, "text": "x".repeat(i), "list": [1, 2.5, null]
+                        });
+                        let mut out = rt
+                            .block_on(manager.handle_command("study", "study:anki:decks:list", args))
+                            .unwrap();
+                        let copy = out.clone();
+                        out.as_array_mut().unwrap().push(serde_json::json!({ "host": [i] }));
+                        assert_eq!(copy[0]["name"], "Default");
+                        let unknown = manager.handle_command(
+                            "study",
+                            "study:no:such_command",
+                            serde_json::Value::Null,
+                        );
+                        assert!(rt.block_on(unknown).is_err());
+                    }
+                });
+            }
+        });
+        drop(manager);
+        println!("stress and teardown ok");
     }
 }

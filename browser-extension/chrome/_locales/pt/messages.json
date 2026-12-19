@@ -33,7 +33,7 @@
     "message": "A página atual não é uma página de mídia compatível com a extensão OmniGet."
   },
   "error_invalid_url_detail": {
-    "message": "Tente novamente a partir de uma página direta de vídeo, reel, publicação, playlist ou curso."
+    "message": "Tente novamente a partir de uma página direta de vídeo, reel, publicação ou playlist."
   },
   "error_launch_failed_title": {
     "message": "O OmniGet não pôde ser iniciado pelo navegador"
@@ -155,9 +155,6 @@
   },
   "popup_get_app": {
     "message": "Obter o OmniGet"
-  },
-  "popup_lbl_course": {
-    "message": "Enviar curso para o OmniGet"
   },
   "popup_lbl_playlist": {
     "message": "Enviar playlist para o OmniGet"
@@ -286,5 +283,23 @@
   },
   "popup_manifest_gone": {
     "message": "Essa playlist foi achada numa página que já recarregou — abra de novo"
+  },
+  "context_menu_download": {
+    "message": "Baixar com o OmniGet"
+  },
+  "context_menu_download_page": {
+    "message": "Baixar esta página com o OmniGet"
+  },
+  "context_menu_download_selection": {
+    "message": "Baixar os links da seleção com o OmniGet"
+  },
+  "popup_bridge_refused": {
+    "message": "O OmniGet recusou o pedido. Confira as configurações da extensão no OmniGet."
+  },
+  "popup_link_handler_failed": {
+    "message": "O navegador não abriu o link do OmniGet. Abra o OmniGet e tente de novo."
+  },
+  "popup_sent_via_link": {
+    "message": "Enviado por link. Se nada abrir, abra o OmniGet e tente de novo."
   }
 }

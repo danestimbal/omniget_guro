@@ -6,24 +6,30 @@ edition = "2021"
 [lib]
 name = "omniget_core"
 
+[package.metadata.cargo-machete]
+ignored = ["omniget-workspace-hack"]
+
 [features]
-default = ["desktop"]
-desktop = []
-mobile = []
+default = ["heic", "rare-formats"]
+heic = []
+rare-formats = ["format-cad", "format-psd", "format-jxl", "format-raw"]
+format-cad = []
+format-psd = []
+format-jxl = []
+format-raw = []
 
 [dependencies]
-# Edge TTS (core/tools/edge_tts.rs) fala WebSocket com o servico do Edge.
-tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }
+omniget-workspace-hack = { path = "../crates/omniget-workspace-hack" }
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "stream", "http2", "gzip", "brotli", "deflate", "rustls-tls", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "stream", "http2", "gzip", "brotli", "deflate", "rustls-tls", "multipart", "socks"] }
 futures = "0.3"
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
 m3u8-rs = "6"
-aes = "0.8"
-cbc = "0.1"
+aes = "0.9"
+cbc = "0.2"
 anyhow = "1"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -31,54 +37,89 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 sanitize-filename = "0.6"
 unicode-normalization = "0.1"
+unicode-segmentation = "1.12"
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 urlencoding = "2"
 rand = "0.10.0"
-base64 = "0.22.1"
-sha2 = "0.10"
-hmac = "0.12"
+base64 = "0.23.1"
+sha2 = "0.11"
+hmac = "0.13"
+spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
 murmur3 = "0.5"
-md-5 = "0.10"
-sha1 = "0.10"
+md-5 = "0.11"
 hex = "0.4"
 once_cell = "1"
 thiserror = "1"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-filetime = "0.2.27"
-# Tools: leitura de EXIF/GPS em img-exif (Rust puro, sem C).
-kamadak-exif = "0.6"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+rquickjs = { version = "0.15", features = ["classes", "properties"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+minisign-verify = "0.2"
 tar = "0.4"
 flate2 = "1"
+encoding_rs = "0.8"
 xz2 = { version = "0.1", features = ["static"] }
-open = "5"
-# Pinterest (core/tools/pinterest): dHash de duplicados, paleta e WebP -> PNG.
-# Tools: PDF (libloading carrega o PDFium gerido), Sistema (walkdir + trash),
-# Autoclicker e ditado (enigo), espaco em disco (fs4).
-# PDF: o PDFium só lê e renderiza; escrever estrutura (senha, marca d'água,
-# CropBox, sumário) é o lopdf, MIT e Rust puro.
-lopdf = { version = "0.45", default-features = false, features = ["chrono"] }
-libloading = "0.8"
 walkdir = "2"
-trash = "5"
-enigo = { version = "0.6", default-features = false, features = ["x11rb"] }
-fs4 = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "ico"] }
-# Tags de audio (ID3/Vorbis/MP4) em Rust puro, sem binario externo.
-lofty = "0.25"
-# HTML -> Markdown para exportar posts (Substack/Medium), mesmo padrao do pdf-to-markdown.
-htmd = "0.5"
-# Planilha .xlsx para a extracao de tabelas de PDF (o CSV nao depende disso).
-rust_xlsxwriter = "0.99"
-# ONNX Runtime: "load-dynamic" NAO linka nada no build; a lib nativa e um
-# binario gerido, baixado sob demanda igual ao PDFium e ao Real-ESRGAN.
 ort = { version = "2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-27"] }
-ndarray = "0.16"
-# core/assist: bots, memória pessoal, leitura, sessões e recibos em SQLite
-# (mesma versão/feature do crate do app, então compila uma vez só).
-rusqlite = { version = "0.32", features = ["bundled"] }
-tempfile = "=3.25.0"
+rusqlite = { version = "0.42", features = ["bundled", "fallible_uint"] }
+tempfile = "=3.27.0"
+zstd = "0.13"
+sha1 = "0.11"
+trash = "5"
+sysinfo = "0.39.6"
+roxmltree = "0.21.1"
+serde_yaml = "0.9.34"
+xxhash-rust = { version = "0.8.18", features = ["xxh3"] }
+ctr = "0.10"
+aes-gcm = "0.11"
+chacha20poly1305 = "0.11"
+hkdf = "0.13"
+blake3 = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "1"
+ring = "0.17"
+crc32fast = "1"
+num-bigint = "0.4"
+dashmap = "6"
+cipher = "0.5"
+filetime = "0.2"
+scraper = "0.27"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff", "tga"] }
+toml = { version = "0.8", features = ["preserve_order"] }
+suppaftp = { version = "12.2", default-features = false, features = ["tokio-rustls-ring"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_JobObjects",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

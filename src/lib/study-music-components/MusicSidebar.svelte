@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { t } from "$lib/i18n";
   import { playlistsStore } from "$lib/study-music/playlists-store.svelte";
@@ -107,7 +107,7 @@
     },
   ];
 
-  function isActive(href: string, match: "exact" | "prefix", url: URL): boolean {
+  function isActive(href: string, match: "exact" | "prefix", url: Pick<URL, "pathname" | "search" | "href">): boolean {
     if (match === "exact") return url.pathname === href;
     return url.pathname === href || url.pathname.startsWith(href + "/");
   }
@@ -153,7 +153,7 @@
 
   <nav class="nav" aria-label={$t("study.music.nav_aria") as string}>
     {#each ITEMS as item (item.href)}
-      {@const active = isActive(item.href, item.match, $page.url)}
+      {@const active = isActive(item.href, item.match, page.url)}
       <a
         href={item.href}
         class="nav-item"
@@ -210,7 +210,7 @@
       <ul class="playlist-list">
         {#each playlistsStore.list as p (p.id)}
           {@const href = `/study/music/playlists/${p.id}`}
-          {@const active = $page.url.pathname === href}
+          {@const active = page.url.pathname === href}
           <li>
             <a class="playlist-item" class:active {href}>
               <span class="playlist-name">{p.name}</span>

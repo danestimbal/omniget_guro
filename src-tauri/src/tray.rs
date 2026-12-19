@@ -8,7 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{
     image::Image,
-    menu::{MenuBuilder, MenuItem, MenuItemBuilder, Submenu, SubmenuBuilder},
+    menu::{
+        CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder, Submenu,
+        SubmenuBuilder,
+    },
     tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, Wry,
 };
@@ -20,30 +23,81 @@ static LAST_ACTIVE: AtomicU32 = AtomicU32::new(0);
 static ICON_COUNT: AtomicU32 = AtomicU32::new(0);
 static LAST_TOOLTIP_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_SPEED_BUCKET: AtomicU64 = AtomicU64::new(u64::MAX);
-/// Last speed handed to the tooltip, as `f64` bits. Kept so a locale change can
-/// re-render the tooltip immediately instead of waiting for the next tick.
 static LAST_SPEED_BPS: AtomicU64 = AtomicU64::new(0);
 
 const SPEED_TOOLTIP_MIN_INTERVAL_MS: u64 = 2000;
 static BADGE_CACHE: OnceLock<Mutex<BadgeCache>> = OnceLock::new();
 static QUIT_ITEM: OnceLock<MenuItem<Wry>> = OnceLock::new();
+static PAUSE_ALL_ITEM: OnceLock<MenuItem<Wry>> = OnceLock::new();
+static RESUME_ALL_ITEM: OnceLock<MenuItem<Wry>> = OnceLock::new();
+static USAGE_TOGGLE: OnceLock<CheckMenuItem<Wry>> = OnceLock::new();
+#[cfg(target_os = "linux")]
+static QUICK_ITEM: OnceLock<MenuItem<Wry>> = OnceLock::new();
+static AWAKE: Mutex<Option<Option<u64>>> = Mutex::new(None);
 
-/// Tray menus are native — `$t` is unreachable here. The frontend resolves the
-/// labels with `$t` and pushes them via `sync_tray_strings`; the compiled-in
-/// English default is only the fallback until the first sync lands.
+pub fn set_awake(app: &AppHandle, awake: Option<Option<u64>>) {
+    *AWAKE.lock().unwrap_or_else(|e| e.into_inner()) = awake;
+    refresh_tooltip(app);
+}
+
+fn with_awake(tooltip: String) -> String {
+    let awake = *AWAKE.lock().unwrap_or_else(|e| e.into_inner());
+    let strings = tray_strings().read().expect("tray strings poisoned");
+    let note = match awake {
+        None => return tooltip,
+        Some(None) => strings.awake_on.clone(),
+        Some(Some(until_ms)) => match chrono::DateTime::from_timestamp_millis(until_ms as i64) {
+            Some(at) => fill(
+                &strings.awake_until,
+                &[(
+                    "time",
+                    at.with_timezone(&chrono::Local).format("%H:%M").to_string(),
+                )],
+            ),
+            None => strings.awake_on.clone(),
+        },
+    };
+    format!("{tooltip} · {note}")
+}
+
+pub fn set_usage_toggle(on: bool) {
+    if let Some(item) = USAGE_TOGGLE.get() {
+        let _ = item.set_checked(on);
+    }
+}
+
+pub fn set_usage_toggle_text(text: &str) {
+    if let Some(item) = USAGE_TOGGLE.get() {
+        let _ = item.set_text(text);
+    }
+}
+
 static TRAY_STRINGS: OnceLock<RwLock<TrayStrings>> = OnceLock::new();
 
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TrayStrings {
     pub quit: String,
     pub channels: String,
     pub downloads_none: String,
-    /// Format with a `{{count}}` placeholder.
     pub downloads_active: String,
-    /// Format with a `{{count}}` placeholder.
     pub tooltip_active: String,
-    /// Format with `{{count}}` and `{{speed}}` placeholders.
     pub tooltip_speed: String,
+    pub quick_tools: String,
+    pub awake_on: String,
+    pub awake_until: String,
+    #[serde(default = "default_pause_all")]
+    pub pause_all: String,
+    #[serde(default = "default_resume_all")]
+    pub resume_all: String,
+}
+
+fn default_pause_all() -> String {
+    "Pause all".into()
+}
+
+fn default_resume_all() -> String {
+    "Resume all".into()
 }
 
 impl Default for TrayStrings {
@@ -55,6 +109,11 @@ impl Default for TrayStrings {
             downloads_active: "Downloads: {{count}} active".into(),
             tooltip_active: "OmniGet — {{count}} active".into(),
             tooltip_speed: "OmniGet — {{count}} active · {{speed}}".into(),
+            quick_tools: "Quick tools".into(),
+            awake_on: "Keeping awake".into(),
+            awake_until: "Awake until {{time}}".into(),
+            pause_all: default_pause_all(),
+            resume_all: default_resume_all(),
         }
     }
 }
@@ -106,6 +165,28 @@ impl BadgeCache {
 }
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
+    setup_result(create_tray(app), cfg!(windows))
+}
+
+fn setup_result(result: tauri::Result<()>, windows: bool) -> tauri::Result<()> {
+    match result {
+        Err(error) if windows => {
+            tracing::warn!("[startup] Windows tray unavailable, using the taskbar: {error}");
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn unavailable_windows_tray_does_not_abort_startup() {
+    let unavailable = || Err(std::io::Error::other("tray unavailable").into());
+    assert!(setup_result(unavailable(), true).is_ok());
+    assert!(setup_result(unavailable(), false).is_err());
+    assert!(setup_result(Ok(()), true).is_ok());
+}
+
+fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     let strings = tray_strings()
         .read()
         .expect("tray strings poisoned")
@@ -115,20 +196,42 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .enabled(false)
         .build(app)?;
     DOWNLOADS_ITEM.set(downloads_item.clone()).ok();
+    let pause_all_item =
+        MenuItemBuilder::with_id("pause-all", strings.pause_all.clone()).build(app)?;
+    PAUSE_ALL_ITEM.set(pause_all_item.clone()).ok();
+    let resume_all_item =
+        MenuItemBuilder::with_id("resume-all", strings.resume_all.clone()).build(app)?;
+    RESUME_ALL_ITEM.set(resume_all_item.clone()).ok();
     let quit_item = MenuItemBuilder::with_id("quit", strings.quit.clone()).build(app)?;
     QUIT_ITEM.set(quit_item.clone()).ok();
+    let usage_toggle = CheckMenuItemBuilder::with_id(
+        format!("{}toggle", crate::usage_tray::MENU_PREFIX),
+        "Usage icon in the menu bar",
+    )
+    .checked(false)
+    .build(app)?;
+    USAGE_TOGGLE.set(usage_toggle.clone()).ok();
 
-    // Empty, hidden until the frontend pushes localized channel labels via
-    // sync_channels_tray (the tray menu is native — $t is not reachable here).
     let channels_submenu = SubmenuBuilder::new(app, strings.channels.clone()).build()?;
     channels_submenu.set_enabled(false).ok();
     CHANNELS_SUBMENU.set(channels_submenu.clone()).ok();
 
-    let menu = MenuBuilder::new(app)
-        .item(&open_item)
+    let menu = MenuBuilder::new(app).item(&open_item);
+    // WHY: many Linux trays deliver no click event, so the panel also needs a menu entry.
+    #[cfg(target_os = "linux")]
+    let menu = {
+        let quick_item =
+            MenuItemBuilder::with_id("quick-tools", strings.quick_tools.clone()).build(app)?;
+        QUICK_ITEM.set(quick_item.clone()).ok();
+        menu.item(&quick_item)
+    };
+    let menu = menu
         .separator()
         .item(&downloads_item)
+        .item(&pause_all_item)
+        .item(&resume_all_item)
         .item(&channels_submenu)
+        .item(&usage_toggle)
         .separator()
         .item(&quit_item)
         .build()?;
@@ -136,7 +239,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let icon = app
         .default_window_icon()
         .cloned()
-        .expect("app icon not found");
+        .ok_or_else(|| std::io::Error::other("app icon not found"))?;
 
     BASE_ICON
         .set((icon.rgba().to_vec(), icon.width(), icon.height()))
@@ -146,10 +249,64 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .icon(icon)
         .tooltip("OmniGet")
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_window(app),
+            "quick-tools" => crate::quick_panel::show(app, None),
+            "pause-all" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<crate::AppState>();
+                    let (snapshot, paused_torrents) = {
+                        let mut q = state.download_queue.lock().await;
+                        let paused = q.pause_all();
+                        let torrents: Vec<usize> =
+                            paused.iter().filter_map(|(_, tid)| *tid).collect();
+                        (q.get_state(), torrents)
+                    };
+                    let session = { state.torrent_session.lock().await.as_ref().cloned() };
+                    if let Some(session) = session {
+                        for tid in paused_torrents {
+                            if let Some(h) = session.get(librqbit::api::TorrentIdOrHash::Id(tid)) {
+                                let _ = session.pause(&h).await;
+                            }
+                        }
+                    }
+                    crate::core::queue::emit_queue_state_from_state(&handle, snapshot);
+                });
+            }
+            "resume-all" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<crate::AppState>();
+                    let (snapshot, resumed_torrents) = {
+                        let mut q = state.download_queue.lock().await;
+                        let resumed = q.resume_all();
+                        let torrents: Vec<usize> =
+                            resumed.iter().filter_map(|(_, tid)| *tid).collect();
+                        (q.get_state(), torrents)
+                    };
+                    let session = { state.torrent_session.lock().await.as_ref().cloned() };
+                    if let Some(session) = session {
+                        for tid in resumed_torrents {
+                            if let Some(h) = session.get(librqbit::api::TorrentIdOrHash::Id(tid)) {
+                                let _ = session.unpause(&h).await;
+                            }
+                        }
+                    }
+                    crate::core::queue::emit_queue_state_from_state(&handle, snapshot);
+                    crate::core::queue::try_start_next(
+                        handle.clone(),
+                        state.download_queue.clone(),
+                    )
+                    .await;
+                });
+            }
             "quit" => {
                 request_quit(app);
+            }
+            other if other.starts_with(crate::usage_tray::MENU_PREFIX) => {
+                crate::usage_tray::on_menu(app, other);
             }
             other => {
                 if let Some(channel_id) = other.strip_prefix("chk:") {
@@ -165,10 +322,11 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             if let tauri::tray::TrayIconEvent::Click {
                 button: tauri::tray::MouseButton::Left,
                 button_state: tauri::tray::MouseButtonState::Up,
+                rect,
                 ..
             } = event
             {
-                show_window(tray.app_handle());
+                crate::quick_panel::toggle(tray.app_handle(), Some(rect));
             }
         })
         .build(app)?;
@@ -176,10 +334,6 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-// Repopulates the Channels submenu with the localized labels the frontend
-// resolved via $t. Each entry id is "chk:{channel_id}" so on_menu_event can
-// route a click to an immediate check. Only the submenu is touched — the rest
-// of the tray menu (and DOWNLOADS_ITEM) is left intact.
 pub fn rebuild_menu(
     app: &AppHandle,
     header: String,
@@ -221,7 +375,11 @@ pub fn update_active_count(app: &AppHandle, count: u32) {
         } else {
             "OmniGet".into()
         };
-        let _ = tray.set_tooltip(Some(&tooltip));
+        let _ = tray.set_tooltip(Some(&with_awake(tooltip)));
+        #[cfg(target_os = "macos")]
+        if count == 0 {
+            let _ = tray.set_title(None::<&str>);
+        }
 
         if let Some((base, w, h)) = BASE_ICON.get() {
             let rgba = if count > 0 {
@@ -254,9 +412,6 @@ fn format_speed(bps: f64) -> String {
     }
 }
 
-// Speed lives only in the tooltip (the discreet channel) — the icon stays
-// count-gated because icon re-render is expensive. Writes are hard-throttled
-// and deduped so frequent progress ticks can't flood the system tray.
 pub fn update_speed_tooltip(app: &AppHandle, count: u32, total_speed_bps: f64) {
     if count == 0 {
         return;
@@ -290,15 +445,23 @@ pub fn update_speed_tooltip(app: &AppHandle, count: u32, total_speed_bps: f64) {
         } else {
             fill(&strings.tooltip_active, &[("count", count.to_string())])
         };
-        let _ = tray.set_tooltip(Some(&tooltip));
+        drop(strings);
+        let _ = tray.set_tooltip(Some(&with_awake(tooltip)));
+        #[cfg(target_os = "macos")]
+        {
+            let show_speed = crate::storage::settings_repository::global()
+                .settings()
+                .advanced
+                .menu_bar_speed;
+            if show_speed && total_speed_bps > 0.0 {
+                let _ = tray.set_title(Some(&format!(" {}", format_speed(total_speed_bps))));
+            } else {
+                let _ = tray.set_title(None::<&str>);
+            }
+        }
     }
 }
 
-/// Re-renders the tooltip from the last known count and speed. Called when the
-/// stored strings change: the count and speed buckets are unchanged in that
-/// case, so `update_speed_tooltip` would return early and leave the tooltip in
-/// the previous language until the next progress tick — indefinitely for a
-/// download that has stalled.
 fn refresh_tooltip(app: &AppHandle) {
     let Some(tray) = app.tray_by_id("main-tray") else {
         return;
@@ -321,7 +484,7 @@ fn refresh_tooltip(app: &AppHandle) {
             fill(&strings.tooltip_active, &[("count", count.to_string())])
         }
     };
-    let _ = tray.set_tooltip(Some(&tooltip));
+    let _ = tray.set_tooltip(Some(&with_awake(tooltip)));
 }
 
 pub fn compute_total_active(app: &AppHandle) -> u32 {
@@ -354,21 +517,34 @@ fn active_label(count: u32) -> String {
     }
 }
 
-/// Replaces the compiled-in English defaults with the localized strings the
-/// frontend resolved via `$t`, and refreshes the live items right away so a
-/// language switch updates the tray without a restart.
-///
-/// The channels submenu title is set from the same i18n key `sync_channels_tray`
-/// uses (`settings.channels.tray_header`), so applying a locale can never
-/// replace a synchronized header with a different string.
 pub fn apply_strings(app: &AppHandle, strings: TrayStrings) -> tauri::Result<()> {
-    let (quit, channels) = (strings.quit.clone(), strings.channels.clone());
+    let (quit, channels, pause_all, resume_all) = (
+        strings.quit.clone(),
+        strings.channels.clone(),
+        strings.pause_all.clone(),
+        strings.resume_all.clone(),
+    );
     *tray_strings().write().expect("tray strings poisoned") = strings;
     if let Some(item) = QUIT_ITEM.get() {
         item.set_text(quit)?;
     }
+    if let Some(item) = PAUSE_ALL_ITEM.get() {
+        item.set_text(pause_all)?;
+    }
+    if let Some(item) = RESUME_ALL_ITEM.get() {
+        item.set_text(resume_all)?;
+    }
     if let Some(submenu) = CHANNELS_SUBMENU.get() {
         submenu.set_text(channels)?;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(item) = QUICK_ITEM.get() {
+        let text = tray_strings()
+            .read()
+            .expect("tray strings poisoned")
+            .quick_tools
+            .clone();
+        item.set_text(text)?;
     }
     if let Some(item) = DOWNLOADS_ITEM.get() {
         item.set_text(active_label(LAST_ACTIVE.load(Ordering::Relaxed)))?;
@@ -657,10 +833,22 @@ fn render_overlay_badge(_base: &[u8], w: u32, h: u32, count: u32) -> Vec<u8> {
     buf
 }
 
-pub fn update_taskbar_badge(app: &AppHandle, active_count: u32, _avg_percent: f64) {
+pub fn update_taskbar_badge(app: &AppHandle, active_count: u32, avg_percent: f64) {
+    update_taskbar_progress(app, active_count, 0, 0, avg_percent, avg_percent > 0.0);
+}
+
+pub fn update_taskbar_progress(
+    app: &AppHandle,
+    active_count: u32,
+    paused_count: u32,
+    error_count: u32,
+    avg_percent: f64,
+    has_known_percent: bool,
+) {
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "macos")]
         {
+            let _ = (paused_count, error_count, avg_percent, has_known_percent);
             let badge_count = if active_count > 0 {
                 Some(active_count as i64)
             } else {
@@ -671,28 +859,47 @@ pub fn update_taskbar_badge(app: &AppHandle, active_count: u32, _avg_percent: f6
 
         #[cfg(target_os = "windows")]
         {
-            use tauri::window::ProgressBarState;
+            use tauri::window::{ProgressBarState, ProgressBarStatus};
             if active_count > 0 {
                 if let Some((base, _, _)) = BASE_ICON.get() {
                     let overlay = render_overlay_badge(base, 16, 16, active_count);
                     let _ = window.set_overlay_icon(Some(Image::new_owned(overlay, 16, 16)));
                 }
-                let progress_val = (_avg_percent.clamp(0.0, 1.0) * 100.0) as u64;
+                let status = if has_known_percent {
+                    ProgressBarStatus::Normal
+                } else {
+                    ProgressBarStatus::Indeterminate
+                };
+                let progress_val = (avg_percent.clamp(0.0, 1.0) * 100.0) as u64;
                 let _ = window.set_progress_bar(ProgressBarState {
-                    progress: Some(progress_val),
-                    status: None,
+                    progress: has_known_percent.then_some(progress_val),
+                    status: Some(status),
+                });
+            } else if paused_count > 0 {
+                let _ = window.set_overlay_icon(None);
+                let progress_val = (avg_percent.clamp(0.0, 1.0) * 100.0) as u64;
+                let _ = window.set_progress_bar(ProgressBarState {
+                    progress: Some(progress_val.max(1)),
+                    status: Some(ProgressBarStatus::Paused),
+                });
+            } else if error_count > 0 {
+                let _ = window.set_overlay_icon(None);
+                let _ = window.set_progress_bar(ProgressBarState {
+                    progress: Some(100),
+                    status: Some(ProgressBarStatus::Error),
                 });
             } else {
                 let _ = window.set_overlay_icon(None);
                 let _ = window.set_progress_bar(ProgressBarState {
                     progress: None,
-                    status: None,
+                    status: Some(ProgressBarStatus::None),
                 });
             }
         }
 
         #[cfg(target_os = "linux")]
         {
+            let _ = (paused_count, error_count, avg_percent, has_known_percent);
             let badge_count = if active_count > 0 {
                 Some(active_count as i64)
             } else {

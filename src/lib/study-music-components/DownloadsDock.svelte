@@ -234,9 +234,9 @@
                   type="button"
                   class="retry-all"
                   onclick={() => retryAllFailed(job)}
-                  title="Tentar todas falhadas"
+                  title="Retry all failed"
                 >
-                  Tentar todas
+                  Retry all
                 </button>
               </div>
               {#if job.expanded}
@@ -263,7 +263,7 @@
           <div class="row-actions">
             {#if job.error && job.kind === "single"}
               <button type="button" class="action-btn" onclick={() => retrySingle(job)}>
-                Tentar de novo
+                Try again
               </button>
             {/if}
             {#if job.stage === "done" && job.permalinkUrl}
@@ -282,8 +282,8 @@
                 type="button"
                 class="ghost-btn"
                 onclick={() => dismiss(job)}
-                aria-label="Remover"
-                title="Remover"
+                aria-label="Remove"
+                title="Remove"
               >
                 ×
               </button>

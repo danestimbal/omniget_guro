@@ -55,12 +55,12 @@
     <div class="menu" role="menu">
       <button class="item" role="menuitem" onclick={() => doSplit("vertical")}>
         <span class="icon">⇨</span>
-        Split à direita
+        Split right
         <span class="shortcut">Ctrl+\</span>
       </button>
       <button class="item" role="menuitem" onclick={() => doSplit("horizontal")}>
         <span class="icon">⇩</span>
-        Split abaixo
+        Split below
         <span class="shortcut">Ctrl+Shift+\</span>
       </button>
     </div>

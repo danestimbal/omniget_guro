@@ -33,7 +33,7 @@
         ms: number;
         new_lessons_notified?: number;
       }>("study", "study:rescan");
-      rescanReport = `${r.courses_found} cursos · ${r.lessons_found} aulas · ${r.new_lessons_notified ?? 0} aulas novas detectadas (${r.ms}ms)`;
+      rescanReport = `${r.courses_found} courses · ${r.lessons_found} lessons · ${r.new_lessons_notified ?? 0} new lessons found (${r.ms}ms)`;
     } catch (e) {
       rescanReport = e instanceof Error ? e.message : String(e);
     } finally {

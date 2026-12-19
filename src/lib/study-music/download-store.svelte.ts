@@ -152,7 +152,7 @@ class DownloadStore {
       artwork: prev?.artwork ?? null,
       stage,
       progressPct,
-      error: stage === "error" ? p.error ?? "Erro desconhecido" : prev?.error,
+      error: stage === "error" ? p.error ?? "Unknown error" : prev?.error,
       path: p.path ?? prev?.path,
       permalinkUrl: p.permalink_url ?? prev?.permalinkUrl,
       startedAt: prev?.startedAt ?? Date.now(),

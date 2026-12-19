@@ -779,7 +779,7 @@
           class="btn-secondary"
           onclick={() => (bulkDeckPickerOpen = false)}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"
@@ -822,7 +822,7 @@
           onclick={() => (bulkTagOpen = false)}
           disabled={busy}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"
@@ -830,7 +830,7 @@
           onclick={bulkApplyTags}
           disabled={busy || bulkTagInput.trim() === ""}
         >
-          {bulkTagMode === "add" ? "Adicionar" : "Remover"}
+          {bulkTagMode === "add" ? "Add" : "Remove"}
         </button>
       </div>
     </div>
@@ -844,7 +844,7 @@
     onclick={(e) => { if (e.target === e.currentTarget) unburyDeckPickerOpen = false; }}
   >
     <div class="modal" role="dialog" aria-modal="true">
-      <h3>Reativar cards enterrados</h3>
+      <h3>Unbury cards</h3>
       <p class="modal-hint">
         {$t("study.anki.browse.bury_hint")}
       </p>
@@ -863,7 +863,7 @@
           class="btn-secondary"
           onclick={() => (unburyDeckPickerOpen = false)}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"
@@ -905,7 +905,7 @@
           onclick={() => (editNoteOpen = false)}
           disabled={editNoteBusy}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"
@@ -940,12 +940,12 @@
     <div class="drawer" role="dialog" aria-modal="true">
       <header class="drawer-head">
         <h3>Card #{drawerCardId}</h3>
-        <button type="button" class="close-btn" onclick={closeDrawer} aria-label="Fechar">×</button>
+        <button type="button" class="close-btn" onclick={closeDrawer} aria-label="Close">×</button>
       </header>
       {#if drawerError}
         <p class="error">{drawerError}</p>
       {:else if !drawerStats}
-        <p class="muted">Carregando…</p>
+        <p class="muted">Loading…</p>
       {:else}
         <section class="drawer-section">
           <div class="drawer-section-head">
@@ -957,14 +957,14 @@
                   class="btn-link"
                   onclick={() => drawerNote && startEditNote(drawerNote)}
                 >
-                  Editar
+                  Edit
                 </button>
                 <button
                   type="button"
                   class="btn-link danger"
                   onclick={() => drawerNote && askDeleteNote(drawerNote.id)}
                 >
-                  Excluir nota
+                  Delete note
                 </button>
               </div>
             {/if}
@@ -989,7 +989,7 @@
         </section>
 
         <section class="drawer-section">
-          <h4>Outras cards desta nota</h4>
+          <h4>Other cards from this note</h4>
           {#if siblingsLoading}
             <p class="muted small">{$t("study.common.loading")}</p>
           {:else if siblingCards.length <= 1}
@@ -1029,7 +1029,7 @@
             <dd class="mono">{drawerStats.avg_seconds.toFixed(1)}s</dd>
             <dt>{$t("study.anki.browse.first_review")}</dt>
             <dd class="mono">{fmtDate(drawerStats.first_review_ms)}</dd>
-            <dt>Último review</dt>
+            <dt>Last review</dt>
             <dd class="mono">{fmtDate(drawerStats.latest_review_ms)}</dd>
           </dl>
         </section>

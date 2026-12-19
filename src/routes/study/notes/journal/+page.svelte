@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page as routePage } from "$app/stores";
+  import { page as routePage } from "$app/state";
   import Editor from "$lib/study-components/notes/Editor.svelte";
   import CalendarStrip from "$lib/study-components/notes/CalendarStrip.svelte";
   import ActivityHeatmap from "$lib/study-components/notes/ActivityHeatmap.svelte";
@@ -213,7 +213,7 @@
 
   onMount(async () => {
     await Promise.all([loadTemplates(), loadHeatmap(), loadRecent()]);
-    const target = $routePage.url.searchParams.get("day");
+    const target = routePage.url.searchParams.get("day");
     if (target) {
       const day = Number(target);
       if (Number.isFinite(day)) {
@@ -251,7 +251,7 @@
       class="btn ghost sm jump"
       onclick={() => (showJumpDialog = true)}
     >
-      Ir para data…
+      Go to date…
     </button>
 
     <ActivityHeatmap journals={heatmap} onPick={openDay} />
@@ -341,7 +341,7 @@
     }}
   >
     <div class="modal">
-      <h3>Ir para data</h3>
+      <h3>Go to date</h3>
       <input
         type="date"
         bind:value={jumpDate}
@@ -371,7 +371,7 @@
     <div class="modal wide">
       <h3>Apply template</h3>
       <p class="hint">
-        Os blocos do template serão adicionados ao final deste journal.
+        The template's blocks will be added to the end of this journal.
       </p>
 
       <section>

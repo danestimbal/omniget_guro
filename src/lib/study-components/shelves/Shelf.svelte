@@ -48,7 +48,7 @@
       <button
         type="button"
         class="nav-btn"
-        aria-label="Rolar para esquerda"
+        aria-label="Scroll left"
         onclick={() => scrollBy(-1)}
         disabled={isLoading || isEmpty}
       >
@@ -57,7 +57,7 @@
       <button
         type="button"
         class="nav-btn"
-        aria-label="Rolar para direita"
+        aria-label="Scroll right"
         onclick={() => scrollBy(1)}
         disabled={isLoading || isEmpty}
       >

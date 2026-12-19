@@ -39,7 +39,7 @@
     {#if loading && pages.length === 0}
       <p class="empty">Loading…</p>
     {:else if pages.length === 0}
-      <p class="empty">Nada para triar — caixa vazia.</p>
+      <p class="empty">Nothing to sort. Your inbox is empty.</p>
     {:else}
       <ul class="entries">
         {#each pages as p (p.id)}

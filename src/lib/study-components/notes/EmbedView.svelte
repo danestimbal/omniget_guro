@@ -76,7 +76,7 @@ import { t } from "$lib/i18n";
       type="button"
       class="refresh-btn"
       onclick={() => void resolve()}
-      title="Recarregar embed"
+      title="Reload embed"
     >↻</button>
   </header>
 

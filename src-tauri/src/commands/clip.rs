@@ -25,7 +25,7 @@ pub struct ClipResult {
     pub used_reencode: bool,
 }
 
-#[tauri::command]
+#[tauri::command(root = "omniget_ipc")]
 pub async fn clip_video(_app: AppHandle, req: ClipRequest) -> Result<ClipResult, String> {
     if !ffmpeg::is_ffmpeg_available().await {
         return Err("ffmpeg not found".to_string());

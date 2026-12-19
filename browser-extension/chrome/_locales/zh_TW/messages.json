@@ -33,7 +33,7 @@
     "message": "目前頁面不是 OmniGet 擴充功能支援的媒體頁面。"
   },
   "error_invalid_url_detail": {
-    "message": "請從影片、Reel、貼文、播放清單或課程的直接頁面再試一次。"
+    "message": "請從影片、Reel、貼文或播放清單的直接頁面再試一次。"
   },
   "error_launch_failed_title": {
     "message": "瀏覽器無法啟動 OmniGet"
@@ -155,9 +155,6 @@
   },
   "popup_get_app": {
     "message": "取得 OmniGet"
-  },
-  "popup_lbl_course": {
-    "message": "傳送課程到 OmniGet"
   },
   "popup_lbl_playlist": {
     "message": "傳送播放清單到 OmniGet"
@@ -286,5 +283,23 @@
   },
   "popup_manifest_gone": {
     "message": "該播放清單來自已重新載入的頁面，請重新開啟"
+  },
+  "context_menu_download": {
+    "message": "用 OmniGet 下載"
+  },
+  "context_menu_download_page": {
+    "message": "用 OmniGet 下載此頁面"
+  },
+  "context_menu_download_selection": {
+    "message": "用 OmniGet 下載所選文字中的連結"
+  },
+  "popup_bridge_refused": {
+    "message": "OmniGet 拒絕了請求。請在 OmniGet 中檢查擴充功能設定。"
+  },
+  "popup_link_handler_failed": {
+    "message": "瀏覽器無法開啟 OmniGet 連結。請啟動 OmniGet 後再試一次。"
+  },
+  "popup_sent_via_link": {
+    "message": "已透過連結傳送。如果沒有開啟，請啟動 OmniGet 後再試一次。"
   }
 }

@@ -1,16 +1,14 @@
 <script lang="ts">
-  import HomeHero from "$components/home/HomeHero.svelte";
+  import HomeHero from "#components/home/HomeHero.svelte";
   import { t } from "$lib/i18n";
 
   let { visible = false }: { visible?: boolean } = $props();
 </script>
 
-<!-- Full-pane drop target (21st extend-hq File Upload #15587, as an overlay).
-     Pointer events stay off: the page listens for the drop itself. -->
 {#if visible}
   <div class="drop-overlay" role="status" aria-live="polite">
     <div class="drop-frame">
-      <HomeHero art="drop" size={144} />
+      <HomeHero art="drop" size={140} />
       <p class="drop-title">{$t("home.drop_title")}</p>
       <p class="drop-hint">{$t("home.drop_hint")}</p>
     </div>
@@ -25,10 +23,8 @@
     display: grid;
     place-items: center;
     pointer-events: none;
-    border-radius: 22px;
-    background: var(--bg);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
+    border-radius: var(--pane-radius, var(--radius-xl));
+    background: color-mix(in srgb, var(--pane-bg, var(--bg)) 92%, transparent);
     box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent);
     animation: overlay-in 140ms var(--ease-out);
   }
@@ -45,7 +41,7 @@
     margin: 10px 0 0;
     font-family: var(--font-display);
     font-size: 26px;
-    font-weight: 700;
+    font-weight: var(--display-weight, 700);
     letter-spacing: -0.02em;
     color: var(--text);
   }

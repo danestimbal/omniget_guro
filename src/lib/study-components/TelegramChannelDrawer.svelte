@@ -24,11 +24,11 @@
     open = $bindable(false),
     chat,
     onChatRemoved,
-  } = $props<{
+  }: {
     open: boolean;
     chat: ChatLite | null;
     onChatRemoved?: (chatId: number) => void;
-  }>();
+  } = $props();
 
   let tab = $state<"info" | "members">("info");
   let info = $state<TelegramFullChannelInfo | null>(null);
@@ -174,7 +174,7 @@
       archived = next;
       showToast("info", next ? $t("study.telegram.drawer.toast_archived") : $t("study.telegram.drawer.toast_unarchived"));
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     }
   }
 
@@ -186,7 +186,7 @@
       blocked = next;
       showToast("info", next ? $t("study.telegram.drawer.toast_blocked") : $t("study.telegram.drawer.toast_unblocked"));
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     }
   }
 
@@ -236,7 +236,7 @@
         confirm.kind = null;
       }
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
     } finally {
       confirm.busy = false;
     }

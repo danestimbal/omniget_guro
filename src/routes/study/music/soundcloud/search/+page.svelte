@@ -138,7 +138,7 @@
         outputDir: dir,
         quality: "progressive",
       });
-      showToast("success", `Pronto — salvo na pasta ${folderName(dir)}`);
+      showToast("success", `Done. Saved to ${folderName(dir)}`);
     } catch (e) {
       downloadStore.markJobError(optId, e instanceof Error ? e.message : String(e));
     }
@@ -237,7 +237,7 @@
       {/each}
     </div>
   {:else if query.trim() && !loading}
-    <p class="muted">Nada encontrado para "{query}"</p>
+    <p class="muted">Nothing found for "{query}"</p>
   {/if}
 </section>
 

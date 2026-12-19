@@ -228,7 +228,7 @@ import { t } from "$lib/i18n";
       aria-label="Source do diagrama PlantUML"
     ></textarea>
   {:else if renderState.kind === "idle"}
-    <p class="puml-state">Sem source. Clique em ‹/› para editar.</p>
+    <p class="puml-state">No source. Click ‹/› to edit.</p>
   {:else if renderState.kind === "loading"}
     <p class="puml-state">renderizando…</p>
   {:else if renderState.kind === "remote-rendering"}
@@ -245,7 +245,7 @@ import { t } from "$lib/i18n";
           type="button"
           class="puml-remote-btn"
           onclick={() => void renderRemote(source)}
-          title="Envia o diagrama pra plantuml.com (terceiro pode logar)"
+          title="Sends the diagram to plantuml.com (a third party that may log it)"
         >Render via plantuml.com</button>
       </div>
     </div>

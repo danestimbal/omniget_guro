@@ -1,7 +1,3 @@
-//! `FakeProvider`: replays a scripted sequence of `TurnEvent`s with optional
-//! delays. UI, coordinator and commands test against it. Owned by
-//! f2-llm-providers; DRAFT by the orchestrator (minimal, keep the constructor).
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,12 +24,6 @@ impl FakeProvider {
         }
     }
 
-    pub fn with_delay(mut self, delay: Duration) -> Self {
-        self.delay_per_event = delay;
-        self
-    }
-
-    /// A plain text answer split into `chunks` deltas, then usage and finish.
     pub fn text(answer: &str, chunks: usize) -> Self {
         let chunks = chunks.max(1);
         let chars: Vec<char> = answer.chars().collect();
@@ -92,39 +82,5 @@ impl Provider for FakeProvider {
 
     fn wire_capture(&self) -> Option<Arc<WireCapture>> {
         Some(self.capture.clone())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::core::llm::types::{GenParams, Message, ModelRef, ProviderId, Role};
-    use tokio_util::sync::CancellationToken;
-
-    #[tokio::test]
-    async fn replays_the_script_in_order() {
-        let p = FakeProvider::text("hello world", 2);
-        let req = TurnRequest {
-            model: ModelRef {
-                provider: ProviderId::new("fake"),
-                model: "fake".into(),
-            },
-            messages: vec![Message::text(Role::User, "hi")],
-            tools: vec![],
-            params: GenParams::default(),
-            cancel: CancellationToken::new(),
-            agent_id: None,
-        };
-        let events: Vec<TurnEvent> = p.turn(req).await.unwrap().collect().await;
-        assert!(matches!(events.first(), Some(TurnEvent::Started { .. })));
-        assert!(matches!(events.last(), Some(TurnEvent::Finished { .. })));
-        let text: String = events
-            .iter()
-            .filter_map(|e| match e {
-                TurnEvent::TextDelta { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(text, "hello world");
     }
 }

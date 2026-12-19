@@ -1,8 +1,3 @@
-//! Tabela de preços de modelos (estudos 14, 15, 17): o JSON do LiteLLM é
-//! baixado uma vez por dia para `<app_data>/tools/pricing/litellm.json`.
-//! Preços internos ficam por token em dólares; a UI mostra por milhão.
-
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::anyhow;
@@ -36,13 +31,6 @@ fn cache_path() -> Option<PathBuf> {
     super::tools_dir().map(|d| d.join("pricing").join("litellm.json"))
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct PricingInfo {
-    pub models: usize,
-    pub updated_at: Option<String>,
-    pub path: Option<String>,
-}
-
 async fn load(force: bool) -> anyhow::Result<serde_json::Value> {
     let path = cache_path().ok_or_else(|| anyhow!("Could not determine data directory"))?;
     let fresh = std::fs::metadata(&path)
@@ -68,15 +56,14 @@ async fn load(force: bool) -> anyhow::Result<serde_json::Value> {
             Ok(v)
         }
         other => {
-            // Sem rede: usa o que tiver em disco, mesmo velho.
             if let Ok(text) = tokio::fs::read_to_string(&path).await {
                 if let Ok(v) = serde_json::from_str(&text) {
                     return Ok(v);
                 }
             }
             match other {
-                Ok(r) => Err(anyhow!("tabela de precos: HTTP {}", r.status())),
-                Err(e) => Err(anyhow!("tabela de precos indisponivel: {}", e)),
+                Ok(r) => Err(anyhow!("price table: HTTP {}", r.status())),
+                Err(e) => Err(anyhow!("price table unavailable: {}", e)),
             }
         }
     }
@@ -107,59 +94,6 @@ fn to_price(key: &str, v: &serde_json::Value) -> ModelPrice {
     }
 }
 
-pub async fn info(force_refresh: bool) -> anyhow::Result<PricingInfo> {
-    let v = load(force_refresh).await?;
-    let path = cache_path();
-    let updated = path
-        .as_ref()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .and_then(|m| m.modified().ok())
-        .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
-    Ok(PricingInfo {
-        models: v
-            .as_object()
-            .map(|o| o.len().saturating_sub(1))
-            .unwrap_or(0),
-        updated_at: updated,
-        path: path.map(|p| p.to_string_lossy().to_string()),
-    })
-}
-
-/// Busca por substring nas chaves; todas as palavras precisam bater.
-pub async fn search(query: &str, mode: &str, limit: usize) -> anyhow::Result<Vec<ModelPrice>> {
-    let v = load(false).await?;
-    let obj = v
-        .as_object()
-        .ok_or_else(|| anyhow!("tabela de precos invalida"))?;
-    let tokens: Vec<String> = query
-        .to_lowercase()
-        .split_whitespace()
-        .map(|s| s.to_string())
-        .collect();
-    let mut out: Vec<ModelPrice> = obj
-        .iter()
-        .filter(|(k, _)| *k != "sample_spec")
-        .filter(|(k, val)| {
-            let hay = format!(
-                "{} {}",
-                k.to_lowercase(),
-                val["litellm_provider"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_lowercase()
-            );
-            tokens.iter().all(|t| hay.contains(t))
-                && (mode.is_empty() || val["mode"].as_str() == Some(mode))
-        })
-        .map(|(k, val)| to_price(k, val))
-        .collect();
-    out.sort_by(|a, b| a.key.len().cmp(&b.key.len()).then(a.key.cmp(&b.key)));
-    out.truncate(limit.max(1));
-    Ok(out)
-}
-
-/// Normaliza como o LiteLLM: tenta a chave exata, sem prefixo de provedor,
-/// com prefixo conhecido e sem sufixo de data.
 pub async fn price_for(model: &str) -> Option<ModelPrice> {
     let v = load(false).await.ok()?;
     let obj = v.as_object()?;
@@ -179,7 +113,6 @@ pub async fn price_for(model: &str) -> Option<ModelPrice> {
     ] {
         candidates.push(format!("{}{}", p, m));
     }
-    // "claude-sonnet-4-5-20250929" -> "claude-sonnet-4-5"
     if m.len() > 9 {
         let (head, tail) = m.split_at(m.len() - 9);
         if tail.starts_with('-') && tail[1..].chars().all(|c| c.is_ascii_digit()) {
@@ -194,11 +127,8 @@ pub async fn price_for(model: &str) -> Option<ModelPrice> {
     None
 }
 
-/// Custo em dólares de uma chamada, se o modelo estiver na tabela.
 pub fn cost(price: &ModelPrice, input_tokens: u64, output_tokens: u64) -> Option<f64> {
     let i = price.input_per_m? / 1_000_000.0 * input_tokens as f64;
     let o = price.output_per_m.unwrap_or(0.0) / 1_000_000.0 * output_tokens as f64;
     Some(i + o)
 }
-
-pub type PriceMap = HashMap<String, ModelPrice>;

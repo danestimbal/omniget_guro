@@ -128,7 +128,7 @@ impl RedditDownloader {
             .await?;
 
         if !response.status().is_success() {
-            return Err(anyhow!("Reddit retornou HTTP {}", response.status()));
+            return Err(anyhow!("Reddit returned HTTP {}", response.status()));
         }
 
         let json: serde_json::Value = response.json().await?;
@@ -239,8 +239,6 @@ impl RedditDownloader {
     }
 
     fn parse_media(data: &serde_json::Value) -> Option<RedditMedia> {
-        // A crosspost carries no media of its own; the original post is the
-        // last entry of crosspost_parent_list (gallery-dl reddit.py:67-72).
         if let Some(parent) = data
             .get("crosspost_parent_list")
             .and_then(|l| l.as_array())
@@ -297,8 +295,6 @@ impl RedditDownloader {
             }
         }
 
-        // Link posts to external GIF/video hosts: Reddit keeps its own MP4
-        // in preview.reddit_video_preview (gallery-dl reddit.py:250-259).
         data.pointer("/preview/reddit_video_preview")
             .and_then(Self::reddit_video)
     }
@@ -640,6 +636,12 @@ impl RedditDownloader {
                         let _ = progress.send(ProgressUpdate::percent(100.0)).await;
 
                         let file_size = tokio::fs::metadata(&output).await?.len();
+                        let (output, file_size) = crate::core::ytdlp::finish_direct_video(
+                            output,
+                            file_size,
+                            Some(&progress),
+                        )
+                        .await;
                         Ok(DownloadResult {
                             file_path: output,
                             file_size_bytes: file_size,
@@ -664,6 +666,12 @@ impl RedditDownloader {
                             let _ = tokio::fs::remove_file(&audio_tmp).await;
                         }
 
+                        let (video_final, video_bytes) = crate::core::ytdlp::finish_direct_video(
+                            video_final,
+                            video_bytes,
+                            Some(&progress),
+                        )
+                        .await;
                         let _ = progress.send(ProgressUpdate::percent(100.0)).await;
 
                         Ok(DownloadResult {
@@ -681,10 +689,13 @@ impl RedditDownloader {
                         .download_video_with_fallback(
                             &video_quality.url,
                             &output,
-                            progress,
+                            progress.clone(),
                             Some(&opts.cancel_token),
                         )
                         .await?;
+                    let (output, bytes) =
+                        crate::core::ytdlp::finish_direct_video(output, bytes, Some(&progress))
+                            .await;
 
                     Ok(DownloadResult {
                         file_path: output,
@@ -698,7 +709,7 @@ impl RedditDownloader {
                 let url = &info
                     .available_qualities
                     .first()
-                    .ok_or_else(|| anyhow!("Nenhum URL GIF"))?
+                    .ok_or_else(|| anyhow!("No GIF URL"))?
                     .url;
                 let output = opts
                     .output_dir
@@ -723,7 +734,7 @@ impl RedditDownloader {
                 let quality = info
                     .available_qualities
                     .first()
-                    .ok_or_else(|| anyhow!("Nenhum URL de imagem"))?;
+                    .ok_or_else(|| anyhow!("No image URL"))?;
                 let ext = &quality.format;
                 let output = opts.output_dir.join(format!(
                     "{}.{}",
@@ -800,9 +811,6 @@ mod tests {
         }
     }
 
-    // Crosspost: the outer post links to the original thread and has no media
-    // of its own; the video lives in crosspost_parent_list[-1]
-    // (gallery-dl reddit.py:67-72). Trimmed .json shape.
     #[test]
     fn crosspost_uses_the_parent_video() {
         let data = serde_json::json!({
@@ -826,8 +834,6 @@ mod tests {
         );
     }
 
-    // Link post to an external GIF host: no secure_media, but Reddit keeps an
-    // MP4 in preview.reddit_video_preview (gallery-dl reddit.py:250-259).
     #[test]
     fn preview_video_is_the_fallback_without_secure_media() {
         let data = serde_json::json!({

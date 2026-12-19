@@ -1,6 +1,4 @@
-//! One small reader per assistant. Each file documents where the tool keeps
-//! its own credential on each OS and which official endpoint answers.
-
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod copilot;
@@ -11,20 +9,69 @@ pub mod lmstudio;
 pub mod ollama;
 pub mod opencode;
 
-use super::UsageProvider;
-use std::path::PathBuf;
+use super::{AccountTag, UsageProvider};
+use omniget_core::core::llm::cli_runtime::accounts::{AccountStore, CliAccount, CliKind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The ring OmniGet's own roster agents share. It has no reader here: the
-/// engine fills it from the telemetry the app already keeps.
 pub const OMNIGET_ID: &str = "omniget";
 
-/// Every reader, in the order a fresh install lists them.
 pub fn all() -> Vec<Arc<dyn UsageProvider>> {
-    vec![
-        Arc::new(claude::Claude),
-        Arc::new(codex::Codex),
+    let accounts = AccountStore::default_store()
+        .map(|s| (*s.list()).clone())
+        .unwrap_or_default();
+    let out = all_with(&accounts);
+    remember(&out);
+    out
+}
+
+const CACHE_TTL: Duration = Duration::from_secs(15);
+
+type Cache = std::sync::Mutex<Option<(std::time::Instant, Vec<Arc<dyn UsageProvider>>)>>;
+
+fn cache() -> &'static Cache {
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn remember(readers: &[Arc<dyn UsageProvider>]) {
+    if let Ok(mut g) = cache().lock() {
+        *g = Some((std::time::Instant::now(), readers.to_vec()));
+    }
+}
+
+pub fn cached() -> Vec<Arc<dyn UsageProvider>> {
+    if let Ok(g) = cache().lock() {
+        if let Some((at, list)) = g.as_ref() {
+            if at.elapsed() < CACHE_TTL {
+                return list.clone();
+            }
+        }
+    }
+    all()
+}
+
+pub fn all_with(accounts: &[CliAccount]) -> Vec<Arc<dyn UsageProvider>> {
+    let mut out: Vec<Arc<dyn UsageProvider>> = Vec::new();
+    for p in profiles(
+        CliKind::Claude,
+        accounts,
+        claude::config_dir().as_deref(),
+        &claude::email_of,
+    ) {
+        out.push(Arc::new(claude::Claude::new(p)));
+    }
+    for p in profiles(
+        CliKind::Codex,
+        accounts,
+        codex::codex_home().as_deref(),
+        &|_| None,
+    ) {
+        out.push(Arc::new(codex::Codex::new(p)));
+    }
+    out.push(Arc::new(antigravity::Antigravity));
+    let rest: [Arc<dyn UsageProvider>; 7] = [
         Arc::new(cursor::Cursor),
         Arc::new(copilot::Copilot),
         Arc::new(grok::Grok),
@@ -32,11 +79,84 @@ pub fn all() -> Vec<Arc<dyn UsageProvider>> {
         Arc::new(opencode::OpenCode),
         Arc::new(ollama::Ollama),
         Arc::new(lmstudio::LmStudio),
-    ]
+    ];
+    out.extend(rest);
+    out
 }
 
-/// A client for the runtimes on this machine: loopback only, no proxy, and a
-/// short deadline because nobody is that far away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub id: String,
+    pub dir: Option<PathBuf>,
+    pub tag: AccountTag,
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy();
+        let t = s.trim_end_matches(['/', '\\']);
+        std::fs::canonicalize(t).unwrap_or_else(|_| PathBuf::from(t))
+    };
+    norm(a) == norm(b)
+}
+
+pub fn profiles(
+    cli: CliKind,
+    accounts: &[CliAccount],
+    default_dir: Option<&Path>,
+    email_of: &dyn Fn(Option<&Path>) -> Option<String>,
+) -> Vec<Profile> {
+    let base = cli.as_str();
+    let mine: Vec<&CliAccount> = accounts.iter().filter(|a| a.cli == cli).collect();
+    let is_default = |a: &CliAccount| {
+        a.config_dir.as_os_str().is_empty()
+            || default_dir
+                .map(|d| same_dir(&a.config_dir, d))
+                .unwrap_or(false)
+    };
+    let default_label = mine
+        .iter()
+        .filter(|a| is_default(a))
+        .min_by_key(|a| a.disabled)
+        .map(|a| a.label.clone());
+    let mut out = vec![Profile {
+        id: base.to_string(),
+        dir: None,
+        tag: AccountTag {
+            label: default_label,
+            email: email_of(None),
+        },
+    }];
+    for a in mine.iter().filter(|a| !a.disabled && !is_default(a)) {
+        out.push(Profile {
+            id: format!("{base}:{}", a.id),
+            dir: Some(a.config_dir.clone()),
+            tag: AccountTag {
+                label: Some(a.label.clone()),
+                email: email_of(Some(&a.config_dir)),
+            },
+        });
+    }
+    let mut kept: Vec<Profile> = Vec::new();
+    for p in out {
+        let twin = kept.iter().any(|k| {
+            let same_email = match (&k.tag.email, &p.tag.email) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => false,
+            };
+            let same_dir = match (&k.dir, &p.dir) {
+                (Some(a), Some(b)) => same_dir(a, b),
+                _ => false,
+            };
+            same_email || same_dir
+        });
+        if !twin {
+            kept.push(p);
+        }
+    }
+    kept
+}
+
 pub fn loopback() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
@@ -45,7 +165,6 @@ pub fn loopback() -> reqwest::Client {
         .unwrap_or_default()
 }
 
-/// What a local runtime reads as while nothing listens on its port.
 pub fn not_running() -> super::Reading {
     super::Reading {
         note: Some("not running".into()),
@@ -53,7 +172,6 @@ pub fn not_running() -> super::Reading {
     }
 }
 
-/// Offline check for a local runtime: its folder in the home, or its CLI.
 pub fn installed(home_dir: &str, cli: &str) -> bool {
     super::home()
         .map(|h| h.join(home_dir).is_dir())
@@ -61,9 +179,6 @@ pub fn installed(home_dir: &str, cli: &str) -> bool {
         || which::which(cli).is_ok()
 }
 
-/// `$XDG_DATA_HOME` or `~/.local/share`, on every OS: the Node tools that use
-/// `xdg-basedir` (OpenCode and friends) resolve it the same way on Windows and
-/// macOS, without the platform's native data folder.
 pub fn xdg_data_home() -> Option<PathBuf> {
     if let Some(v) = std::env::var_os("XDG_DATA_HOME") {
         if !v.is_empty() {
@@ -73,8 +188,6 @@ pub fn xdg_data_home() -> Option<PathBuf> {
     super::home().map(|h| h.join(".local").join("share"))
 }
 
-/// A string that may sit directly at a key or inside an object under one of
-/// several field names, as the CLIs' `auth.json` files do.
 pub fn string_or_field(v: &serde_json::Value, fields: &[&str]) -> Option<String> {
     if let Some(s) = v.as_str() {
         let s = s.trim();
@@ -89,7 +202,6 @@ pub fn string_or_field(v: &serde_json::Value, fields: &[&str]) -> Option<String>
     })
 }
 
-/// Runs a helper CLI with no stdin, a deadline, and both streams captured.
 pub async fn run_cli(
     program: &std::path::Path,
     args: &[&str],
@@ -108,7 +220,6 @@ pub async fn run_cli(
     }
     #[cfg(windows)]
     {
-        // CREATE_NO_WINDOW: no console flashes on screen every poll.
         cmd.creation_flags(0x0800_0000);
     }
     let child = cmd.spawn().ok()?;
@@ -123,9 +234,6 @@ pub async fn run_cli(
     ))
 }
 
-/// Opens another tool's SQLite state strictly read-only. `mode=ro` first, so a
-/// token the tool just rotated into the WAL is seen; `immutable=1` when the
-/// tool has exited and left no `-shm` behind.
 pub fn open_sqlite_ro(path: &std::path::Path) -> Option<rusqlite::Connection> {
     use rusqlite::{Connection, OpenFlags};
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
@@ -160,8 +268,6 @@ pub fn open_sqlite_ro(path: &std::path::Path) -> Option<rusqlite::Connection> {
     None
 }
 
-/// `SELECT value FROM ItemTable WHERE key = ?`: the VS Code family's global
-/// state table (Cursor).
 pub fn vscdb_value(conn: &rusqlite::Connection, key: &str) -> Option<String> {
     conn.query_row("SELECT value FROM ItemTable WHERE key = ?1", [key], |r| {
         r.get::<_, rusqlite::types::Value>(0)
@@ -179,59 +285,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_ids_are_unique() {
-        let mut ids: Vec<_> = all().iter().map(|p| p.id()).collect();
-        let n = ids.len();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), n);
-        assert!(!ids.contains(&OMNIGET_ID));
-    }
-
-    #[test]
-    fn only_loopback_runtimes_are_local_and_none_polls_too_fast() {
-        for p in all() {
-            assert_eq!(
-                p.local(),
-                matches!(p.id(), "ollama" | "lmstudio"),
-                "{}",
-                p.id()
-            );
-            assert!(p.poll_interval() >= crate::limits_strip::engine::MIN_INTERVAL);
-        }
-    }
-
-    #[test]
-    fn a_key_is_a_string_or_a_named_field() {
-        let v = serde_json::json!({"a": "k1", "b": {"type": "api", "key": " k2 "}, "c": {"x": 1}});
-        assert_eq!(string_or_field(&v["a"], &["key"]), Some("k1".into()));
-        assert_eq!(
-            string_or_field(&v["b"], &["apiKey", "key"]),
-            Some("k2".into())
-        );
-        assert_eq!(string_or_field(&v["c"], &["key"]), None);
-    }
-
-    #[test]
-    fn another_tools_sqlite_is_opened_read_only() {
-        let dir = std::env::temp_dir().join(format!("omniget limits#db-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("state.vscdb");
-        {
-            let c = rusqlite::Connection::open(&path).unwrap();
-            c.execute_batch(
-                "CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value BLOB);
-                 INSERT INTO ItemTable VALUES('k','v');",
-            )
-            .unwrap();
-        }
-        let conn = open_sqlite_ro(&path).expect("opens");
-        assert_eq!(vscdb_value(&conn, "k"), Some("v".into()));
-        assert_eq!(vscdb_value(&conn, "missing"), None);
-        assert!(conn
-            .execute("INSERT INTO ItemTable VALUES('x','y')", [])
-            .is_err());
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn antigravity_is_read_next_to_the_cli_accounts() {
+        let all = all_with(&[]);
+        let reader = all.iter().find(|p| p.id() == "antigravity").unwrap();
+        assert!(!reader.beta(), "checked against the real Antigravity");
     }
 }

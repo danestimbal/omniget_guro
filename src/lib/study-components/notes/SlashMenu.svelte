@@ -23,7 +23,7 @@
     style:left={`${position.x}px`}
     style:top={`${position.y}px`}
     role="listbox"
-    aria-label="Comandos slash"
+    aria-label="Slash commands"
   >
     {#each groups as group (group.group)}
       <div class="group">

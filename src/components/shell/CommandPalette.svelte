@@ -1,6 +1,23 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { goto } from "$app/navigation";
+  import { invoke } from "@tauri-apps/api/core";
+  import NavIcon from "./NavIcon.svelte";
+  import SidebarGlyph from "./SidebarGlyph.svelte";
   import { t } from "$lib/i18n";
+  import {
+    getAppearancePresentation,
+    getSettings,
+    updateSettings,
+    type CuratedDesign,
+  } from "$lib/stores/settings-store.svelte";
+  import { getDownloads } from "$lib/stores/download-store.svelte";
+  import {
+    buildDeepSettingsAndActions,
+    buildDynamicSettingsMatches,
+    buildFallbackCommands,
+    searchQuickItems,
+    type QuickSearchItem,
+  } from "$lib/quick-search-index";
   import {
     closeCommandPalette,
     getCommandPaletteItems,
@@ -8,181 +25,304 @@
     getCommandPaletteSelectedIndex,
     isCommandPaletteOpen,
     moveCommandPaletteSelection,
+    openCommandPalette,
     runCommandPaletteSelected,
     setCommandPaletteQuery,
     setCommandPaletteSelectedIndex,
   } from "$lib/stores/command-palette-store.svelte";
 
+  const CORE_GLYPH_ICONS = new Set(["home", "downloads", "global", "superpowers", "world", "settings", "community", "palette", "youtube"]);
+
+  let dialogEl = $state<HTMLDivElement | null>(null);
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
+  let returnFocus: HTMLElement | null = null;
+  let lastPointer = { x: -1, y: -1 };
+  const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
 
   let open = $derived(isCommandPaletteOpen());
   let query = $derived(getCommandPaletteQuery());
   let selectedIndex = $derived(getCommandPaletteSelectedIndex());
-  let allItems = $derived(getCommandPaletteItems());
+  let baseItems = $derived(getCommandPaletteItems());
 
-  let filtered = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return allItems;
-    return allItems.filter((item) => {
-      const hay = `${item.label} ${item.group} ${item.keywords ?? ""}`.toLowerCase();
-      return hay.includes(q);
+  function toggleMode() {
+    const current = getAppearancePresentation().resolvedMode;
+    void updateSettings({ appearance: { mode: current === "dark" ? "light" : "dark" } });
+  }
+
+  function applyDesign(design: CuratedDesign) {
+    void updateSettings({ appearance: { preset: design } });
+  }
+
+  function openDownloadsFolder() {
+    const dir = getSettings()?.download.default_output_dir;
+    if (dir) {
+      void invoke("open_path_default", { path: dir }).catch(() => goto("/downloads"));
+    } else {
+      void goto("/downloads");
+    }
+  }
+
+  function toggleClipboardWatch() {
+    const current = getSettings()?.download.clipboard_detection ?? false;
+    void updateSettings({ download: { clipboard_detection: !current } });
+  }
+
+  let catalogItems = $derived.by<QuickSearchItem[]>(() => {
+    if (!open) return [];
+    const deep = buildDeepSettingsAndActions((k, vars) => $t(k, vars) as string, {
+      navigate: (href) => void goto(href),
+      toggleMode,
+      applyDesign,
+      openDownloadsFolder,
+      toggleClipboardWatch,
     });
+    const downloadsGroup = ($t("command_palette.group_downloads") as string) || "Downloads";
+    const recentDownloads: QuickSearchItem[] = [...getDownloads().values()]
+      .slice(0, 12)
+      .map((item) => ({
+        id: `dl-${item.id}`,
+        icon: "downloads",
+        label: item.name || item.url || String(item.id),
+        subtitle: item.platform,
+        group: downloadsGroup,
+        keywords: `${item.name ?? ""} ${item.platform ?? ""} ${item.status} ${item.url ?? ""}`,
+        action: () => void goto("/downloads"),
+      }));
+    return [...baseItems, ...deep, ...recentDownloads];
   });
 
-  // Group headers only when the list is unfiltered; a search result reads
-  // better as one flat ranked list.
-  let grouped = $derived.by(() => {
-    if (query.trim()) return null;
-    const map = new Map<string, number[]>();
-    filtered.forEach((item, i) => {
-      const list = map.get(item.group) ?? [];
-      list.push(i);
-      map.set(item.group, list);
-    });
-    return [...map.entries()];
+  let filtered = $derived.by<QuickSearchItem[]>(() => {
+    if (!open) return [];
+    const trimmed = query.trim();
+    const direct = searchQuickItems(catalogItems, trimmed, 16);
+    if (!trimmed) return direct;
+    const seenIds = new Set(direct.map((item) => item.id));
+    const dynamicSettings = buildDynamicSettingsMatches(
+      trimmed,
+      (k, vars) => $t(k, vars) as string,
+      (href) => void goto(href),
+      seenIds,
+      5,
+    );
+    const merged = [...direct, ...dynamicSettings].slice(0, 18);
+    if (merged.length > 0) return merged;
+    return buildFallbackCommands(trimmed, (k, vars) => $t(k, vars) as string, (href) => void goto(href));
   });
+
+  let selectedId = $derived(filtered[selectedIndex] ? `command-option-${selectedIndex}` : undefined);
 
   $effect(() => {
     if (open && inputEl) {
+      const a = document.activeElement;
+      if (a instanceof HTMLElement && !a.closest(".mac-command-palette")) returnFocus = a;
+      lastPointer = { x: -1, y: -1 };
       inputEl.focus();
       inputEl.select();
     }
   });
 
   $effect(() => {
-    if (selectedIndex >= filtered.length) {
+    if (selectedIndex > 0 && selectedIndex >= filtered.length) {
       setCommandPaletteSelectedIndex(0);
     }
   });
 
   $effect(() => {
     if (!open || !listEl) return;
-    const el = listEl.querySelector<HTMLElement>(`[data-index="${selectedIndex}"]`);
-    el?.scrollIntoView({ block: "nearest" });
+    if (!selectedIndex) listEl.scrollTop = 0;
+    else if (selectedId) document.getElementById(selectedId)?.scrollIntoView({ block: "nearest" });
   });
 
+  function dismiss() {
+    const target = returnFocus;
+    returnFocus = null;
+    closeCommandPalette();
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  }
+
+  function trapFocus(e: KeyboardEvent) {
+    if (!dialogEl) return;
+    const focusables = Array.from(dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+      (el) => el.offsetParent !== null,
+    );
+    if (focusables.length === 0) {
+      e.preventDefault();
+      dialogEl.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    e.preventDefault();
+    if (!active || !dialogEl.contains(active)) {
+      (e.shiftKey ? last : first).focus();
+      return;
+    }
+    const idx = focusables.indexOf(active);
+    const nextIdx = e.shiftKey
+      ? (idx <= 0 ? focusables.length - 1 : idx - 1)
+      : (idx < 0 || idx >= focusables.length - 1 ? 0 : idx + 1);
+    focusables[nextIdx].focus();
+  }
+
+  $effect(() => {
+    if (!open || !dialogEl) return;
+    const onFocusIn = (e: FocusEvent) => {
+      // WHY: Bail immediately once closeCommandPalette() flips open=false before effect teardown runs.
+      if (!isCommandPaletteOpen() || !dialogEl) return;
+      const target = e.target as Node | null;
+      if (target && !dialogEl.contains(target)) {
+        inputEl?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  });
+
+  function onItemPointerMove(e: PointerEvent, index: number) {
+    // WHY: Guard against stationary pointer hover hijacking arrow-key navigation during scroll.
+    const dx = Math.abs(e.clientX - lastPointer.x);
+    const dy = Math.abs(e.clientY - lastPointer.y);
+    if (lastPointer.x === -1 || dx > 4 || dy > 4) {
+      lastPointer = { x: e.clientX, y: e.clientY };
+      if (selectedIndex !== index) setCommandPaletteSelectedIndex(index);
+    }
+  }
+
   function onKeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (open) dismiss();
+      else openCommandPalette();
+      return;
+    }
     if (!open) return;
     if (e.key === "Escape") {
       e.preventDefault();
-      closeCommandPalette();
-      return;
-    }
-    if (e.key === "ArrowDown") {
+      dismiss();
+    } else if (e.key === "Tab") {
+      trapFocus(e);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      moveCommandPaletteSelection(1, filtered.length);
-      return;
-    }
-    if (e.key === "ArrowUp") {
-      e.preventDefault();
-      moveCommandPaletteSelection(-1, filtered.length);
-      return;
-    }
-    if (e.key === "Enter") {
+      inputEl?.focus();
+      moveCommandPaletteSelection(e.key === "ArrowDown" ? 1 : -1, filtered.length);
+    } else if (e.key === "Enter" && document.activeElement === inputEl) {
       e.preventDefault();
       runCommandPaletteSelected(filtered);
     }
   }
-
-  onMount(() => {
-    const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        import("$lib/stores/command-palette-store.svelte").then((m) => m.openCommandPalette());
-      }
-      onKeydown(e);
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  });
-
-  function glyphFor(id: string): string {
-    if (id.startsWith("nav-home")) return "M4 10.5 12 4l8 6.5V20H4z";
-    if (id.startsWith("nav-downloads")) return "M12 4v11m0 0 4-4m-4 4-4-4M5 20h14";
-    if (id.startsWith("nav-settings")) return "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7-3 1.5-.9-1-1.7-1.7.5a6 6 0 0 0-1.4-1.4l.5-1.7-1.7-1L14.3 7a6 6 0 0 0-2-.5V4.8h-2v1.7a6 6 0 0 0-2 .5L6.9 5.8l-1.7 1 .5 1.7A6 6 0 0 0 4.3 10L2.6 9.5l-1 1.7L3 12l-1.4.9 1 1.7 1.7-.5a6 6 0 0 0 1.4 1.4l-.5 1.7 1.7 1L8.3 17a6 6 0 0 0 2 .5v1.7h2v-1.7a6 6 0 0 0 2-.5l1.4 1.2 1.7-1-.5-1.7a6 6 0 0 0 1.4-1.4l1.7.5 1-1.7L19 12z";
-    if (id.startsWith("nav-superpowers")) return "M13 2 4 14h7l-1 8 9-12h-7z";
-    if (id.startsWith("nav-about")) return "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm0-13v.01M12 11v6";
-    if (id.startsWith("action-paste")) return "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2";
-    return "M6 12h12M12 6v12";
-  }
 </script>
 
+<svelte:window onkeydown={onKeydown} />
+
 {#if open}
-  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-  <div class="mac-command-backdrop" role="presentation" onclick={() => closeCommandPalette()}>
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <div class="mac-command-palette" role="dialog" tabindex="-1" aria-label={$t("command_palette.open")} onclick={(e) => e.stopPropagation()}>
+  <div class="mac-command-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && dismiss()}>
+    <div bind:this={dialogEl} class="mac-command-palette" role="dialog" aria-modal="true" tabindex="-1" aria-label={$t("command_palette.open")}>
       <div class="mac-command-input-row">
-        <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true">
-          <path d="M8.5 2.5a6 6 0 1 0 3.67 10.74l3.8 3.79a1 1 0 0 0 1.41-1.41l-3.79-3.8A6 6 0 0 0 8.5 2.5zM4.5 8.5a4 4 0 1 1 8 0 4 4 0 0 1-8 0z" />
+        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="9" cy="9" r="5.5" />
+          <path d="m13.5 13.5 3.5 3.5" />
         </svg>
         <input
           bind:this={inputEl}
           class="mac-command-input"
           type="search"
-          placeholder={$t("command_palette.placeholder")}
+          placeholder={$t("command_palette.search_shortcut_hint")}
           value={query}
           oninput={(e) => setCommandPaletteQuery((e.target as HTMLInputElement).value)}
           spellcheck="false"
           autocomplete="off"
           role="combobox"
+          aria-label={$t("command_palette.open")}
           aria-expanded="true"
+          aria-activedescendant={selectedId}
           aria-controls="command-palette-list"
           aria-autocomplete="list"
         />
-        <span class="kbd">esc</span>
+        <button type="button" class="kbd mac-command-close" onclick={dismiss} aria-label={$t("common.close")} aria-keyshortcuts="Escape">esc</button>
       </div>
-      <div class="mac-command-list" id="command-palette-list" role="listbox" bind:this={listEl}>
-        {#if filtered.length === 0}
-          <div class="mac-command-empty">{$t("command_palette.empty")}</div>
-        {:else if grouped}
-          {#each grouped as [group, indexes] (group)}
-            <div class="mac-command-group">{group}</div>
-            {#each indexes as i (filtered[i].id)}
-              {@const item = filtered[i]}
-              <button
-                type="button"
-                class="mac-command-item"
-                class:selected={i === selectedIndex}
-                role="option"
-                aria-selected={i === selectedIndex}
-                data-index={i}
-                onclick={() => runCommandPaletteSelected(filtered)}
-                onmouseenter={() => setCommandPaletteSelectedIndex(i)}
-              >
-                <span class="mac-command-item-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d={glyphFor(item.id)} /></svg>
-                </span>
-                <span class="mac-command-item-label">{item.label}</span>
-              </button>
-            {/each}
-          {/each}
-        {:else}
-          {#each filtered as item, i (item.id)}
-            <button
-              type="button"
-              class="mac-command-item"
-              class:selected={i === selectedIndex}
-              role="option"
-              aria-selected={i === selectedIndex}
-              data-index={i}
-              onclick={() => runCommandPaletteSelected(filtered)}
-              onmouseenter={() => setCommandPaletteSelectedIndex(i)}
-            >
-              <span class="mac-command-item-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d={glyphFor(item.id)} /></svg>
-              </span>
-              <span class="mac-command-item-label">{item.label}</span>
-              <span class="mac-command-item-group">{item.group}</span>
-            </button>
-          {/each}
+      <div class="mac-command-list" id="command-palette-list" role="listbox" aria-label={$t("command_palette.open")} bind:this={listEl}>
+        {#if !query.trim() && filtered.length > 0}
+          <div class="mac-command-group" role="presentation">{$t("command_palette.suggested")}</div>
         {/if}
+        {#each filtered as item, i (item.id)}
+          <button
+            type="button"
+            class="mac-command-item"
+            class:selected={i === selectedIndex}
+            role="option"
+            id={`command-option-${i}`}
+            tabindex="-1"
+            aria-selected={i === selectedIndex}
+            onclick={() => runCommandPaletteSelected(filtered, i)}
+            onpointermove={(e) => onItemPointerMove(e, i)}
+          >
+            {#if item.icon && CORE_GLYPH_ICONS.has(item.icon)}
+              <SidebarGlyph icon={item.icon === "palette" ? "superpowers" : item.icon} size={18} active={i === selectedIndex} />
+            {:else if item.icon}
+              <NavIcon icon={item.icon} size={22} />
+            {:else if item.id === "action-paste"}
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2H9z" />
+              </svg>
+            {:else}
+              <SidebarGlyph icon="settings" size={18} active={i === selectedIndex} />
+            {/if}
+            <span class="cmd-copy">
+              <span class="mac-command-item-label">{item.label}</span>
+              {#if item.subtitle}
+                <span class="cmd-sub">{item.subtitle}</span>
+              {/if}
+            </span>
+            <span class="mac-command-item-group">{item.group}</span>
+          </button>
+        {:else}
+          <div class="mac-command-empty" role="status">
+            <p>{$t("command_palette.empty")}</p>
+            <p class="cmd-empty-hint">{$t("command_palette.empty_hint")}</p>
+          </div>
+        {/each}
       </div>
       <div class="mac-command-footer">
         <span><span class="kbd">↑</span><span class="kbd">↓</span> {$t("command_palette.navigate")}</span>
         <span><span class="kbd">↩</span> {$t("command_palette.select")}</span>
+        <span class="cmd-footer-hint">{$t("command_palette.empty_hint")}</span>
       </div>
     </div>
   </div>
 {/if}
+
+<style>
+  .cmd-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    overflow: hidden;
+  }
+
+  .cmd-sub {
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 1;
+  }
+
+  .cmd-empty-hint {
+    margin-block-start: var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+  }
+
+  .cmd-footer-hint {
+    margin-inline-start: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>

@@ -544,7 +544,7 @@
       </ul>
       <footer>
         <button class="btn ghost" onclick={() => (markPageOpen = false)}>
-          Fechar
+          Close
         </button>
       </footer>
     </div>

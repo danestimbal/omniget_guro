@@ -584,7 +584,7 @@
       {/if}
       <div class="modal-actions">
         <button type="button" class="btn-secondary" onclick={closeConfig}>
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"

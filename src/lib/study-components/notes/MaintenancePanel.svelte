@@ -217,7 +217,7 @@ import { t } from "$lib/i18n";
           onclick={cancelImport}
           disabled={importing}
         >
-          Cancelar
+          Cancel
         </button>
         <button
           type="button"

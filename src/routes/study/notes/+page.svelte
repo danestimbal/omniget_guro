@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { page as routePage } from "$app/stores";
+  import { page as routePage } from "$app/state";
   import { t } from "$lib/i18n";
   import { awardXp } from "$lib/study-gamification";
   import ConfirmDialog from "$lib/study-components/ConfirmDialog.svelte";
@@ -276,7 +276,7 @@
 
   onMount(async () => {
     await probeNotesAvailability();
-    const target = $routePage.url.searchParams.get("page");
+    const target = routePage.url.searchParams.get("page");
     if (target) {
       await gotoPageByName(target);
       return;
@@ -314,7 +314,7 @@
     {/if}
 
     {#if loading}
-      <div class="state">Carregando…</div>
+      <div class="state">Loading…</div>
     {:else if notesTableMissing}
       <div class="state err">
         <p>{$t("study.library.error_loading_notes")}</p>
@@ -348,7 +348,7 @@
               renameValue = currentPage?.name ?? "";
               renameOpen = true;
             }}
-            title="Click para renomear"
+            title="Click to rename"
           >
             {currentPage.title ?? currentPage.name}
           </button>
@@ -390,14 +390,14 @@
           <a
             class="btn ghost sm"
             href="/study/notes/shortcuts"
-            title="Atalhos do editor"
+            title="Editor shortcuts"
           >
             ?
           </a>
           <button
             class="btn ghost sm"
             onclick={() => window.print()}
-            title="Imprimir / Salvar PDF (Ctrl+P)"
+            title="Print / Save PDF (Ctrl+P)"
           >
             Imprimir/PDF
           </button>

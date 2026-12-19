@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatBinding } from "$lib/platform";
+  import { formatBinding } from "$lib/study-compat";
   import { onMount } from "svelte";
   import { notebooksStore } from "$lib/study-notes/notebooks-store.svelte";
 

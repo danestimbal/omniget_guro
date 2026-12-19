@@ -1,9 +1,5 @@
-//! Writing, correcting, forgetting and listing records. Every read goes
-//! through [`scope_filter`], so a scope the caller cannot read never reaches
-//! a result, a count or an error message.
-
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
 
 use super::super::ctx::{AssistCtx, Scope};
@@ -15,7 +11,6 @@ use super::{
     MAX_CONTENT_CHARS,
 };
 
-/// Columns of `memory_records r`, in the order [`row_to_record`] reads them.
 pub(super) const COLS: &str = "r.id, r.scope, r.category, r.subject, r.content, r.data, \
     r.source_kind, r.source_id, r.source_conversation, r.author, r.source_ms, r.confidence, \
     r.evidence, r.valid_until, r.version, r.chain, r.supersedes, r.status, r.created_ms, r.updated_ms";
@@ -59,8 +54,6 @@ pub(super) fn row_to_record(r: &Row) -> rusqlite::Result<MemoryRecord> {
     })
 }
 
-/// `col IN (<readable scopes>)`, with its parameters. The UI principal reads
-/// every scope of its own; a ctx with no readable scope reads nothing.
 pub(super) fn scope_filter(ctx: &AssistCtx, col: &str) -> (String, Vec<SqlValue>) {
     if ctx.is_user_ui() {
         return ("1=1".into(), Vec::new());
@@ -185,7 +178,6 @@ fn clean_subject(s: Option<&str>) -> Option<String> {
         .map(|s| s.chars().take(120).collect())
 }
 
-/// End of the local day `now` falls in (default validity of temporary context).
 pub(crate) fn end_of_local_day(now: i64) -> i64 {
     use chrono::{Local, TimeZone};
     let Some(dt) = Local.timestamp_millis_opt(now).single() else {
@@ -210,16 +202,10 @@ fn clamp_confidence(c: f64) -> f64 {
 #[derive(Debug, Clone, Serialize)]
 pub struct Written {
     pub record: MemoryRecord,
-    /// False when an equal record already existed (idempotent write) or a
-    /// stated preference already covers the subject.
     pub created: bool,
-    /// `duplicate` | `declared_exists` | `downgraded_to_candidate`.
     pub note: Option<String>,
 }
 
-/// Writes one record. Idempotent per origin; a subject already covered by an
-/// active record of the same group is superseded (a new version of that
-/// chain), except that an inference never displaces a stated preference.
 pub fn remember(
     db: &AssistDb,
     ctx: &AssistCtx,
@@ -254,7 +240,6 @@ pub fn remember(
     }
 
     db.tx(|tx| {
-        // Same origin, same content: the same record.
         let existing = query_records(
             tx,
             &format!("SELECT {COLS} FROM memory_records r WHERE r.principal = ? AND r.origin_hash = ? LIMIT 1"),
@@ -266,8 +251,6 @@ pub fn remember(
         }
         let hits = tombstoned(tx, &[&oh, &ch]).map_err(db_err)?;
         if !hits.is_empty() {
-            // Only the person, on the memory screen, may bring back
-            // something they asked to forget.
             if ctx.is_user_ui() && new.source.author == "user" {
                 for h in &hits {
                     tx.execute("DELETE FROM memory_tombstones WHERE hash = ?1", [h]).map_err(db_err)?;
@@ -353,7 +336,6 @@ fn max_version(conn: &Connection, chain: &str) -> rusqlite::Result<i64> {
     )
 }
 
-/// One record the caller may read, whatever its status.
 pub fn get(db: &AssistDb, ctx: &AssistCtx, id: &str) -> Result<MemoryRecord, String> {
     let (filter, mut p) = scope_filter(ctx, "r.scope");
     let mut params: Vec<SqlValue> = vec![ctx.principal.clone().into(), id.to_string().into()];
@@ -406,7 +388,6 @@ fn active(db: &AssistDb, ctx: &AssistCtx, rec: &MemoryRecord) -> Result<(), Stri
     })
 }
 
-/// A new version of an active record.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Correction {
     pub content: String,
@@ -422,8 +403,6 @@ pub struct Correction {
     pub valid_until: Option<i64>,
 }
 
-/// "Actually…": the record becomes `superseded` and a new version of its
-/// chain takes its place. Returns the new version.
 pub fn correct(
     db: &AssistDb,
     ctx: &AssistCtx,
@@ -470,8 +449,6 @@ pub fn correct(
         }
         let version = max_version(tx, &old.chain).map_err(db_err)? + 1;
         set_status(tx, &old.id, Status::Superseded, now).map_err(db_err)?;
-        // A different origin can hash like an older version of this same
-        // chain; the origin index is not unique, so the chain stays intact.
         let rec = MemoryRecord {
             id: super::super::new_id(),
             scope: old.scope.clone(),
@@ -500,8 +477,6 @@ pub fn correct(
     })
 }
 
-/// "That was not it": the record leaves recall and profile, and stays in the
-/// history as withdrawn (unlike [`forget`]).
 pub fn retract(db: &AssistDb, ctx: &AssistCtx, id: &str, now: i64) -> Result<MemoryRecord, String> {
     let old = get(db, ctx, id)?;
     writable(ctx, &old)?;
@@ -513,51 +488,10 @@ pub fn retract(db: &AssistDb, ctx: &AssistCtx, id: &str, now: i64) -> Result<Mem
     get(db, ctx, id)
 }
 
-/// The person confirms a candidate: a new version, stated by them.
-pub fn confirm(db: &AssistDb, ctx: &AssistCtx, id: &str, now: i64) -> Result<MemoryRecord, String> {
-    if !ctx.is_user_ui() {
-        return Err(format!(
-            "{ERR_ASSIST_SCOPE}: only the person can confirm a guess"
-        ));
-    }
-    let old = get(db, ctx, id)?;
-    if old.category != Category::Inference {
-        return Err(format!(
-            "{ERR_MEMORY_INVALID}: only guesses need confirming"
-        ));
-    }
-    correct(
-        db,
-        ctx,
-        id,
-        Correction {
-            content: old.content.clone(),
-            category: Some(Category::Declared),
-            subject: old.subject.clone(),
-            evidence: old.evidence.clone(),
-            confidence: Some(1.0),
-            valid_until: None,
-        },
-        Source {
-            kind: "user".into(),
-            id: Some(format!("confirm:{}", old.id)),
-            conversation: None,
-            author: "user".into(),
-            at_ms: now,
-        },
-        now,
-    )
-}
-
-/// Removes the record's whole chain (every version), any other record with
-/// the same text in the same scope, their index rows and the cached
-/// profiles, and leaves hashes behind so nothing brings them back. Returns
-/// how many rows were removed.
 pub fn forget(db: &AssistDb, ctx: &AssistCtx, id: &str, now: i64) -> Result<usize, String> {
     let rec = get(db, ctx, id)?;
     writable(ctx, &rec)?;
     let principal = ctx.principal.clone();
-    // Overwrite freed pages instead of leaving the text in them.
     db.with(|c| c.execute_batch("PRAGMA secure_delete = ON;"))?;
     let removed = db.tx(|tx| {
         let mut chains: Vec<String> = vec![rec.chain.clone()];
@@ -584,8 +518,6 @@ pub fn forget(db: &AssistDb, ctx: &AssistCtx, id: &str, now: i64) -> Result<usiz
                 }
             }
         }
-        // The same words may live on as a film reaction in a reading
-        // journey; forgetting here must reach that copy too.
         let texts: Vec<String> = {
             let mut s = tx
                 .prepare("SELECT content FROM memory_records WHERE principal = ?1 AND chain = ?2")
@@ -604,7 +536,7 @@ pub fn forget(db: &AssistDb, ctx: &AssistCtx, id: &str, now: i64) -> Result<usiz
         let journey_scopes = (!ctx.is_user_ui()).then(|| {
             ctx.writable.iter().map(|s| s.key()).collect::<Vec<String>>()
         });
-        crate::core::assist::reading::store::forget_reactions_mentioned(
+        forget_reactions_mentioned(
             tx,
             &principal,
             journey_scopes.as_deref(),
@@ -632,6 +564,8 @@ pub fn forget(db: &AssistDb, ctx: &AssistCtx, id: &str, now: i64) -> Result<usiz
                 }
                 tx.execute("DELETE FROM memory_fts WHERE record_id = ?1", [rid]).map_err(db_err)?;
             }
+            let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+            super::graph::purge(tx, &ids).map_err(db_err)?;
             removed += tx
                 .execute("DELETE FROM memory_records WHERE principal = ?1 AND chain = ?2", params![principal, chain])
                 .map_err(db_err)?;
@@ -643,22 +577,6 @@ pub fn forget(db: &AssistDb, ctx: &AssistCtx, id: &str, now: i64) -> Result<usiz
     Ok(removed)
 }
 
-/// Every version of the record's chain the caller may read, oldest first.
-pub fn history(db: &AssistDb, ctx: &AssistCtx, id: &str) -> Result<Vec<MemoryRecord>, String> {
-    let rec = get(db, ctx, id)?;
-    let (filter, mut p) = scope_filter(ctx, "r.scope");
-    let mut params: Vec<SqlValue> = vec![ctx.principal.clone().into(), rec.chain.into()];
-    params.append(&mut p);
-    db.with(|c| {
-        query_records(
-            c,
-            &format!("SELECT {COLS} FROM memory_records r WHERE r.principal = ? AND r.chain = ? AND {filter} ORDER BY r.version"),
-            params,
-        )
-    })
-}
-
-/// Marks temporary context whose validity ended as `expired`.
 pub fn expire_due(db: &AssistDb, now: i64) -> Result<usize, String> {
     db.tx(|tx| {
         let ids: Vec<String> = {
@@ -678,83 +596,169 @@ pub fn expire_due(db: &AssistDb, now: i64) -> Result<usize, String> {
     })
 }
 
-/// Records the caller may read, optionally of one scope; active ones first.
-pub fn list(
-    db: &AssistDb,
-    ctx: &AssistCtx,
-    scope: Option<&Scope>,
-    include_inactive: bool,
-    now: i64,
-) -> Result<Vec<MemoryRecord>, String> {
-    expire_due(db, now)?;
-    if let Some(s) = scope {
-        if !ctx.can_read(s) {
-            return Ok(Vec::new());
-        }
-    }
-    let (filter, mut p) = scope_filter(ctx, "r.scope");
-    let mut params: Vec<SqlValue> = vec![ctx.principal.clone().into()];
-    let mut sql = format!("SELECT {COLS} FROM memory_records r WHERE r.principal = ? AND {filter}");
-    params.append(&mut p);
-    if let Some(s) = scope {
-        sql.push_str(" AND r.scope = ?");
-        params.push(s.key().into());
-    }
-    if !include_inactive {
-        sql.push_str(" AND r.status = 'active'");
-    }
-    sql.push_str(" ORDER BY (r.status <> 'active'), r.category, r.updated_ms DESC LIMIT 2000");
-    db.with(|c| query_records(c, &sql, params))
+fn fold_title(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_lowercase().next().unwrap_or(c)
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ScopeSummary {
-    pub scope: Scope,
-    pub active: i64,
-    pub candidates: i64,
-    pub inactive: i64,
-}
-
-/// Scopes that hold records the caller may read, with counts.
-pub fn scopes(db: &AssistDb, ctx: &AssistCtx, now: i64) -> Result<Vec<ScopeSummary>, String> {
-    expire_due(db, now)?;
-    let (filter, mut p) = scope_filter(ctx, "r.scope");
-    let mut params: Vec<SqlValue> = vec![ctx.principal.clone().into()];
-    params.append(&mut p);
-    let rows: Vec<(String, i64, i64, i64)> = db.with(|c| {
-        let mut s = c.prepare(&format!(
-            "SELECT r.scope,
-                SUM(r.status = 'active'),
-                SUM(r.status = 'active' AND r.category = 'inference'),
-                SUM(r.status <> 'active')
-             FROM memory_records r WHERE r.principal = ? AND {filter}
-             GROUP BY r.scope ORDER BY r.scope"
-        ))?;
-        let rows = s.query_map(rusqlite::params_from_iter(params), |r| {
+pub(super) fn forget_reactions_mentioned(
+    tx: &rusqlite::Transaction,
+    principal: &str,
+    journey_scopes: Option<&[String]>,
+    forgotten_texts: &[String],
+) -> rusqlite::Result<usize> {
+    let texts: Vec<String> = forgotten_texts
+        .iter()
+        .map(|t| format!(" {} ", fold_title(t)))
+        .collect();
+    if texts.iter().all(|t| t.trim().is_empty()) {
+        return Ok(0);
+    }
+    let rows: Vec<(String, String, String, Option<String>)> = {
+        let mut s = tx.prepare(
+            "SELECT e.id, j.scope, m.title, m.original_title
+               FROM reading_viewing_events e
+               JOIN reading_journeys j ON j.id = e.journey_id
+               JOIN reading_movies m ON m.id = e.movie_id
+              WHERE j.principal = ?1 AND e.kind IN ('watched','abandoned')
+                AND (e.reaction IS NOT NULL OR e.reasons_json <> '[]')",
+        )?;
+        let rows = s.query_map([principal], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?;
-        rows.collect()
-    })?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(k, a, c, i)| {
-            Scope::parse(&k).map(|scope| ScopeSummary {
-                scope,
-                active: a,
-                candidates: c,
-                inactive: i,
-            })
-        })
-        .collect())
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut cleared = 0;
+    let mut named_titles: Vec<(String, String)> = Vec::new();
+    for (event, scope, title, original) in rows {
+        if let Some(allowed) = journey_scopes {
+            if !allowed.iter().any(|a| a == &scope) {
+                continue;
+            }
+        }
+        let names: Vec<String> = [Some(title), original]
+            .into_iter()
+            .flatten()
+            .map(|n| fold_title(&n))
+            .filter(|n| n.chars().count() >= 3)
+            .collect();
+        let named = names
+            .iter()
+            .any(|n| texts.iter().any(|t| t.contains(&format!(" {n} "))));
+        if named {
+            cleared += tx.execute(
+                "UPDATE reading_viewing_events SET reaction = NULL, reasons_json = '[]' WHERE id = ?1",
+                [&event],
+            )?;
+            for n in names {
+                if !named_titles.iter().any(|(sc, t)| sc == &scope && t == &n) {
+                    named_titles.push((scope.clone(), n));
+                }
+            }
+        }
+    }
+    redact_round_texts(tx, principal, &named_titles)?;
+    Ok(cleared)
 }
 
-/// Whether a record id exists at all, any principal or scope. Internal to
-/// import (never exposed through a ctx).
-pub(super) fn exists_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT chain FROM memory_records WHERE id = ?1",
-        [id],
-        |r| r.get(0),
-    )
-    .optional()
+const REDACTED: &str = "[reason removed: you asked to forget it]";
+
+fn redact_round_texts(
+    tx: &rusqlite::Transaction,
+    principal: &str,
+    named: &[(String, String)],
+) -> rusqlite::Result<()> {
+    if named.is_empty() {
+        return Ok(());
+    }
+    let redact = |text: &str, titles: &[&str]| -> Option<String> {
+        let mut kept = Vec::new();
+        let mut dropped = false;
+        for sentence in split_sentences(text) {
+            let folded = format!(" {} ", fold_title(&sentence));
+            if titles.iter().any(|t| folded.contains(&format!(" {t} "))) {
+                dropped = true;
+            } else {
+                kept.push(sentence);
+            }
+        }
+        dropped.then(|| {
+            if kept.is_empty() {
+                REDACTED.to_string()
+            } else {
+                format!("{} {REDACTED}", kept.join(" "))
+            }
+        })
+    };
+    let rounds: Vec<(String, String, Option<String>)> = {
+        let mut s = tx.prepare(
+            "SELECT r.id, j.scope, r.reason FROM reading_rounds r
+               JOIN reading_journeys j ON j.id = r.journey_id WHERE j.principal = ?1",
+        )?;
+        let rows = s.query_map([principal], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (round, scope, reason) in rounds {
+        let titles: Vec<&str> = named
+            .iter()
+            .filter(|(sc, _)| sc == &scope)
+            .map(|(_, t)| t.as_str())
+            .collect();
+        if titles.is_empty() {
+            continue;
+        }
+        if let Some(new) = reason.as_deref().and_then(|r| redact(r, &titles)) {
+            tx.execute(
+                "UPDATE reading_rounds SET reason = ?1 WHERE id = ?2",
+                params![new, round],
+            )?;
+        }
+        let items: Vec<(String, Option<String>)> = {
+            let mut s =
+                tx.prepare("SELECT id, why FROM reading_round_items WHERE round_id = ?1")?;
+            let rows = s.query_map([&round], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (item, why) in items {
+            if let Some(new) = why.as_deref().and_then(|w| redact(w, &titles)) {
+                tx.execute(
+                    "UPDATE reading_round_items SET why = ?1 WHERE id = ?2",
+                    params![new, item],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn split_sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in text.chars() {
+        cur.push(c);
+        if matches!(c, '.' | '!' | '?' | ';') {
+            let t = cur.trim().to_string();
+            if !t.is_empty() {
+                out.push(t);
+            }
+            cur.clear();
+        }
+    }
+    let t = cur.trim().to_string();
+    if !t.is_empty() {
+        out.push(t);
+    }
+    out
 }

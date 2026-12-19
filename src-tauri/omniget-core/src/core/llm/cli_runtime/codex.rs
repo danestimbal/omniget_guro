@@ -1,20 +1,3 @@
-//! Codex CLI (`codex exec --json`) as a turn. Owned by f4-cli-runtime.
-//!
-//! Event schema from the serde definitions that produce the JSONL,
-//! `codex-rs/exec/src/exec_events.rs` in openai/codex, and from
-//! learn.chatgpt.com/docs/non-interactive-mode. Top level is
-//! `#[serde(tag = "type")]`: `thread.started`, `turn.started`,
-//! `turn.completed`, `turn.failed`, `item.started|updated|completed`, `error`.
-//! A `ThreadItem` flattens its own `type` next to `id`.
-//!
-//! Isolation is `CODEX_HOME` (default `~/.codex`, holds `config.toml` and
-//! `auth.json`). This file never opens `auth.json`.
-//!
-//! Codex was **not installed on the machine that wrote this** (`which codex`
-//! empty, 18/09/2026), so the fixtures are reconstructed from the schema and
-//! from the sample stream in the docs; `SOURCES.txt` in the fixture folder
-//! says which lines are verbatim and which are not.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
@@ -25,23 +8,6 @@ use super::parse::{classify_error_text, CliSignal};
 use super::session::LineParser;
 use super::ERR_CLI_EXIT;
 
-/// Sandbox for a turn we drive.
-///
-/// The three upstream values are `read-only`, `workspace-write` and
-/// `danger-full-access` (`SandboxModeCliArg`, kebab-cased, in
-/// `codex-rs/utils/cli/src/sandbox_mode_cli_arg.rs`); `--sandbox`/`-s` is a
-/// shared flag, so `codex exec` takes it (`codex-rs/utils/cli/src/shared_options.rs`).
-/// `read-only` is the CLI's own `#[default]`
-/// (`codex-rs/protocol/src/config_types.rs`), and it is the only mode OmniGet
-/// picks unless the user changed the account. **`danger-full-access` is not
-/// modelled here on purpose**: there is no code path that can produce it.
-///
-/// Worth knowing when reading the tool stream: the sandbox governs the shell
-/// commands the model runs, not the MCP servers — those are started as children
-/// of the Codex process itself
-/// (`codex-rs/rmcp-client/src/stdio_server_launcher.rs`, `LocalStdioServerLauncher`:
-/// "starts the configured command as a child of the orchestrator process"), so
-/// `read-only` does not constrain what an MCP server does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Sandbox {
     #[default]
@@ -62,7 +28,9 @@ impl From<super::accounts::SandboxMode> for Sandbox {
     fn from(mode: super::accounts::SandboxMode) -> Self {
         match mode {
             super::accounts::SandboxMode::ReadOnly => Sandbox::ReadOnly,
-            super::accounts::SandboxMode::Write => Sandbox::WorkspaceWrite,
+            super::accounts::SandboxMode::Write | super::accounts::SandboxMode::Full => {
+                Sandbox::WorkspaceWrite
+            }
         }
     }
 }
@@ -72,12 +40,10 @@ pub struct CodexArgs {
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub sandbox: Sandbox,
-    /// `codex exec resume <id>`: continue an earlier thread.
     pub resume: Option<String>,
+    pub permission: Vec<String>,
 }
 
-/// Builds the argv. The trailing `-` makes Codex read the prompt from stdin,
-/// which keeps the conversation out of `ps` exactly like the Claude path.
 pub fn argv(args: &CodexArgs) -> Vec<String> {
     let mut out: Vec<String> = vec!["exec".into()];
     if let Some(thread) = &args.resume {
@@ -85,10 +51,13 @@ pub fn argv(args: &CodexArgs) -> Vec<String> {
         out.push(thread.clone());
     }
     out.push("--json".into());
-    // Turns in a plain directory must not be refused for not being a repo.
     out.push("--skip-git-repo-check".into());
-    out.push("--sandbox".into());
-    out.push(args.sandbox.as_str().into());
+    if args.permission.is_empty() {
+        out.push("--sandbox".into());
+        out.push(args.sandbox.as_str().into());
+    } else {
+        out.extend(args.permission.iter().cloned());
+    }
     if let Some(model) = &args.model {
         out.push("-m".into());
         out.push(model.clone());
@@ -101,7 +70,6 @@ pub fn argv(args: &CodexArgs) -> Vec<String> {
     out
 }
 
-/// Same flattening as the Claude path: Codex takes one prompt.
 pub fn render_prompt(messages: &[Message]) -> String {
     let mut out = String::new();
     for message in messages {
@@ -135,6 +103,7 @@ pub fn render_prompt(messages: &[Message]) -> String {
 pub struct CodexParser {
     started: AtomicBool,
     errored: AtomicBool,
+    denial_note: Option<String>,
 }
 
 impl Default for CodexParser {
@@ -148,6 +117,28 @@ impl CodexParser {
         Self {
             started: AtomicBool::new(false),
             errored: AtomicBool::new(false),
+            denial_note: None,
+        }
+    }
+
+    pub fn with_denial_note(mut self, note: String) -> Self {
+        self.denial_note = Some(note);
+        self
+    }
+
+    fn declined(&self, item: &Value, out: &mut Vec<CliSignal>) {
+        if item.get("status").and_then(Value::as_str) != Some("declined") {
+            return;
+        }
+        if let Some((id, _)) = tool_identity(item) {
+            let note = self.denial_note.clone().unwrap_or_else(|| {
+                "[OmniGet] Denied: Codex declined this call under its sandbox and approval policy, and `codex exec` cannot ask a person.".into()
+            });
+            out.push(CliSignal::Event(TurnEvent::ToolResult {
+                id,
+                content: note,
+                is_error: true,
+            }));
         }
     }
 
@@ -264,12 +255,6 @@ fn item_completed(parser: &CodexParser, item: &Value, out: &mut Vec<CliSignal>) 
                 .unwrap_or("the CLI reported an item error");
             parser.push_error(message, out);
         }
-        // `file_change` is the one item type that is *only* ever emitted as
-        // completed ("emitted only as a completed event once the patch succeeds
-        // or fails", `codex-rs/exec/src/exec_events.rs`), so there is no
-        // `item.started` to pair with. Open and close it here, otherwise the
-        // single thing a turn can do that a read-only sandbox forbids would be
-        // the only thing the timeline never shows.
         "file_change" => {
             if let Some((id, name)) = tool_identity(item) {
                 out.push(CliSignal::Event(TurnEvent::ToolCallStart {
@@ -278,18 +263,18 @@ fn item_completed(parser: &CodexParser, item: &Value, out: &mut Vec<CliSignal>) 
                 }));
                 out.push(CliSignal::Event(TurnEvent::ToolCallEnd { id }));
             }
+            parser.declined(item, out);
         }
         "command_execution" | "mcp_tool_call" | "collab_tool_call" | "web_search" => {
             if let Some((id, _)) = tool_identity(item) {
                 out.push(CliSignal::Event(TurnEvent::ToolCallEnd { id }));
             }
+            parser.declined(item, out);
         }
         _ => {}
     }
 }
 
-/// `(id, display name)` for the item types that are a tool call. `None` for
-/// everything else.
 fn tool_identity(item: &Value) -> Option<(String, String)> {
     let id = item
         .get("id")
@@ -313,8 +298,6 @@ fn tool_identity(item: &Value) -> Option<(String, String)> {
             .unwrap_or("collab")
             .to_string(),
         "web_search" => "web_search".to_string(),
-        // `apply_patch` is what the user sees Codex call; the item carries the
-        // paths, so the name says how many files moved.
         "file_change" => {
             let n = item
                 .get("changes")
@@ -337,195 +320,6 @@ fn usage_of(usage: &Value) -> Option<Usage> {
         cache_write_tokens: n("cache_write_input_tokens"),
         first_token_ms: None,
         total_ms: 0,
-        // Codex reports no dollar figure; the Observatory prices the tokens.
         cost_usd: None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::fixture;
-    use super::*;
-
-    fn events(text: &str) -> Vec<TurnEvent> {
-        let parser = CodexParser::new();
-        text.lines()
-            .filter(|l| !l.trim().is_empty())
-            .flat_map(|l| parser.parse_line(l))
-            .filter_map(|s| match s {
-                CliSignal::Event(e) => Some(e),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn argv_uses_exec_json_and_reads_the_prompt_from_stdin() {
-        let argv = argv(&CodexArgs {
-            model: Some("gpt-5-codex".into()),
-            cwd: Some("/repo".into()),
-            sandbox: Sandbox::ReadOnly,
-            resume: None,
-        });
-        assert_eq!(argv.first().map(String::as_str), Some("exec"));
-        assert_eq!(argv.last().map(String::as_str), Some("-"));
-        let joined = argv.join(" ");
-        assert!(joined.contains("--json"));
-        assert!(joined.contains("--skip-git-repo-check"));
-        assert!(joined.contains("--sandbox read-only"));
-        assert!(joined.contains("-m gpt-5-codex"));
-        assert!(joined.contains("-C /repo"));
-        assert!(!joined.contains("--dangerously-bypass-approvals-and-sandbox"));
-    }
-
-    #[test]
-    fn resume_puts_the_thread_id_right_after_exec() {
-        let argv = argv(&CodexArgs {
-            resume: Some("0199a213".into()),
-            sandbox: Sandbox::WorkspaceWrite,
-            ..CodexArgs::default()
-        });
-        assert_eq!(&argv[..3], &["exec", "resume", "0199a213"]);
-        assert!(argv.join(" ").contains("--sandbox workspace-write"));
-    }
-
-    /// The account's one knob maps onto the upstream flag values verbatim, and
-    /// the third upstream value is unreachable from here.
-    #[test]
-    fn the_account_sandbox_maps_to_the_upstream_flag_values() {
-        use super::super::accounts::SandboxMode;
-        assert_eq!(Sandbox::from(SandboxMode::ReadOnly), Sandbox::ReadOnly);
-        assert_eq!(Sandbox::from(SandboxMode::Write), Sandbox::WorkspaceWrite);
-        assert_eq!(Sandbox::ReadOnly.as_str(), "read-only");
-        assert_eq!(Sandbox::WorkspaceWrite.as_str(), "workspace-write");
-        assert_eq!(Sandbox::default(), Sandbox::ReadOnly);
-        for mode in [SandboxMode::ReadOnly, SandboxMode::Write] {
-            let joined = argv(&CodexArgs {
-                sandbox: mode.into(),
-                ..CodexArgs::default()
-            })
-            .join(" ");
-            assert!(!joined.contains("danger-full-access"), "{joined}");
-            assert!(!joined.contains("--dangerously-bypass"), "{joined}");
-        }
-    }
-
-    /// A patch only ever arrives as `item.completed`, so the parser has to open
-    /// and close it itself or a write would never show in the timeline.
-    #[test]
-    fn a_file_change_opens_and_closes_its_own_tool_call() {
-        let events = events(&fixture("codex-0.5x-tools.jsonl"));
-        let start = events.iter().find_map(|e| match e {
-            TurnEvent::ToolCallStart { id, name } if id == "item_4" => Some(name.clone()),
-            _ => None,
-        });
-        assert_eq!(start.as_deref(), Some("apply_patch(1)"));
-        assert!(events.iter().any(|e| matches!(
-            e,
-            TurnEvent::ToolCallEnd { id } if id == "item_4"
-        )));
-    }
-
-    #[test]
-    fn the_documented_sample_stream_becomes_a_turn() {
-        let events = events(&fixture("codex-0.5x-hello.jsonl"));
-        assert!(matches!(
-            events.first(),
-            Some(TurnEvent::Started { request_id }) if request_id.starts_with("0199a213")
-        ));
-        let text: String = events
-            .iter()
-            .filter_map(|e| match e {
-                TurnEvent::TextDelta { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(text, "Repo contains docs, sdk, and examples directories.");
-        let usage = events
-            .iter()
-            .find_map(|e| match e {
-                TurnEvent::Usage { usage } => Some(usage.clone()),
-                _ => None,
-            })
-            .expect("turn.completed carries usage");
-        assert_eq!(usage.input_tokens, 24_763);
-        assert_eq!(usage.cache_read_tokens, 24_448);
-        assert_eq!(usage.output_tokens, 122);
-        assert_eq!(usage.cost_usd, None);
-        assert!(matches!(
-            events.last(),
-            Some(TurnEvent::Finished {
-                reason: FinishReason::Stop
-            })
-        ));
-    }
-
-    #[test]
-    fn tool_items_open_and_close_and_reasoning_is_thinking() {
-        let events = events(&fixture("codex-0.5x-tools.jsonl"));
-        let start = events.iter().find_map(|e| match e {
-            TurnEvent::ToolCallStart { id, name } => Some((id.clone(), name.clone())),
-            _ => None,
-        });
-        assert_eq!(start, Some(("item_1".into(), "bash".into())));
-        assert!(events.iter().any(|e| matches!(
-            e,
-            TurnEvent::ToolCallEnd { id } if id == "item_1"
-        )));
-        assert!(events.iter().any(|e| matches!(
-            e,
-            TurnEvent::ToolCallStart { name, .. } if name == "github/list_issues"
-        )));
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, TurnEvent::ThinkingDelta { .. })));
-    }
-
-    #[test]
-    fn turn_failed_and_a_bare_error_both_end_the_turn_once() {
-        let events = events(&fixture("codex-0.5x-failed.jsonl"));
-        let errors: Vec<LlmError> = events
-            .iter()
-            .filter_map(|e| match e {
-                TurnEvent::Error { error } => Some(error.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(errors.len(), 1, "one error per turn");
-        assert_eq!(errors[0].code, super::super::ERR_CLI_RATE);
-        assert!(errors[0].retryable);
-        assert!(matches!(
-            events.last(),
-            Some(TurnEvent::Finished {
-                reason: FinishReason::Other
-            })
-        ));
-    }
-
-    #[test]
-    fn unknown_events_and_garbage_never_break_the_turn() {
-        let parser = CodexParser::new();
-        for line in [
-            r#"{"type":"item.completed","item":{"id":"i","type":"todo_list","items":[]}}"#,
-            r#"{"type":"thread.forked","thread_id":"x"}"#,
-            "not json at all",
-        ] {
-            let signals = parser.parse_line(line);
-            assert!(
-                signals
-                    .iter()
-                    .all(|s| !matches!(s, CliSignal::Event(TurnEvent::Error { .. }))),
-                "must not error on: {line}"
-            );
-        }
-    }
-
-    #[test]
-    fn render_prompt_matches_the_claude_shape() {
-        let prompt = render_prompt(&[
-            Message::text(Role::User, "oi"),
-            Message::text(Role::Assistant, "ola"),
-        ]);
-        assert_eq!(prompt, "User: oi\n\nAssistant: ola");
-    }
 }

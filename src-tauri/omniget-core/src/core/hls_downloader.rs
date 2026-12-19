@@ -5,7 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
-use m3u8_rs::{parse_master_playlist, parse_media_playlist, MasterPlaylist, VariantStream};
+use futures::FutureExt;
+use m3u8_rs::{
+    parse_master_playlist, parse_media_playlist, AlternativeMedia, AlternativeMediaType,
+    MasterPlaylist, VariantStream,
+};
 use reqwest::Client;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::Semaphore;
@@ -15,22 +19,56 @@ use crate::models::progress::ProgressUpdate;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+fn build_hls_client() -> Client {
+    let builder = crate::core::http_client::apply_global_proxy(
+        Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(300))
+            .pool_max_idle_per_host(50)
+            .pool_idle_timeout(Duration::from_secs(60)),
+    );
+    match builder.build() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("HLS client build failed, falling back to default: {}", e);
+            Client::new()
+        }
+    }
+}
+
+fn shared_hls_client() -> Client {
+    static POOL: std::sync::OnceLock<std::sync::Mutex<Option<(u64, Client)>>> =
+        std::sync::OnceLock::new();
+    let epoch = crate::core::http_client::client_epoch();
+    let lock = POOL.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        if let Some((cached_epoch, ref client)) = *guard {
+            if cached_epoch == epoch {
+                return client.clone();
+            }
+        }
+        let client = build_hls_client();
+        *guard = Some((epoch, client.clone()));
+        return client;
+    }
+    build_hls_client()
+}
+
 pub struct HlsDownloadResult {
     pub path: PathBuf,
     pub file_size: u64,
     pub segments: usize,
 }
 
+// WHY: a playlist can point its segments at any host, so credentials are chosen per request URL
+// instead of being default headers on the client.
+pub type RequestHeaders = Arc<dyn Fn(&str) -> reqwest::header::HeaderMap + Send + Sync>;
+
 pub struct HlsDownloader {
     client: Client,
+    request_headers: Option<RequestHeaders>,
     user_agent_override: Option<String>,
-    /// Optional rich progress channel; receives percent (completed/total
-    /// segments) plus accumulated downloaded bytes as segments finish.
     progress_tx: Option<mpsc::Sender<ProgressUpdate>>,
-    /// A playlist whose text we already hold, as `(url, text)`. Set when the
-    /// browser extension captured a manifest the native side could never
-    /// fetch on its own (the page only ever handed it to the player through a
-    /// `blob:` URL).
     prefetched_playlist: Option<(String, String)>,
 }
 
@@ -42,30 +80,22 @@ impl Default for HlsDownloader {
 
 impl HlsDownloader {
     pub fn new() -> Self {
-        let builder = crate::core::http_client::apply_global_proxy(
-            Client::builder()
-                .connect_timeout(Duration::from_secs(30))
-                .timeout(Duration::from_secs(300))
-                .pool_max_idle_per_host(50)
-                .pool_idle_timeout(Duration::from_secs(30)),
-        );
-        let client = match builder.build() {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("HLS client build failed, falling back to default: {}", e);
-                Client::new()
-            }
-        };
-        Self::with_client(client)
+        Self::with_client(shared_hls_client())
     }
 
     pub fn with_client(client: Client) -> Self {
         Self {
             client,
+            request_headers: None,
             user_agent_override: None,
             progress_tx: None,
             prefetched_playlist: None,
         }
+    }
+
+    pub fn with_request_headers(mut self, headers: RequestHeaders) -> Self {
+        self.request_headers = Some(headers);
+        self
     }
 
     pub fn with_user_agent_override(mut self, ua: Option<String>) -> Self {
@@ -73,25 +103,16 @@ impl HlsDownloader {
         self
     }
 
-    /// Attach a channel that receives per-segment progress updates
-    /// (percent = completed / total segments, with accumulated bytes).
     pub fn with_progress(mut self, tx: mpsc::Sender<ProgressUpdate>) -> Self {
         self.progress_tx = Some(tx);
         self
     }
 
-    /// Hand the downloader a playlist we already have the text of, so it is
-    /// never fetched over the network. Used for manifests the page built in
-    /// JavaScript and exposed only as a `blob:` URL, which does not resolve
-    /// outside the tab that minted it.
     pub fn with_prefetched_playlist(mut self, url: String, text: String) -> Self {
         self.prefetched_playlist = Some((url, text));
         self
     }
 
-    /// The prefetched text, but only when it belongs to `url`. A master
-    /// playlist can be prefetched while its variants still have to be fetched
-    /// normally, so the URL has to match exactly.
     fn prefetched_for(&self, url: &str) -> Option<&str> {
         match &self.prefetched_playlist {
             Some((stored_url, text)) if stored_url == url => Some(text.as_str()),
@@ -164,6 +185,23 @@ impl HlsDownloader {
                     available
                 );
                 let variant_url = resolve_url(m3u8_url, &variant.uri);
+                if let Some(uri) =
+                    select_audio_rendition(&master, variant).and_then(|a| a.uri.as_deref())
+                {
+                    let audio_url = resolve_url(m3u8_url, uri);
+                    return self
+                        .download_separate_tracks(
+                            &variant_url,
+                            &audio_url,
+                            output_path,
+                            referer,
+                            bytes_tx,
+                            cancel_token,
+                            max_concurrent,
+                            max_retries,
+                        )
+                        .await;
+                }
                 return self
                     .download_media_playlist(
                         &variant_url,
@@ -211,8 +249,12 @@ impl HlsDownloader {
 
         let mut last_err = None;
         for attempt in 0..max_retries {
-            let req = apply_referer_headers(self.client.get(url), referer)
-                .header("User-Agent", self.effective_user_agent());
+            let req = apply_request_headers(
+                apply_referer_headers(self.client.get(url), referer),
+                url,
+                self.request_headers.as_ref(),
+            )
+            .header("User-Agent", self.effective_user_agent());
             match req.send().await {
                 Ok(resp) => {
                     if !resp.status().is_success() {
@@ -239,6 +281,72 @@ impl HlsDownloader {
     }
 
     #[allow(clippy::too_many_arguments)]
+    async fn download_separate_tracks(
+        &self,
+        video_url: &str,
+        audio_url: &str,
+        output_path: &str,
+        referer: &str,
+        bytes_tx: Option<UnboundedSender<u64>>,
+        cancel_token: CancellationToken,
+        max_concurrent: u32,
+        max_retries: u32,
+    ) -> anyhow::Result<HlsDownloadResult> {
+        if !crate::core::media_processor::check_ffmpeg() {
+            anyhow::bail!("{FFMPEG_NEEDED_TO_JOIN}");
+        }
+        let video_tmp = format!("{output_path}.video.mp4");
+        let audio_tmp = format!("{output_path}.audio.m4a");
+        let tracks_token = cancel_token.child_token();
+        let stop_on_error = |r: anyhow::Result<HlsDownloadResult>| {
+            if r.is_err() {
+                tracks_token.cancel();
+            }
+            r
+        };
+        let joined = async {
+            let audio_concurrent = (max_concurrent / 2).clamp(2, max_concurrent.max(2));
+            let (video, audio) = tokio::join!(
+                self.download_media_playlist(
+                    video_url,
+                    &video_tmp,
+                    referer,
+                    bytes_tx.clone(),
+                    tracks_token.clone(),
+                    max_concurrent,
+                    max_retries,
+                )
+                .map(stop_on_error),
+                self.download_media_playlist(
+                    audio_url,
+                    &audio_tmp,
+                    referer,
+                    bytes_tx.clone(),
+                    tracks_token.clone(),
+                    audio_concurrent,
+                    max_retries,
+                )
+                .map(stop_on_error),
+            );
+            let (video, audio) = (video?, audio?);
+            let output = PathBuf::from(output_path);
+            join_tracks(&video.path, &audio.path, &output).await?;
+            let file_size = std::fs::metadata(&output)?.len();
+            Ok(HlsDownloadResult {
+                path: output,
+                file_size,
+                segments: video.segments + audio.segments,
+            })
+        }
+        .await;
+        for tmp in [&video_tmp, &audio_tmp] {
+            let _ = std::fs::remove_file(tmp);
+            let _ = std::fs::remove_file(format!("{tmp}.part"));
+        }
+        joined
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn download_media_playlist(
         &self,
         m3u8_url: &str,
@@ -249,39 +357,19 @@ impl HlsDownloader {
         max_concurrent: u32,
         max_retries: u32,
     ) -> anyhow::Result<HlsDownloadResult> {
-        // The media playlist is fetched a second time here, independently of
-        // `fetch_m3u8_with_retry`. Skipping this branch would throw the
-        // prefetched text away and hit the network anyway.
-        let text = match self.prefetched_for(m3u8_url) {
-            Some(text) => {
-                tracing::info!(
-                    "[hls] using prefetched media playlist text ({} bytes)",
-                    text.len()
-                );
-                text.to_string()
-            }
-            None => {
-                let resp = apply_referer_headers(self.client.get(m3u8_url), referer)
-                    .header("User-Agent", self.effective_user_agent())
-                    .send()
-                    .await?;
+        let text = self.fetch_m3u8_with_retry(m3u8_url, referer, 3).await?;
 
-                if !resp.status().is_success() {
-                    anyhow::bail!("HTTP {} fetching playlist", resp.status());
-                }
-
-                resp.text().await?
-            }
-        };
-
-        let (_, playlist) = parse_media_playlist(text.as_bytes())
+        let (_, mut playlist) = parse_media_playlist(text.as_bytes())
             .map_err(|e| anyhow::anyhow!("Parse media playlist: {:?}", e))?;
+        if is_live(&playlist) {
+            let dropped = take_live_edge(&mut playlist, LIVE_TAKE);
+            tracing::info!(
+                "[hls] live playlist: keeping the latest {} segments, {dropped} older ones skipped",
+                playlist.segments.len()
+            );
+        }
 
         let total_segments = playlist.segments.len();
-
-        let encryption = self
-            .fetch_encryption_info(&playlist, m3u8_url, referer)
-            .await?;
 
         let output = PathBuf::from(output_path);
         let part_path = {
@@ -296,23 +384,31 @@ impl HlsDownloader {
         let (jobs, init_sections) = plan_segments(&playlist, m3u8_url);
         let user_agent = self.effective_user_agent().to_string();
 
-        // EXT-X-MAP: fMP4/CMAF playlists need their init section in front of
-        // the media segments, or the remux sees a stream with no moov.
-        let mut inits = Vec::with_capacity(init_sections.len());
-        for init in &init_sections {
-            let data = download_segment_with_retry(
-                &self.client,
-                &init.url,
-                init.range,
-                referer,
-                &user_agent,
-                max_retries.max(1),
-                &cancel_token,
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("Init section (EXT-X-MAP) download failed: {}", e))?;
-            inits.push(data);
-        }
+        let init_futures = init_sections.iter().map(|init| {
+            let client = &self.client;
+            let req_headers = self.request_headers.as_ref();
+            let ua = &user_agent;
+            let cancel = &cancel_token;
+            async move {
+                download_segment_with_retry(
+                    client,
+                    &init.url,
+                    init.range,
+                    referer,
+                    ua,
+                    req_headers,
+                    max_retries.max(1),
+                    cancel,
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("Init section (EXT-X-MAP) download failed: {}", e))
+            }
+        });
+
+        let (encryption, inits) = tokio::try_join!(
+            self.fetch_encryption_info(&playlist, m3u8_url, referer),
+            futures::future::try_join_all(init_futures),
+        )?;
         let init_plan: Vec<Option<usize>> = jobs.iter().map(|j| j.init).collect();
 
         let (seg_tx, seg_rx) = mpsc::channel::<(usize, Vec<u8>)>(max_concurrent as usize);
@@ -344,6 +440,7 @@ impl HlsDownloader {
         let segment_jobs: Vec<(usize, SegmentJob)> = jobs.into_iter().enumerate().collect();
 
         let client = &self.client;
+        let request_headers = self.request_headers.as_ref();
         let errors_ref = &errors;
         let completed_ref = &completed;
         let downloaded_ref = &downloaded_bytes;
@@ -368,6 +465,7 @@ impl HlsDownloader {
                         job.range,
                         &referer,
                         user_agent_ref,
+                        request_headers,
                         max_retries,
                         fail_ref,
                     )
@@ -387,8 +485,6 @@ impl HlsDownloader {
                                 } else {
                                     0.0
                                 };
-                                // try_send: progress is best-effort and must
-                                // never stall segment downloads.
                                 let _ = ptx.try_send(ProgressUpdate::rich(
                                     percent,
                                     Some(total_dl),
@@ -489,8 +585,12 @@ impl HlsDownloader {
     ) -> anyhow::Result<Vec<u8>> {
         let mut last_err = None;
         for attempt in 0..max_retries {
-            let req = apply_referer_headers(self.client.get(url), referer)
-                .header("User-Agent", self.effective_user_agent());
+            let req = apply_request_headers(
+                apply_referer_headers(self.client.get(url), referer),
+                url,
+                self.request_headers.as_ref(),
+            )
+            .header("User-Agent", self.effective_user_agent());
             match req.send().await {
                 Ok(resp) => {
                     if !resp.status().is_success() {
@@ -521,9 +621,17 @@ struct EncryptionInfo {
     iv: Option<[u8; 16]>,
 }
 
-/// Attach `Referer` (and a matching `Origin`) headers to a request.
-/// An empty referer means "send no Referer/Origin at all" — some CDNs
-/// reject requests with a wrong Referer but accept ones without any.
+fn apply_request_headers(
+    req: reqwest::RequestBuilder,
+    url: &str,
+    headers: Option<&RequestHeaders>,
+) -> reqwest::RequestBuilder {
+    match headers {
+        Some(h) => req.headers(h(url)),
+        None => req,
+    }
+}
+
 fn apply_referer_headers(req: reqwest::RequestBuilder, referer: &str) -> reqwest::RequestBuilder {
     if referer.is_empty() {
         return req;
@@ -535,7 +643,6 @@ fn apply_referer_headers(req: reqwest::RequestBuilder, referer: &str) -> reqwest
     }
 }
 
-/// Origin (`scheme://host[:port]`, no path, no trailing slash) of a URL.
 fn url_origin(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
     let host = parsed.host_str()?;
@@ -550,9 +657,6 @@ fn variant_height(v: &VariantStream) -> u64 {
     v.resolution.as_ref().map(|r| r.height).unwrap_or(0)
 }
 
-/// Picks the highest variant not above `max_height`; with no target, the
-/// highest variant available. When every variant exceeds the target the
-/// lowest one is the closest match, so it is returned instead of nothing.
 fn select_best_variant(master: &MasterPlaylist, max_height: Option<u32>) -> Option<&VariantStream> {
     let mut sorted: Vec<&VariantStream> =
         master.variants.iter().filter(|v| !v.is_i_frame).collect();
@@ -581,9 +685,78 @@ fn select_best_variant(master: &MasterPlaylist, max_height: Option<u32>) -> Opti
         .or_else(|| sorted.first().copied())
 }
 
+fn select_audio_rendition<'a>(
+    master: &'a MasterPlaylist,
+    variant: &VariantStream,
+) -> Option<&'a AlternativeMedia> {
+    let group = variant.audio.as_deref()?;
+    let renditions: Vec<&AlternativeMedia> = master
+        .alternatives
+        .iter()
+        .filter(|a| a.media_type == AlternativeMediaType::Audio && a.group_id == group)
+        .collect();
+    // WHY: Gumlet writes DEFAULT=YES inside CHARACTERISTICS, not as its own attribute.
+    let is_default = |a: &&&AlternativeMedia| {
+        a.default
+            || a.characteristics
+                .as_deref()
+                .is_some_and(|c| c.to_ascii_uppercase().contains("DEFAULT=YES"))
+    };
+    renditions
+        .iter()
+        .find(is_default)
+        .or_else(|| renditions.iter().find(|a| a.autoselect))
+        .or_else(|| renditions.first())
+        .copied()
+        .filter(|a| a.uri.is_some())
+}
+
+pub const FFMPEG_NEEDED_TO_JOIN: &str =
+    "This video keeps its sound in a separate track, and FFmpeg is needed to join them. Install FFmpeg and try again.";
+
+pub async fn join_tracks(video: &Path, audio: &Path, output: &Path) -> anyhow::Result<()> {
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4")
+        .to_ascii_lowercase();
+    let joining = output.with_extension(format!("joining.{ext}"));
+    let mut cmd = crate::core::process::command("ffmpeg");
+    cmd.args(["-y", "-i"])
+        .arg(video)
+        .arg("-i")
+        .arg(audio)
+        .args(["-map", "0:v:0", "-map", "1:a:0", "-c", "copy"]);
+    if matches!(ext.as_str(), "mp4" | "m4v" | "mov") {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    let result = cmd
+        .arg(&joining)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await?;
+    if !result.status.success() {
+        let _ = std::fs::remove_file(&joining);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let reason = stderr.lines().last().unwrap_or("no details");
+        anyhow::bail!("could not join the video and audio tracks: {reason}");
+    }
+    std::fs::rename(&joining, output)?;
+    Ok(())
+}
+
 fn resolve_url(base: &str, relative: &str) -> String {
     if relative.starts_with("http://") || relative.starts_with("https://") {
         return relative.to_string();
+    }
+    if let Ok(mut u) = url::Url::parse(base).and_then(|b| b.join(relative)) {
+        if !relative.contains('?') {
+            if let Some((_, q)) = base.split_once('?') {
+                u.set_query(Some(q.split('#').next().unwrap_or(q)));
+            }
+        }
+        return u.to_string();
     }
 
     let (base_path, query) = match base.find('?') {
@@ -603,12 +776,6 @@ fn resolve_url(base: &str, relative: &str) -> String {
     }
 }
 
-/// Concatenated MPEG-TS segments are not a valid MP4 container, so strict
-/// players (QuickTime, Jellyfin) reject the file even though the streams
-/// inside are compatible. When the caller asked for an MP4-family output,
-/// remux the transport stream with ffmpeg (-c copy regenerating PTS) into a
-/// real MP4. Falls back to a plain rename when ffmpeg is unavailable so the
-/// download still completes.
 async fn finalize_container(part_path: &Path, output: &Path) -> anyhow::Result<()> {
     let wants_mp4 = matches!(
         output
@@ -664,8 +831,6 @@ async fn finalize_container(part_path: &Path, output: &Path) -> anyhow::Result<(
     Ok(())
 }
 
-/// One media segment to fetch: absolute URL, optional `(start, length)` byte
-/// range (EXT-X-BYTERANGE) and the init section (EXT-X-MAP) it belongs to.
 #[derive(Debug, Clone, PartialEq)]
 struct SegmentJob {
     url: String,
@@ -679,18 +844,45 @@ struct InitSection {
     range: Option<(u64, u64)>,
 }
 
-/// Init bytes plus, per segment, which of them must precede it.
 struct InitSections {
     data: Vec<Vec<u8>>,
     plan: Vec<Option<usize>>,
 }
 
-/// Resolves every segment of a media playlist into what to fetch.
-///
-/// m3u8-rs attaches `EXT-X-MAP` only to the segment right after the tag, but
-/// the spec applies it to every following segment until the next MAP, so it
-/// is carried forward here. A BYTERANGE without `@offset` starts where the
-/// previous sub-range of the same resource ended (streamlink hls.py:189-194).
+pub const LIVE_TAKE: usize = 16;
+
+pub fn is_live(p: &m3u8_rs::MediaPlaylist) -> bool {
+    !p.end_list && p.playlist_type != Some(m3u8_rs::MediaPlaylistType::Vod)
+}
+
+fn take_live_edge(p: &mut m3u8_rs::MediaPlaylist, keep: usize) -> usize {
+    let n = p.segments.len();
+    if n <= keep {
+        return 0;
+    }
+    let drop = n - keep;
+    let (mut map, mut key) = (None, None);
+    for s in &p.segments[..drop] {
+        if s.map.is_some() {
+            map = s.map.clone();
+        }
+        if s.key.is_some() {
+            key = s.key.clone();
+        }
+    }
+    p.segments.drain(..drop);
+    if let Some(first) = p.segments.first_mut() {
+        if first.map.is_none() {
+            first.map = map;
+        }
+        if first.key.is_none() {
+            first.key = key;
+        }
+    }
+    p.media_sequence += drop as u64;
+    drop
+}
+
 fn plan_segments(
     playlist: &m3u8_rs::MediaPlaylist,
     base: &str,
@@ -752,7 +944,6 @@ async fn write_segments_ordered(
         pending.insert(idx, data);
 
         while let Some(segment_data) = pending.remove(&next_expected) {
-            // A new EXT-X-MAP goes in once, right before its first segment.
             if let Some(Some(init)) = init_sections.plan.get(next_expected) {
                 if written_init != Some(*init) {
                     if let Some(bytes) = init_sections.data.get(*init) {
@@ -761,12 +952,10 @@ async fn write_segments_ordered(
                     written_init = Some(*init);
                 }
             }
-            // The image wrapper, when present, sits outside the encryption:
-            // it has to come off before the AES-128 block decryption runs.
             let payload_start = image_wrapper_offset(&segment_data);
 
             if let Some(enc) = encryption {
-                use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+                use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
                 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 
                 let iv = compute_iv(enc, next_expected, media_sequence);
@@ -777,7 +966,7 @@ async fn write_segments_ordered(
                 let decryptor = Aes128CbcDec::new_from_slices(&enc.key_bytes, &iv)
                     .map_err(|e| anyhow::anyhow!("AES init: {:?}", e))?;
                 let decrypted = decryptor
-                    .decrypt_padded_mut::<Pkcs7>(&mut buf)
+                    .decrypt_padded::<Pkcs7>(&mut buf)
                     .map_err(|e| anyhow::anyhow!("AES decrypt: {:?}", e))?;
                 file.write_all(decrypted)?;
             } else {
@@ -800,16 +989,16 @@ async fn write_segments_ordered(
     Ok(())
 }
 
-/// A segment that sends no byte for this long is abandoned and re-requested
-/// from the byte it stopped at (streamlink `segment-timeout`, 10 s).
 const SEGMENT_STALL: Duration = Duration::from_secs(10);
 
+#[allow(clippy::too_many_arguments)]
 async fn download_segment_with_retry(
     client: &Client,
     url: &str,
     range: Option<(u64, u64)>,
     referer: &str,
     user_agent: &str,
+    request_headers: Option<&RequestHeaders>,
     max_retries: u32,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Vec<u8>> {
@@ -819,6 +1008,7 @@ async fn download_segment_with_retry(
         range,
         referer,
         user_agent,
+        request_headers,
         max_retries,
         cancel,
         SEGMENT_STALL,
@@ -826,9 +1016,6 @@ async fn download_segment_with_retry(
     .await
 }
 
-/// Fetches one segment with a stall watchdog instead of a total timeout: a
-/// slow but moving segment is never cut, a frozen one is retried after
-/// `stall` with `Range` from the bytes already received.
 #[allow(clippy::too_many_arguments)]
 async fn download_segment_watched(
     client: &Client,
@@ -836,6 +1023,7 @@ async fn download_segment_watched(
     range: Option<(u64, u64)>,
     referer: &str,
     user_agent: &str,
+    request_headers: Option<&RequestHeaders>,
     max_retries: u32,
     cancel: &CancellationToken,
     stall: Duration,
@@ -857,6 +1045,7 @@ async fn download_segment_watched(
             range,
             referer,
             user_agent,
+            request_headers,
             stall,
             &mut buf,
             &mut resumable,
@@ -888,9 +1077,6 @@ async fn download_segment_watched(
     }))
 }
 
-/// One request for a segment, appending to `buf` (which may already hold the
-/// head of it from a stalled try). Sets `resumable` when the server proved it
-/// serves ranges, so the next try can ask only for what is missing.
 #[allow(clippy::too_many_arguments)]
 async fn fetch_segment_once(
     client: &Client,
@@ -898,6 +1084,7 @@ async fn fetch_segment_once(
     range: Option<(u64, u64)>,
     referer: &str,
     user_agent: &str,
+    request_headers: Option<&RequestHeaders>,
     stall: Duration,
     buf: &mut Vec<u8>,
     resumable: &mut bool,
@@ -910,10 +1097,13 @@ async fn fetch_segment_once(
         None => None,
     };
 
-    let mut req = apply_referer_headers(client.get(url), referer)
-        .header("User-Agent", user_agent)
-        // Segment bytes must arrive as stored, or Range offsets are wrong.
-        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    let mut req = apply_request_headers(
+        apply_referer_headers(client.get(url), referer),
+        url,
+        request_headers,
+    )
+    .header("User-Agent", user_agent)
+    .header(reqwest::header::ACCEPT_ENCODING, "identity");
     if let Some(r) = &range_header {
         req = req.header(reqwest::header::RANGE, r.as_str());
     }
@@ -931,8 +1121,6 @@ async fn fetch_segment_once(
         return Err(anyhow::anyhow!("HTTP {} downloading segment", code));
     }
 
-    // A 200 to a ranged request is the whole resource: start over and, for a
-    // BYTERANGE segment, cut the slice out at the end.
     let whole = status != reqwest::StatusCode::PARTIAL_CONTENT;
     if whole {
         buf.clear();
@@ -995,34 +1183,9 @@ async fn fetch_segment_once(
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 const JPEG_SIGNATURE: [u8; 3] = [0xFF, 0xD8, 0xFF];
 
-/// Number of leading bytes to drop from a segment that arrived disguised as an
-/// image.
-///
-/// A handful of CDNs wrap each transport-stream segment in a real PNG or JPEG
-/// file so that naive traffic inspection sees an image download. The media
-/// payload is simply appended after the image ends, so the fix is to find the
-/// image's end-of-file marker and start reading right after it:
-///
-/// * PNG ends with the `IEND` chunk — 4 bytes of type plus a 4-byte CRC32,
-///   hence 8 bytes past the marker;
-/// * JPEG ends with the `FF D9` EOI marker, 2 bytes long.
-///
-/// Anything that is not one of those two, or that carries the signature but
-/// never the closing marker, returns 0 — the buffer is passed through
-/// untouched. Returning a wrong offset would silently corrupt the output, so
-/// every uncertain case errs towards leaving the bytes alone.
-/// Where a PNG ends, found by walking its chunk table rather than by searching
-/// for the bytes `IEND`.
-///
-/// The literal search is the obvious implementation and it is wrong: `IEND` is
-/// four ordinary bytes that can occur inside the compressed data of an `IDAT`
-/// chunk. Cutting there lands in the middle of the PNG, and the segment is
-/// corrupt with nothing to report it. Every PNG chunk announces its own length,
-/// so the real end is reachable exactly.
 fn png_payload_offset(data: &[u8]) -> Option<usize> {
     let mut at = PNG_SIGNATURE.len();
     loop {
-        // Each chunk is: 4-byte length, 4-byte type, payload, 4-byte CRC.
         let header_end = at.checked_add(8)?;
         if header_end > data.len() {
             return None;
@@ -1040,28 +1203,15 @@ fn png_payload_offset(data: &[u8]) -> Option<usize> {
     }
 }
 
-/// Where a JPEG ends: the first `FF D9` that is not inside the two-byte
-/// signature. Unlike PNG this stays a scan — JPEG entropy-coded data escapes
-/// its own `FF` bytes, so a literal `FF D9` in the stream really is the end of
-/// image. The stricter marker check on the way in is what keeps random bytes
-/// from ever reaching here.
 fn jpeg_payload_offset(data: &[u8]) -> Option<usize> {
     find_subslice(&data[JPEG_SIGNATURE.len()..], &[0xFF, 0xD9])
         .map(|pos| JPEG_SIGNATURE.len() + pos + 2)
 }
 
-/// Whether the buffer opens like a real JPEG and not like three unlucky bytes.
-///
-/// This matters because the strip runs before decryption: the head of an
-/// AES-128 segment is ciphertext, and `FF D8 FF` turns up in random bytes about
-/// once every 16 million segments. Requiring a valid marker after the signature
-/// takes that from "will happen to someone" to negligible.
 fn looks_like_jpeg(data: &[u8]) -> bool {
     if !data.starts_with(&JPEG_SIGNATURE) || data.len() < 4 {
         return false;
     }
-    // The byte after `FF D8 FF` is a marker code: APPn, DQT, DHT, SOF, COM…
-    // Never 0x00 (a stuffed byte), never 0xFF (padding), never 0xD8 again.
     matches!(data[3], 0xC0..=0xCF | 0xDB | 0xDD | 0xE0..=0xEF | 0xFE)
 }
 
@@ -1080,8 +1230,6 @@ fn image_wrapper_offset(data: &[u8]) -> usize {
         return 0;
     };
 
-    // A wrapper with nothing behind it is not a segment we can salvage;
-    // handing back an empty buffer would corrupt the concatenated output.
     if start >= data.len() {
         return 0;
     }
@@ -1181,6 +1329,44 @@ mod tests {
             ),
             "https://cdn.example.com/path/segment0.ts?key=123"
         );
+    }
+
+    #[test]
+    fn resolve_url_root_and_protocol_relative() {
+        let base = "https://embed-cloudfront.wistia.com/deliveries/abc.m3u8";
+        assert_eq!(
+            resolve_url(base, "/deliveries/abc.m3u8/seg-1-v1-a1.ts"),
+            "https://embed-cloudfront.wistia.com/deliveries/abc.m3u8/seg-1-v1-a1.ts"
+        );
+        assert_eq!(
+            resolve_url(base, "//cdn.example.com/s/1.ts"),
+            "https://cdn.example.com/s/1.ts"
+        );
+        assert_eq!(
+            resolve_url("https://a.com/v/x/index.m3u8?t=1", "../seg.ts"),
+            "https://a.com/v/seg.ts?t=1"
+        );
+    }
+
+    #[test]
+    fn live_window_keeps_the_edge() {
+        let mut text = String::from(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init.mp4\"\n",
+        );
+        for i in 0..40 {
+            text.push_str(&format!("#EXTINF:6.0,\nseg{i}.m4s\n"));
+        }
+        let (_, mut p) = parse_media_playlist(text.as_bytes()).unwrap();
+        assert!(is_live(&p));
+        assert_eq!(take_live_edge(&mut p, LIVE_TAKE), 24);
+        assert_eq!(p.segments.len(), LIVE_TAKE);
+        assert_eq!(p.segments[0].uri, "seg24.m4s");
+        assert_eq!(p.media_sequence, 124);
+        assert_eq!(p.segments[0].map.as_ref().unwrap().uri, "init.mp4");
+
+        text.push_str("#EXT-X-ENDLIST\n");
+        let (_, vod) = parse_media_playlist(text.as_bytes()).unwrap();
+        assert!(!is_live(&vod));
     }
 
     #[test]
@@ -1489,18 +1675,16 @@ mod tests {
         &data[image_wrapper_offset(data)..]
     }
 
-    /// A minimal but structurally honest PNG: signature, one IHDR-ish chunk,
-    /// then the IEND chunk with its 4-byte CRC.
     fn png_wrapped(payload: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&PNG_SIGNATURE);
-        out.extend_from_slice(&[0, 0, 0, 4]); // chunk length
+        out.extend_from_slice(&[0, 0, 0, 4]);
         out.extend_from_slice(b"IHDR");
-        out.extend_from_slice(&[1, 2, 3, 4]); // chunk data
-        out.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]); // chunk CRC
-        out.extend_from_slice(&[0, 0, 0, 0]); // IEND length
+        out.extend_from_slice(&[1, 2, 3, 4]);
+        out.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        out.extend_from_slice(&[0, 0, 0, 0]);
         out.extend_from_slice(b"IEND");
-        out.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]); // IEND CRC
+        out.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
         out.extend_from_slice(payload);
         out
     }
@@ -1508,8 +1692,8 @@ mod tests {
     fn jpeg_wrapped(payload: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&JPEG_SIGNATURE);
-        out.extend_from_slice(&[0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]); // JFIF-ish
-        out.extend_from_slice(&[0xFF, 0xD9]); // EOI
+        out.extend_from_slice(&[0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]);
+        out.extend_from_slice(&[0xFF, 0xD9]);
         out.extend_from_slice(payload);
         out
     }
@@ -1528,7 +1712,6 @@ mod tests {
         assert_eq!(stripped(&wrapped), payload);
     }
 
-    /// A PNG whose IDAT payload happens to contain the bytes `IEND`.
     fn png_with_iend_bytes_inside_idat(payload: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&PNG_SIGNATURE);
@@ -1536,19 +1719,16 @@ mod tests {
         out.extend_from_slice(&(idat.len() as u32).to_be_bytes());
         out.extend_from_slice(b"IDAT");
         out.extend_from_slice(idat);
-        out.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]); // chunk CRC
-        out.extend_from_slice(&[0, 0, 0, 0]); // IEND length
+        out.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        out.extend_from_slice(&[0, 0, 0, 0]);
         out.extend_from_slice(b"IEND");
-        out.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]); // IEND CRC
+        out.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
         out.extend_from_slice(payload);
         out
     }
 
     #[test]
     fn iend_bytes_inside_the_image_do_not_cut_the_segment_short() {
-        // `IEND` is four ordinary bytes and can occur inside compressed image
-        // data. Searching for the pattern instead of walking the chunk table
-        // cuts here, and the segment is corrupt with nothing to report it.
         let payload = b"\x47\x40\x11\x10 transport stream";
         let wrapped = png_with_iend_bytes_inside_idat(payload);
         assert_eq!(stripped(&wrapped), payload);
@@ -1556,15 +1736,11 @@ mod tests {
 
     #[test]
     fn three_unlucky_bytes_are_not_a_jpeg() {
-        // The strip runs before decryption, so the head of an AES-128 segment
-        // is ciphertext: `FF D8 FF` shows up in random bytes roughly once every
-        // 16 million segments. What follows a real signature is a marker code.
         let mut ciphertext = vec![0xFF, 0xD8, 0xFF, 0x1A];
         ciphertext.extend_from_slice(b"encrypted segment bytes\xFF\xD9 and more");
         assert_eq!(image_wrapper_offset(&ciphertext), 0);
         assert_eq!(stripped(&ciphertext), &ciphertext[..]);
 
-        // A real JPEG still strips: APP0 follows the signature.
         let payload = b"\x47\x40\x11\x10 transport stream";
         assert_eq!(stripped(&jpeg_wrapped(payload)), payload);
     }
@@ -1628,7 +1804,6 @@ mod tests {
             downloader.prefetched_for("https://cdn.example.com/live/1080.m3u8"),
             None
         );
-        // Query strings are part of the identity: CDNs key tokens on them.
         assert_eq!(
             downloader.prefetched_for("https://cdn.example.com/live/master.m3u8?t=1"),
             None
@@ -1691,6 +1866,30 @@ seg4.m4s
     }
 
     #[tokio::test]
+    async fn writes_a_legacy_aes128_segment_with_the_sequence_iv() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("o.part");
+        let enc = EncryptionInfo {
+            key_bytes: (0..16).collect(),
+            iv: None,
+        };
+        let segment =
+            hex::decode("293828c0c7a521b2f0960b5c7afc5191fc2cee68e74277b4ea7769f0c4be96a2")
+                .unwrap();
+        let (tx, rx) = mpsc::channel(1);
+        tx.send((0, segment)).await.unwrap();
+        drop(tx);
+        let inits = InitSections {
+            data: vec![],
+            plan: vec![None],
+        };
+        write_segments_ordered(rx, &out, &Some(enc), 103, 1, &inits)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(out).unwrap(), b"segment for OmniGet");
+    }
+
+    #[tokio::test]
     async fn init_section_is_written_once_before_its_segments() {
         let dir = std::env::temp_dir().join(format!(
             "omniget-hls-init-{}-{}",
@@ -1730,6 +1929,7 @@ seg4.m4s
             Some((100, 50)),
             "",
             "ua",
+            None,
             3,
             &CancellationToken::new(),
             Duration::from_secs(5),
@@ -1762,6 +1962,7 @@ seg4.m4s
             None,
             "",
             "ua",
+            None,
             3,
             &CancellationToken::new(),
             Duration::from_millis(300),
@@ -1773,5 +1974,147 @@ seg4.m4s
         let reqs = log.lock().unwrap().clone();
         assert_eq!(reqs.len(), 2, "{reqs:?}");
         assert_eq!(reqs[1].range(), Some(((body.len() / 2) as u64, None)));
+    }
+
+    const GUMLET_SHAPED_MASTER: &[u8] = br#"#EXTM3U
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-MEDIA:TYPE=AUDIO,URI="a_0_en_128k.m3u8",GROUP-ID="audio_128k",LANGUAGE="en",NAME="English",AUTOSELECT=YES,CHARACTERISTICS="DEFAULT=YES,AUTOSELECT=YES",CHANNELS="6"
+#EXT-X-MEDIA:TYPE=AUDIO,URI="a_1_tr_128k.m3u8",GROUP-ID="audio_128k",LANGUAGE="tr",NAME="Turkish",AUTOSELECT=YES,CHARACTERISTICS="DEFAULT=NO,AUTOSELECT=YES",CHANNELS="6"
+#EXT-X-MEDIA:TYPE=AUDIO,URI="a_1_tr_96k.m3u8",GROUP-ID="audio_96k",LANGUAGE="tr",NAME="Turkish",AUTOSELECT=YES,CHARACTERISTICS="DEFAULT=NO,AUTOSELECT=YES",CHANNELS="6"
+#EXT-X-MEDIA:TYPE=SUBTITLES,URI="s_0_en.m3u8",GROUP-ID="subs",LANGUAGE="en",NAME="English",AUTOSELECT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=3294249,CODECS="avc1.4d401f,mp4a.40.2",RESOLUTION=1280x720,AUDIO="audio_128k",SUBTITLES="subs"
+v_0_720p.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3265349,CODECS="avc1.4d401f,mp4a.40.2",RESOLUTION=1280x720,AUDIO="audio_96k",SUBTITLES="subs"
+v_0_720p.m3u8
+"#;
+
+    #[test]
+    fn gumlet_master_picks_the_default_audio_written_in_characteristics() {
+        let (_, master) = parse_master_playlist(GUMLET_SHAPED_MASTER).unwrap();
+        let best = select_best_variant(&master, None).unwrap();
+        assert_eq!(best.audio.as_deref(), Some("audio_128k"));
+        let audio = select_audio_rendition(&master, best).unwrap();
+        assert_eq!(audio.uri.as_deref(), Some("a_0_en_128k.m3u8"));
+    }
+
+    #[test]
+    fn audio_already_inside_the_video_is_not_fetched_again() {
+        let text = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Main",DEFAULT=YES
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Dub",URI="dub.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720,AUDIO="aac"
+v.m3u8
+"#;
+        let (_, master) = parse_master_playlist(text).unwrap();
+        let best = select_best_variant(&master, None).unwrap();
+        assert!(select_audio_rendition(&master, best).is_none());
+    }
+
+    #[tokio::test]
+    async fn separate_video_and_audio_tracks_end_up_joined_in_one_file() {
+        if !crate::core::media_processor::check_ffmpeg() {
+            eprintln!("ffmpeg is missing: skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "omniget-hls-join-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ffmpeg = |args: &[&str]| {
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-y", "-loglevel", "error"])
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "{args:?}");
+        };
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x120:rate=10",
+            "-t",
+            "2",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-f",
+            "hls",
+            "-hls_time",
+            "1",
+            "-hls_list_size",
+            "0",
+            "-hls_segment_filename",
+            "v%d.ts",
+            "video.m3u8",
+        ]);
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440",
+            "-t",
+            "2",
+            "-vn",
+            "-c:a",
+            "aac",
+            "-f",
+            "hls",
+            "-hls_time",
+            "1",
+            "-hls_list_size",
+            "0",
+            "-hls_segment_filename",
+            "a%d.ts",
+            "audio.m3u8",
+        ]);
+        std::fs::write(
+            dir.join("main.m3u8"),
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"audio.m3u8\",GROUP-ID=\"a\",NAME=\"En\",AUTOSELECT=YES,CHARACTERISTICS=\"DEFAULT=YES\"\n#EXT-X-STREAM-INF:BANDWIDTH=9000,RESOLUTION=160x120,AUDIO=\"a\"\nvideo.m3u8\n",
+        )
+        .unwrap();
+        let root = dir.clone();
+        let (base, _) = test_server::spawn(move |_, r| {
+            match std::fs::read(root.join(r.path.trim_start_matches('/'))) {
+                Ok(body) => test_server::Reply::new(200, body),
+                Err(_) => test_server::Reply::new(404, Vec::new()),
+            }
+        })
+        .await;
+        let out = dir.join("joined.mp4");
+        HlsDownloader::with_client(Client::new())
+            .download(
+                &format!("{base}/main.m3u8"),
+                out.to_str().unwrap(),
+                "",
+                None,
+                CancellationToken::new(),
+                4,
+                2,
+            )
+            .await
+            .unwrap();
+        let streams = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&out)
+            .output()
+            .unwrap();
+        let streams = String::from_utf8_lossy(&streams.stdout).to_string();
+        assert!(streams.contains("video"), "{streams}");
+        assert!(streams.contains("audio"), "{streams}");
+        assert!(!dir.join("joined.mp4.video.mp4").exists());
+        assert!(!dir.join("joined.mp4.audio.m4a").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

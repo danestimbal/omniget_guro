@@ -1,108 +1,49 @@
 <script lang="ts">
   import { t } from "$lib/i18n";
-  import { getSettings, updateSettings, toggleBool } from "../settings-helpers";
+  import { getSettings, saveSettings, toggleBool } from "../settings-helpers";
+  import SettingGroup from "../rebrand/SettingGroup.svelte";
+  import SettingRow from "../rebrand/SettingRow.svelte";
+  import MoreOptions from "./MoreOptions.svelte";
+  import Toggle from "./Toggle.svelte";
+  import KeyAnchor from "./KeyAnchor.svelte";
+  import { captionLocaleValue } from "./download-options";
 
-  let { embedded = false }: { embedded?: boolean } = $props();
+  const LANGUAGES = [
+    ["en", "settings.appearance.lang_en"], ["pt", "settings.appearance.lang_pt"], ["es", "settings.appearance.lang_es"],
+    ["fr", "settings.appearance.lang_fr"], ["it", "settings.appearance.lang_it"], ["ja", "settings.appearance.lang_ja"],
+    ["zh-Hans", "settings.appearance.lang_zh"], ["zh-Hant", "settings.appearance.lang_zh_tw"], ["el", "settings.appearance.lang_el"],
+  ] as const;
+
+  const SUBTITLE_CHILD_KEYS = ["settings.download.caption_locale", "settings.download.include_auto_subtitles", "settings.download.keep_vtt"];
 
   let settings = $derived(getSettings());
-
-  function changeCaptionLocale(e: Event) {
-    const value = (e.target as HTMLSelectElement).value;
-    updateSettings({ download: { caption_locale: value } });
-  }
 </script>
 
 {#if settings}
-  {#if !embedded}
-    <div class="settings-section-head section-title">
-      <h5 class="section-title">{$t('settings.download.section_subtitles')}</h5>
-      <p class="settings-section-hint">{$t('settings.download.section_subtitles_desc')}</p>
-    </div>
-  {/if}
-
-  <div class="card">
-    <div class="setting-row">
-      <div class="setting-col">
-        <span class="setting-label">{$t('settings.download.download_subtitles')}</span>
-        <span class="setting-path">{$t('settings.download.download_subtitles_desc')}</span>
-      </div>
-      <button class="toggle" class:on={settings.download.download_subtitles} onclick={() => toggleBool("download", "download_subtitles", settings.download.download_subtitles)} role="switch" aria-checked={settings.download.download_subtitles} aria-label={$t('settings.download.download_subtitles') as string}><span class="toggle-knob"></span></button>
-    </div>
-    <div class="divider"></div>
-    <div class="setting-row">
-      <div class="setting-col">
-        <span class="setting-label">{$t('settings.download.download_attachments')}</span>
-        <span class="setting-path">{$t('settings.download.download_attachments_desc')}</span>
-      </div>
-      <button class="toggle" class:on={settings.download.download_attachments} onclick={() => toggleBool("download", "download_attachments", settings.download.download_attachments)} role="switch" aria-checked={settings.download.download_attachments} aria-label={$t('settings.download.download_attachments') as string}><span class="toggle-knob"></span></button>
-    </div>
-    {#if settings.download.download_subtitles}
-      <div class="divider"></div>
-      <div class="setting-row">
-        <div class="setting-col">
-          <span class="setting-label">{$t('settings.download.include_auto_subtitles')}</span>
-          <span class="setting-path">{$t('settings.download.include_auto_subtitles_desc')}</span>
-        </div>
-        <button class="toggle" class:on={settings.download.include_auto_subtitles} onclick={() => toggleBool("download", "include_auto_subtitles", settings.download.include_auto_subtitles)} role="switch" aria-checked={settings.download.include_auto_subtitles} aria-label={$t('settings.download.include_auto_subtitles') as string}><span class="toggle-knob"></span></button>
-      </div>
-      <div class="divider"></div>
-      <div class="setting-row">
-        <div class="setting-col">
-          <span class="setting-label">{$t('settings.download.caption_locale')}</span>
-          <span class="setting-path">{$t('settings.download.caption_locale_desc')}</span>
-        </div>
-        <select class="select" value={settings.download.caption_locale} onchange={changeCaptionLocale}>
-          <option value="en">English</option>
-          <option value="pt">Português</option>
-          <option value="es">Español</option>
-          <option value="fr">Français</option>
-          <option value="it">Italiano</option>
-          <option value="ja">日本語</option>
-          <option value="zh-Hans">简体中文</option>
-          <option value="zh-Hant">繁體中文</option>
-          <option value="el">Ελληνικά</option>
-        </select>
-      </div>
-      <div class="divider"></div>
-      <div class="setting-row">
-        <div class="setting-col">
-          <span class="setting-label">{$t('settings.download.keep_vtt')}</span>
-          <span class="setting-path">{$t('settings.download.keep_vtt_desc')}</span>
-        </div>
-        <button class="toggle" class:on={settings.download.keep_vtt} onclick={() => toggleBool("download", "keep_vtt", settings.download.keep_vtt)} role="switch" aria-checked={settings.download.keep_vtt} aria-label={$t('settings.download.keep_vtt') as string}><span class="toggle-knob"></span></button>
-      </div>
+  {@const d = settings.download}
+  <SettingGroup id="subtitles" icon="captions" title={$t("settings.downloads.subtitles.title")}>
+    <SettingRow id="dl-download-subtitles" label={$t("settings.download.download_subtitles")} help={$t("settings.download.download_subtitles_desc")} settingKey="settings.download.download_subtitles" status="download.download_subtitles">
+      {#snippet control(c)}<KeyAnchor keys={SUBTITLE_CHILD_KEYS} active={!d.download_subtitles}><Toggle id={c.id} describedBy={c.describedBy} on={d.download_subtitles} onclick={() => toggleBool("download", "download_subtitles", d.download_subtitles)} /></KeyAnchor>{/snippet}
+    </SettingRow>
+    {#if d.download_subtitles}
+      <SettingRow id="dl-caption-locale" label={$t("settings.download.caption_locale")} help={$t("settings.download.caption_locale_desc")} settingKey="settings.download.caption_locale" status="download.caption_locale">
+        {#snippet control(c)}
+          <select class="select" id={c.id} aria-describedby={c.describedBy} value={captionLocaleValue(d.caption_locale)} onchange={(e) => saveSettings({ download: { caption_locale: e.currentTarget.value } })}>
+            <option value="auto">{$t("settings.downloads.subtitles.same_as_app")}</option>
+            {#each LANGUAGES as [code, key] (code)}
+              <option value={code}>{$t(key)}</option>
+            {/each}
+          </select>
+        {/snippet}
+      </SettingRow>
+      <SettingRow id="dl-include-auto-subtitles" label={$t("settings.download.include_auto_subtitles")} help={$t("settings.download.include_auto_subtitles_desc")} settingKey="settings.download.include_auto_subtitles" status="download.include_auto_subtitles">
+        {#snippet control(c)}<Toggle id={c.id} describedBy={c.describedBy} on={d.include_auto_subtitles} onclick={() => toggleBool("download", "include_auto_subtitles", d.include_auto_subtitles)} />{/snippet}
+      </SettingRow>
+      <MoreOptions id="subtitles">
+        <SettingRow id="dl-keep-vtt" label={$t("settings.download.keep_vtt")} help={$t("settings.download.keep_vtt_desc")} settingKey="settings.download.keep_vtt" status="download.keep_vtt">
+          {#snippet control(c)}<Toggle id={c.id} describedBy={c.describedBy} on={d.keep_vtt} onclick={() => toggleBool("download", "keep_vtt", d.keep_vtt)} />{/snippet}
+        </SettingRow>
+      </MoreOptions>
     {/if}
-    <div class="divider"></div>
-    <div class="setting-row">
-      <div class="setting-col">
-        <span class="setting-label">{$t('settings.download.translate_metadata')}</span>
-        <span class="setting-path">{$t('settings.download.translate_metadata_desc')}</span>
-      </div>
-      <button class="toggle" class:on={settings.download.translate_metadata} onclick={() => toggleBool("download", "translate_metadata", settings.download.translate_metadata)} role="switch" aria-checked={settings.download.translate_metadata} aria-label={$t('settings.download.translate_metadata') as string}><span class="toggle-knob"></span></button>
-    </div>
-    <div class="divider"></div>
-    <div class="setting-row">
-      <div class="setting-col">
-        <span class="setting-label">{$t('settings.download.embed_metadata')}</span>
-        <span class="setting-path">{$t('settings.download.embed_metadata_desc')}</span>
-      </div>
-      <button class="toggle" class:on={settings.download.embed_metadata} onclick={() => toggleBool("download", "embed_metadata", settings.download.embed_metadata)} role="switch" aria-checked={settings.download.embed_metadata} aria-label={$t('settings.download.embed_metadata') as string}><span class="toggle-knob"></span></button>
-    </div>
-    <div class="divider"></div>
-    <div class="setting-row">
-      <div class="setting-col">
-        <span class="setting-label">{$t('settings.download.embed_thumbnail')}</span>
-        <span class="setting-path">{$t('settings.download.embed_thumbnail_desc')}</span>
-      </div>
-      <button class="toggle" class:on={settings.download.embed_thumbnail} onclick={() => toggleBool("download", "embed_thumbnail", settings.download.embed_thumbnail)} role="switch" aria-checked={settings.download.embed_thumbnail} aria-label={$t('settings.download.embed_thumbnail') as string}><span class="toggle-knob"></span></button>
-    </div>
-    <div class="divider"></div>
-    <div class="setting-row">
-      <div class="setting-col">
-        <span class="setting-label">{$t('settings.download.write_nfo_sidecar')}</span>
-        <span class="setting-path">{$t('settings.download.write_nfo_sidecar_desc')}</span>
-      </div>
-      <button class="toggle" class:on={settings.download.write_nfo_sidecar} onclick={() => toggleBool("download", "write_nfo_sidecar", settings.download.write_nfo_sidecar)} role="switch" aria-checked={settings.download.write_nfo_sidecar} aria-label={$t('settings.download.write_nfo_sidecar') as string}><span class="toggle-knob"></span></button>
-    </div>
-  </div>
+  </SettingGroup>
 {/if}

@@ -158,7 +158,7 @@
   <PageHero title="Skill tree" subtitle={$t("study.achv.tree.subtitle")} />
 
   <header class="actions">
-    <a class="link" href="/study/achievements">← Voltar pra dashboard</a>
+    <a class="link" href="/study/achievements">← Back to dashboard</a>
     <a class="link" href="/study/achievements/charts">{$t("study.achv.charts.link")} →</a>
   </header>
 
@@ -242,7 +242,7 @@
             type="button"
             class="detail-close"
             onclick={() => (selectedCode = null)}
-            aria-label="Fechar"
+            aria-label="Close"
           >×</button>
         </header>
         <p>{detail.description}</p>

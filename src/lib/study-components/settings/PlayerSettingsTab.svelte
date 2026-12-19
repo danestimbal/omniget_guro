@@ -78,7 +78,7 @@
 
   <SettingsField
     label="ESC sai do fullscreen"
-    description="Quando ativo, ESC sai do fullscreen. Quando inativo, ESC fecha a aula"
+    description="When on, Esc exits full screen. When off, Esc closes the lesson"
   >
     <SettingsToggle
       value={player.esc_exit_fullscreen ?? true}
@@ -103,7 +103,7 @@
 
   <SettingsField
     label="Gerar miniaturas automaticamente"
-    description="Cria sprite VTT pra preview na barra de progresso (consome disco)"
+    description="Creates preview thumbnails for the progress bar (uses disk space)"
   >
     <SettingsToggle
       value={player.thumbnails_auto_generate ?? false}

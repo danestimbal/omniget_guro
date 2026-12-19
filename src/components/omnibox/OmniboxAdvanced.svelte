@@ -158,6 +158,7 @@
     <label class="field-label" for="adv-url">{$t("omnibox.adv.url_label")}</label>
     <input
       id="adv-url"
+      dir="ltr"
       class="text-input"
       type="text"
       placeholder={$t("omnibox.adv.url_placeholder")}
@@ -170,6 +171,7 @@
     <label class="field-label" for="adv-args">{$t("omnibox.adv.args_label")}</label>
     <textarea
       id="adv-args"
+      dir="ltr"
       class="args-input"
       placeholder={$t("omnibox.adv.args_placeholder")}
       bind:value={argsText}
@@ -203,6 +205,7 @@
         class="text-input small"
         type="text"
         placeholder={$t("omnibox.adv.template_name_placeholder")}
+        aria-label={$t("omnibox.adv.template_name_placeholder")}
         bind:value={saveName}
       />
       <button type="button" class="ghost-btn small" onclick={saveTemplate} disabled={savingTpl}>

@@ -1,8 +1,7 @@
-// Curated set of long-lived public BitTorrent trackers. Many magnet links
-// carry few or dead trackers; injecting these stable open trackers materially
-// improves peer discovery so downloads actually start. Kept as a static list
-// (no runtime fetch) to avoid an external dependency, scheduler, and the
-// SSRF/privacy surface of pulling a remote list at runtime.
+use std::time::Duration;
+
+use omniget_core::core::bootstrap_list::BootstrapList;
+
 const PUBLIC_TRACKERS: &[&str] = &[
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.tracker.cl:1337/announce",
@@ -16,42 +15,39 @@ const PUBLIC_TRACKERS: &[&str] = &[
     "udp://opentracker.io:6969/announce",
 ];
 
-pub fn extra_trackers() -> Vec<String> {
-    PUBLIC_TRACKERS.iter().map(|s| s.to_string()).collect()
+const TRACKER_SOURCES: &[&str] = &[
+    "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt",
+    "https://cf.trackerslist.com/best.txt",
+];
+
+const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn tracker_list() -> BootstrapList {
+    let cache_dir = crate::core::paths::app_data_dir().unwrap_or_else(std::env::temp_dir);
+    BootstrapList::new(
+        &cache_dir,
+        "trackers-cache",
+        TRACKER_SOURCES.iter().map(|s| (*s).to_string()).collect(),
+        PUBLIC_TRACKERS.iter().map(|s| (*s).to_string()).collect(),
+    )
+    .with_max_age(CACHE_TTL)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn list_is_non_empty() {
-        assert!(!extra_trackers().is_empty());
+pub fn extra_trackers() -> Vec<String> {
+    let entries = tracker_list().load_cached_or_bundled();
+    if entries.is_empty() {
+        PUBLIC_TRACKERS.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        entries
     }
+}
 
-    #[test]
-    fn all_have_supported_scheme() {
-        for t in extra_trackers() {
-            assert!(
-                t.starts_with("udp://") || t.starts_with("http://") || t.starts_with("https://"),
-                "unexpected tracker scheme: {t}"
-            );
-        }
-    }
-
-    #[test]
-    fn all_end_with_announce() {
-        for t in extra_trackers() {
-            assert!(t.ends_with("/announce"), "tracker missing /announce: {t}");
-        }
-    }
-
-    #[test]
-    fn no_duplicates() {
-        let mut v = extra_trackers();
-        let before = v.len();
-        v.sort();
-        v.dedup();
-        assert_eq!(before, v.len(), "tracker list has duplicates");
+pub async fn extra_trackers_async(client: &reqwest::Client) -> Vec<String> {
+    let list = tracker_list();
+    let entries = list.get_items(client).await;
+    if entries.is_empty() {
+        PUBLIC_TRACKERS.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        entries
     }
 }

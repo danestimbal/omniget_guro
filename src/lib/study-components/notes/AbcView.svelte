@@ -150,7 +150,7 @@
       aria-label={$t("study.notes.nb.abc_source_aria")}
     ></textarea>
   {:else if renderState.kind === "idle"}
-    <p class="abc-state">Sem source. Clique em ‹/› para editar.</p>
+    <p class="abc-state">No source. Click ‹/› to edit.</p>
   {:else if renderState.kind === "loading"}
     <p class="abc-state">renderizando…</p>
   {:else if renderState.kind === "error"}

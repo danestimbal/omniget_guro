@@ -1,0 +1,49 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: docker
+    directory: /scripts/release
+    schedule:
+      interval: weekly
+    ignore:
+      # Keep Linux release builds on Ubuntu 22.04 for glibc 2.35 ABI compatibility (#491).
+      - dependency-name: ubuntu
+        versions: [">=24.04"]
+    groups:
+      docker:
+        patterns: ['*']
+
+  - package-ecosystem: docker
+    directory: /scripts/omniworld-server
+    schedule:
+      interval: weekly
+    groups:
+      docker:
+        patterns: ['*']
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor:
+        update-types: [minor, patch]
+
+  - package-ecosystem: cargo
+    directories:
+      - /src-tauri
+      - /mobile
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor:
+        update-types: [minor, patch]

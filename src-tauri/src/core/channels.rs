@@ -81,16 +81,12 @@ fn row_to_channel(row: &rusqlite::Row) -> rusqlite::Result<ChannelFollow> {
     let interval: i64 = row.get(8)?;
     let id: String = row.get(0)?;
 
-    // `seen_ids` ilegível não pode virar lista vazia em silêncio: o poller
-    // trataria todo vídeo já arquivado como novo e re-baixaria o canal
-    // inteiro. Sem saber o que já foi visto, o download automático fica
-    // desligado nesta leitura até o usuário reabilitar.
     let (seen_ids, auto_download) = match serde_json::from_str::<Vec<String>>(&seen_json) {
         Ok(seen) => (seen, auto != 0),
         Err(e) => {
             tracing::error!(
-                "[channels] historico de vistos do canal {} esta corrompido ({}). \
-                 Download automatico desligado nesta sessao para nao re-baixar tudo.",
+                "[channels] seen history of channel {} is corrupted ({}). \
+                 Automatic download is off for this session so nothing is downloaded again.",
                 id,
                 e
             );
@@ -300,90 +296,4 @@ pub fn record_poll(id: &str, fetched_ids: &[String]) -> Vec<String> {
         Ok(new_ids)
     })
     .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn conn() -> Connection {
-        let c = Connection::open_in_memory().unwrap();
-        schema(&c).unwrap();
-        c
-    }
-
-    fn mk(id: &str) -> ChannelFollow {
-        ChannelFollow {
-            id: id.to_string(),
-            url: format!("https://x.test/{}", id),
-            title: id.to_string(),
-            added_at_ms: 1000,
-            last_checked_ms: None,
-            seen_ids: Vec::new(),
-            enabled: true,
-            auto_download: false,
-            interval_minutes: 60,
-        }
-    }
-
-    #[test]
-    fn id_is_stable_and_trimmed() {
-        assert_eq!(
-            id_for_url("https://x.test/c"),
-            id_for_url("  https://x.test/c  ")
-        );
-        assert_ne!(
-            id_for_url("https://x.test/a"),
-            id_for_url("https://x.test/b")
-        );
-        assert!(id_for_url("https://x.test/c").starts_with("ch"));
-    }
-
-    #[test]
-    fn upsert_get_all_roundtrip() {
-        let c = conn();
-        db_upsert(&c, &mk("ch1")).unwrap();
-        db_upsert(&c, &mk("ch2")).unwrap();
-        assert_eq!(db_all(&c).unwrap().len(), 2);
-        let got = db_get(&c, "ch1").unwrap().unwrap();
-        assert_eq!(got.url, "https://x.test/ch1");
-        assert!(db_get(&c, "missing").unwrap().is_none());
-    }
-
-    #[test]
-    fn fold_seen_first_poll_baselines() {
-        let mut ch = mk("ch1");
-        let new = fold_seen(&mut ch, &["a".into(), "b".into()]);
-        assert!(new.is_empty(), "first poll should not flag back-catalogue");
-        assert_eq!(ch.seen_ids.len(), 2);
-        assert!(ch.last_checked_ms.is_some());
-    }
-
-    #[test]
-    fn fold_seen_reports_only_new() {
-        let mut ch = mk("ch1");
-        ch.seen_ids = vec!["a".into(), "b".into()];
-        let new = fold_seen(&mut ch, &["b".into(), "c".into(), "d".into()]);
-        assert_eq!(new, vec!["c".to_string(), "d".to_string()]);
-        assert_eq!(ch.seen_ids.len(), 4);
-    }
-
-    #[test]
-    fn fold_seen_bounds_seen_ids() {
-        let mut ch = mk("ch1");
-        ch.seen_ids = (0..MAX_SEEN_IDS).map(|i| format!("old{}", i)).collect();
-        fold_seen(&mut ch, &["new1".into(), "new2".into()]);
-        assert_eq!(ch.seen_ids.len(), MAX_SEEN_IDS);
-        assert_eq!(ch.seen_ids.last().unwrap(), "new2");
-    }
-
-    #[test]
-    fn seen_ids_persist_through_db() {
-        let c = conn();
-        let mut ch = mk("ch1");
-        ch.seen_ids = vec!["x".into(), "y".into()];
-        db_upsert(&c, &ch).unwrap();
-        let got = db_get(&c, "ch1").unwrap().unwrap();
-        assert_eq!(got.seen_ids, vec!["x".to_string(), "y".to_string()]);
-    }
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { goto } from "$app/navigation";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { t } from "$lib/i18n";
   import { musicUI } from "$lib/study-music/ui-store.svelte";
   import { musicPlayer } from "$lib/study-music/player-store.svelte";
@@ -21,7 +21,7 @@
     downloadStore.stop();
   });
 
-  const isFullscreen = $derived($page.url.pathname.startsWith("/study/music/now-playing"));
+  const isFullscreen = $derived(page.url.pathname.startsWith("/study/music/now-playing"));
 
   const paletteVars = $derived.by(() => {
     if (!musicTheme.useDominant) return null;
@@ -84,11 +84,11 @@
       if (musicUI.contextMenu.open) return;
       if (musicUI.selectedCount() > 0) return;
       e.preventDefault();
-      if ($page.url.pathname.startsWith("/study/music/now-playing")) {
+      if (page.url.pathname.startsWith("/study/music/now-playing")) {
         goto("/study/music");
         return;
       }
-      if ($page.url.pathname !== "/study/music") {
+      if (page.url.pathname !== "/study/music") {
         goto("/study/music");
       } else {
         exitFullscreen();

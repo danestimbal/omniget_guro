@@ -1,7 +1,8 @@
+import { isStoreExcludedUrl } from "./store-policy.js";
+
 const MEDIA_CONTENT_TYPES = new Set([
   "audio",
   "clip",
-  "course",
   "image",
   "playlist",
   "post",
@@ -27,6 +28,10 @@ export function detectSupportedMediaUrl(rawUrl) {
     return null;
   }
 
+  if (isStoreExcludedUrl(rawUrl)) {
+    return null;
+  }
+
   const platform = detectPlatform(parsed);
   if (!platform) {
     return null;
@@ -44,7 +49,6 @@ export function detectSupportedMediaUrl(rawUrl) {
 function detectPlatform(url) {
   const host = url.hostname.toLowerCase();
 
-  if (matchesHost(host, "hotmart.com")) return "hotmart";
   if (matchesHost(host, "youtube.com") || matchesHost(host, "youtube-nocookie.com") || host === "youtu.be") return "youtube";
   if (matchesHost(host, "instagram.com") || matchesHost(host, "ddinstagram.com")) return "instagram";
   if (matchesHost(host, "tiktok.com")) return "tiktok";
@@ -55,7 +59,6 @@ function detectPlatform(url) {
   if (host === "bsky.app" || host.endsWith(".bsky.app")) return "bluesky";
   if (host === "t.me" || matchesHost(host, "telegram.me") || matchesHost(host, "telegram.org")) return "telegram";
   if (matchesHost(host, "vimeo.com")) return "vimeo";
-  if (matchesHost(host, "udemy.com")) return "udemy";
   if (matchesHost(host, "bilibili.com") || host === "b23.tv") return "bilibili";
 
   return null;
@@ -76,8 +79,6 @@ function detectContentType(platform, url) {
       return parseReddit(url, segments);
     case "twitch":
       return parseTwitch(url, segments);
-    case "hotmart":
-      return parseHotmart(segments);
     case "pinterest":
       return parsePinterest(segments);
     case "bluesky":
@@ -86,8 +87,6 @@ function detectContentType(platform, url) {
       return parseTelegram(segments);
     case "vimeo":
       return parseVimeo(segments);
-    case "udemy":
-      return parseUdemy(segments);
     case "bilibili":
       return parseBilibili(segments);
     default:
@@ -150,7 +149,6 @@ function parseTikTok(segments) {
     return "profile";
   }
 
-  // Short video links (/t/<code>) and embeds (/embed/v2/<id>)
   if (segments[0] === "t" && segments[1]) {
     return "video";
   }
@@ -215,14 +213,10 @@ function parseTwitch(url, segments) {
 
   const twitchNonChannel = ["directory", "settings", "downloads", "jobs", "turbo", "store", "inventory", "wallet", "subscriptions", "friends", "prime"];
   if (segments[0] && !twitchNonChannel.includes(segments[0])) {
-    return "video"; // live stream — downloadable via yt-dlp
+    return "video";
   }
 
   return "unknown";
-}
-
-function parseHotmart(segments) {
-  return segments.some((segment) => ["club", "lesson", "course"].includes(segment)) ? "course" : "unknown";
 }
 
 function parsePinterest(segments) {
@@ -257,10 +251,6 @@ function parseVimeo(segments) {
   return segments[0] && /^\d+$/.test(segments[0]) ? "video" : "unknown";
 }
 
-function parseUdemy(segments) {
-  return segments[0] === "course" && segments[1] ? "course" : "unknown";
-}
-
 function parseBilibili(segments) {
   return segments[0] === "video" && segments[1] ? "video" : "unknown";
 }
@@ -271,4 +261,53 @@ function matchesHost(host, domain) {
 
 function isPinterestHost(host) {
   return /(?:^|\.)pinterest\.\w+(?:\.\w+)?$/.test(host);
+}
+
+export const COURSE_PLATFORMS = Object.freeze([
+  Object.freeze({ id: "udemy", name: "Udemy", hosts: ["udemy.com"], domains: [".udemy.com", ".udemycdn.com"] }),
+  Object.freeze({ id: "hotmart", name: "Hotmart", hosts: ["hotmart.com", "hotmart.club"], domains: [".hotmart.com", ".hotmart.club"] }),
+  Object.freeze({ id: "courseflix", name: "CourseFlix", hosts: ["courseflix.net"], domains: [".courseflix.net"] }),
+  Object.freeze({ id: "kiwify", name: "Kiwify", hosts: ["kiwify.com.br", "kiwify.com"], domains: [".kiwify.com.br", ".kiwify.com"] }),
+  Object.freeze({ id: "eduzz", name: "Eduzz", hosts: ["eduzz.com", "nutror.com"], domains: [".eduzz.com", ".nutror.com"] }),
+  Object.freeze({ id: "memberkit", name: "MemberKit", hosts: ["memberkit.com.br"], domains: [".memberkit.com.br"] }),
+  Object.freeze({ id: "teachable", name: "Teachable", hosts: ["teachable.com"], domains: [".teachable.com"] }),
+  Object.freeze({ id: "thinkific", name: "Thinkific", hosts: ["thinkific.com"], domains: [".thinkific.com"] }),
+  Object.freeze({ id: "kajabi", name: "Kajabi", hosts: ["kajabi.com", "mykajabi.com"], domains: [".kajabi.com", ".mykajabi.com"] }),
+  Object.freeze({ id: "coursera", name: "Coursera", hosts: ["coursera.org"], domains: [".coursera.org"] }),
+  Object.freeze({ id: "skool", name: "Skool", hosts: ["skool.com"], domains: [".skool.com"] }),
+  Object.freeze({ id: "rocketseat", name: "Rocketseat", hosts: ["rocketseat.com.br"], domains: [".rocketseat.com.br"] }),
+  Object.freeze({ id: "branas", name: "Branas", hosts: ["branas.io"], domains: [".branas.io"] }),
+  Object.freeze({ id: "100tasks", name: "100Tasks", hosts: ["100tasks.com"], domains: [".100tasks.com"] }),
+  Object.freeze({ id: "entregadigital", name: "Entrega Digital", hosts: ["entregadigital.app.br"], domains: [".entregadigital.app.br"] }),
+  Object.freeze({ id: "ggcheckout", name: "GGCheckout", hosts: ["ggcheckout.app"], domains: [".ggcheckout.app"] }),
+  Object.freeze({ id: "tle-eliminators", name: "TLE Eliminators", hosts: ["tle-eliminators.com"], domains: [".tle-eliminators.com"] }),
+  Object.freeze({ id: "fisicacomrenatobrito", name: "Física com Renato Brito", hosts: ["fisicacomrenatobrito.com.br"], domains: [".fisicacomrenatobrito.com.br"] }),
+  Object.freeze({ id: "podia", name: "Podia", hosts: ["podia.com"], domains: [".podia.com"] }),
+  Object.freeze({ id: "gumroad", name: "Gumroad", hosts: ["gumroad.com"], domains: [".gumroad.com"] }),
+  Object.freeze({ id: "patreon", name: "Patreon", hosts: ["patreon.com"], domains: [".patreon.com"] }),
+]);
+
+export function detectCoursePage(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  if (!(rawUrl.startsWith("http://") || rawUrl.startsWith("https://"))) return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  for (const platform of COURSE_PLATFORMS) {
+    if (platform.hosts.some((h) => matchesHost(host, h))) {
+      return {
+        id: platform.id,
+        name: platform.name,
+        host,
+        origin: parsed.origin,
+        url: rawUrl,
+        domains: [...platform.domains],
+      };
+    }
+  }
+  return null;
 }

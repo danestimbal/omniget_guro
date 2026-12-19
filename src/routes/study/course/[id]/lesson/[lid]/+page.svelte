@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { convertFileSrc, invoke } from "@tauri-apps/api/core";
   import { pluginInvoke } from "$lib/plugin-invoke";
-  import { rpcSetSource, rpcClearSource } from "$lib/rpc";
+  import { rpcSetSource, rpcClearSource } from "$lib/study-compat";
   import { awardXp, bumpCounter } from "$lib/study-gamification";
   import { onFocusBreakStart } from "$lib/study-focus-bridge";
   import { renderMarkdownSync } from "$lib/study-markdown";
@@ -98,8 +98,8 @@
     file_path: string;
   };
 
-  const courseId = $derived(Number($page.params.id));
-  const lessonId = $derived(Number($page.params.lid));
+  const courseId = $derived(Number(page.params.id));
+  const lessonId = $derived(Number(page.params.lid));
 
   let lesson = $state<Lesson | null>(null);
   let detail = $state<CourseDetail | null>(null);
@@ -774,7 +774,7 @@
           start_secs: start,
           duration_secs: actual,
           dest_dir: null,
-          label: `${safeForFilename(lesson.title || "aula")}-${ts}`,
+          label: `${safeForFilename(lesson.title || "lesson")}-${ts}`,
           reencode: null,
         },
       });
@@ -834,7 +834,7 @@
         );
       });
       const ts = fmtTimestamp(videoRef.currentTime);
-      const filename = `${safeForFilename(lesson.title || "aula")}-${ts}.png`;
+      const filename = `${safeForFilename(lesson.title || "lesson")}-${ts}.png`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -1168,7 +1168,7 @@
             class="btn icon-btn"
             onclick={captureScreenshot}
             title="Capturar frame atual como PNG"
-            aria-label="Screenshot do frame atual"
+            aria-label="Screenshot of the current frame"
           >
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
@@ -1195,8 +1195,8 @@
             type="button"
             class="btn icon-btn"
             onclick={() => (annotateOpen = !annotateOpen)}
-            title="Anotar este momento da aula"
-            aria-label="Anotar momento"
+            title="Annotate this moment of the lesson"
+            aria-label="Annotate moment"
           >
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
@@ -1255,7 +1255,7 @@
             </ul>
           </div>
         {:else}
-          <p class="muted panel-empty">Sem anexos nesta aula.</p>
+          <p class="muted panel-empty">No attachments in this lesson.</p>
         {/if}
       {/if}
 
@@ -1274,7 +1274,7 @@
               <dt>Status</dt>
               <dd>{markedComplete ? "Completa" : "Em andamento"}</dd>
               {#if videoRef && isFinite(videoRef.duration)}
-                <dt>Tempo atual</dt>
+                <dt>Current time</dt>
                 <dd>
                   {formatTime(videoRef.currentTime)} /
                   {formatTime(videoRef.duration)}

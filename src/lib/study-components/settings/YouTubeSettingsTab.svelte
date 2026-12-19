@@ -186,7 +186,7 @@
 <section class="tab">
   <SettingsField label={$t("study.settings.youtube.client")} description={$t("study.settings.youtube.client_desc")}>
     {#if loading && !clientStatus}
-      <span class="muted">Carregando…</span>
+      <span class="muted">Loading…</span>
     {:else if clientStatus}
       <dl class="status-grid">
         <dt>Decipher engine</dt><dd><code>{clientStatus.decipher_engine}</code></dd>
@@ -240,11 +240,11 @@
           <input type="text" placeholder="MnQxxxxxxxxx…" bind:value={manualContentToken} />
         </label>
         <label class="field">
-          <span>Video ID (para content token)</span>
+          <span>Video ID (for content token)</span>
           <input type="text" placeholder="dQw4w9WgXcQ" bind:value={manualContentVideoId} />
         </label>
         <div class="row">
-          <button class="btn primary" disabled={loading} onclick={saveManualToken}>Salvar</button>
+          <button class="btn primary" disabled={loading} onclick={saveManualToken}>Save</button>
         </div>
       </div>
     {/if}
