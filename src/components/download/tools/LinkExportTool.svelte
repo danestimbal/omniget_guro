@@ -57,7 +57,7 @@
     try {
       const n = await invoke<number>("export_link_list", {
         path,
-        header: `OmniGet, ${which} downloads, ${new Date().toISOString().slice(0, 10)}`,
+        header: `GuroHub, ${which} downloads, ${new Date().toISOString().slice(0, 10)}`,
         urls: chosen.map((h) => h.url),
       });
       showToast("success", $t(pluralKey("downloads.tools.link_export.saved", n), { count: n }));

@@ -270,7 +270,7 @@
 
 <main class="qp">
   <header>
-    <img src="/loop.png" alt="" class="loop" />
+    <img src="/guro_ai.gif" alt="" class="loop" />
     <h1>{$t("quick_panel.title")}</h1>
     <button type="button" class="open" onclick={() => open("app")}>{$t("usage_tray.panel.open_app")}</button>
   </header>

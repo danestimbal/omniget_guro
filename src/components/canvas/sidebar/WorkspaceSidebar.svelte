@@ -528,7 +528,7 @@
       const { save } = await import("@tauri-apps/plugin-dialog");
       const path = await save({
         defaultPath: `${ws.name.replace(/[\\/:*?"<>|]/g, "-")}.omniget`,
-        filters: [{ name: "OmniGet workspace", extensions: ["omniget"] }],
+        filters: [{ name: "GuroHub workspace", extensions: ["omniget"] }],
       });
       if (typeof path !== "string") return;
       const r = await invoke<{ nodes: number; omitted: unknown[] }>("canvas_workspace_export", {
@@ -560,7 +560,7 @@
       const { open } = await import("@tauri-apps/plugin-dialog");
       const path = await open({
         multiple: false,
-        filters: [{ name: "OmniGet workspace", extensions: ["omniget", "json"] }],
+        filters: [{ name: "GuroHub workspace", extensions: ["omniget", "json"] }],
       });
       if (typeof path === "string") ioPanel = { kind: "import", path };
     } catch (e) {

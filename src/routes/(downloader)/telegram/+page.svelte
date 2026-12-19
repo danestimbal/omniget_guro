@@ -110,7 +110,7 @@
   });
 </script>
 
-<svelte:head><title>Telegram · OmniGet</title></svelte:head>
+<svelte:head><title>Telegram · GuroHub</title></svelte:head>
 
 {#if !enabled}
   <section class="tg off">

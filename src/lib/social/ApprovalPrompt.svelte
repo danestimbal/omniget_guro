@@ -18,7 +18,7 @@
   let clientName = $derived.by(() => {
     const c = current?.client?.trim();
     if (!c || c === "agent") return null;
-    return c === "cli" ? "OmniGet CLI" : c;
+    return c === "cli" ? "GuroHub CLI" : c;
   });
 
   async function refresh() {

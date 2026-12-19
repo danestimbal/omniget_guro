@@ -41,7 +41,7 @@
   const report = $derived.by(() => {
     const lines: string[] = [];
     lines.push("```");
-    lines.push(`OmniGet v${BUILD_INFO.version}`);
+    lines.push(`GuroHub v${BUILD_INFO.version}`);
     if (BUILD_INFO.commit && BUILD_INFO.commit !== "unknown") {
       lines.push(`Build: ${BUILD_INFO.commitShort} (${BUILD_INFO.branch}) · ${BUILD_INFO.date}`);
     }

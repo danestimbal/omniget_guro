@@ -69,7 +69,7 @@
   onDestroy(() => detach());
 </script>
 
-<svelte:head><title>{$t("phonechat.title")} · OmniGet</title></svelte:head>
+<svelte:head><title>{$t("phonechat.title")} · GuroHub</title></svelte:head>
 
 <section class="wa" class:fill={linked}>
   <header class="wa-head">

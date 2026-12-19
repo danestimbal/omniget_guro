@@ -573,7 +573,7 @@
   onDestroy(stopPoll);
 </script>
 
-<svelte:head><title>{label} · OmniGet</title></svelte:head>
+<svelte:head><title>{label} · GuroHub</title></svelte:head>
 
 <section class="so">
   <header class="so-head">

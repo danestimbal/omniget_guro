@@ -139,7 +139,7 @@
   async function pickFile() {
     fileError = "";
     fileSummary = null;
-    const path = await openDialog({ filters: [{ name: "OmniGet helper", extensions: ["omniconnector"] }] });
+    const path = await openDialog({ filters: [{ name: "GuroHub helper", extensions: ["omniconnector"] }] });
     if (typeof path !== "string") return;
     filePath = path;
     try {

@@ -5,36 +5,34 @@
   import { t, locales } from "$lib/i18n";
   import { WMB_CREDITS } from "$lib/washmybelly/credits";
 
-  const GITHUB_URL = "https://github.com/tonhowtf/omniget";
+  const GUROHUB_URL = "https://gurohub.com";
+  const SOURCE_URL = "https://github.com/danestimbal/omniget_guro";
+  const UPSTREAM_URL = "https://github.com/tonhowtf/omniget";
   let version = $state("");
 
   onMount(() => {
     void getVersion().then((value) => { version = value; }).catch(() => {});
   });
-
-  async function openGitHub() {
-    await open(GITHUB_URL);
-  }
 </script>
 
 <div class="project-page">
   <section class="surface-card project-hero">
-    <img src="/loop.png" alt="Loop" class="project-logo" width="64" height="64" draggable="false" />
+    <img src="/guro_ai.gif" alt="GuroHub" class="project-logo" width="64" height="64" draggable="false" />
     <div class="project-hero-copy">
       <div class="project-title-row">
-        <h1>OmniGet</h1>
+        <h1>GuroHub</h1>
         {#if version}<span class="tag">{$t("about.version")} {version}</span>{/if}
       </div>
       <p class="project-description">{$t("about.description")}</p>
       <div class="project-actions">
-        <button type="button" class="btn btn-primary btn-sm" onclick={openGitHub}>
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="none" aria-hidden="true">
-            <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
-          </svg>
-          {$t("about.star_button")}
-        </button>
-        <span class="star-hint">{$t("about.star_description")}</span>
+        <button type="button" class="btn btn-primary btn-sm" onclick={() => open(GUROHUB_URL)}>{$t("about.visit_gurohub")}</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick={() => open(SOURCE_URL)}>{$t("about.source_code")}</button>
       </div>
+      <p class="project-credit">
+        {$t("about.based_on")}
+        <button type="button" class="credit-link" onclick={() => open(UPSTREAM_URL)}>OmniGet</button>
+        <span class="credit-license">GPL-3.0</span>
+      </p>
     </div>
   </section>
 
@@ -123,7 +121,8 @@
     padding-top: var(--space-1);
   }
 
-  .star-hint {
+  .project-credit {
+    margin: 0;
     font-size: var(--text-sm);
     color: var(--text-dim);
   }

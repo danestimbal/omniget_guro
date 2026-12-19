@@ -112,7 +112,7 @@
   onDestroy(() => detachEvents());
 </script>
 
-<svelte:head><title>{$t("guildchat.title")} · OmniGet</title></svelte:head>
+<svelte:head><title>{$t("guildchat.title")} · GuroHub</title></svelte:head>
 
 <section class="dc" class:full={!!snap && !signedOut}>
   <header class="dc-head">
