@@ -47,6 +47,11 @@ const DENIED: &[&str] = &[
     "peer_kill_switch_set",
     "phone_set_enabled",
     "phone_pair_open",
+    // GuroHub: session cookies, sign-in windows and native plugins stay local.
+    "open_auth_webview",
+    "cookies_read_as_json",
+    "plugin_command",
+    "set_plugin_enabled",
 ];
 const DENIED_PREFIXES: &[&str] = &["pty_", "term_", "secret", "quicktools_clipboard"];
 /// Screen commands with a dedicated MCP permission or input policy.
@@ -231,6 +236,10 @@ mod tests {
     #[test]
     fn credentials_approvals_and_terminals_are_denied() {
         for name in [
+            "open_auth_webview",
+            "cookies_read_as_json",
+            "plugin_command",
+            "set_plugin_enabled",
             "cookies_read",
             "cookies_export_to",
             "get_bridge_info",
