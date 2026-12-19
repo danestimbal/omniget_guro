@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
   import ConfirmDialog from "$lib/study-components/ConfirmDialog.svelte";
@@ -222,14 +223,14 @@
 
 <section class="study-page">
   <PageHero
-    title="Book downloads"
+    title="Downloads de livros"
     subtitle={loading
-      ? "Loading…"
+      ? "Carregando…"
       : counts.active > 0
         ? counts.active === 1
-          ? "1 active"
-          : `${counts.active} active`
-        : "No active downloads"}
+          ? "1 ativo"
+          : `${counts.active} ativos`
+        : "Nenhum download ativo"}
   />
 
   {#if toast}
@@ -262,7 +263,7 @@
         class:active={filter === "finished"}
         onclick={() => (filter = "finished")}
       >
-        Concluídos <span class="count">{counts.finished}</span>
+        {$t("study.read.downloads.finished")} <span class="count">{counts.finished}</span>
       </button>
       <button
         type="button"
@@ -279,20 +280,20 @@
       onclick={() => (confirmClearOpen = true)}
       disabled={clearingFinished || (counts.finished === 0 && counts.errored === 0)}
     >
-      {clearingFinished ? "Clearing…" : "Clear completed"}
+      {clearingFinished ? $t("study.read.downloads.clearing") : $t("study.read.downloads.clear_finished")}
     </button>
   </div>
 
   {#if error}
     <div class="state err">{error}</div>
   {:else if loading}
-    <div class="state">Loading…</div>
+    <div class="state">Carregando…</div>
   {:else if downloads.length === 0}
     <div class="empty">
-      <p>No downloads {filter !== "all" ? "in this filter" : "yet"}.</p>
+      <p>Nenhum download {filter !== "all" ? "neste filtro" : "ainda"}.</p>
       {#if filter === "all"}
         <p class="hint">
-          Use <a href="/study/read/discover">Discover</a> to find books.
+          Use <a href="/study/read/discover">Descobrir</a> pra encontrar livros.
         </p>
       {/if}
     </div>
@@ -344,14 +345,14 @@
                 onclick={() => cancel(d)}
                 disabled={acting === d.id}
               >
-                {acting === d.id ? "…" : "Cancel"}
+                {acting === d.id ? "…" : "Cancelar"}
               </button>
             {/if}
             <button
               type="button"
               class="btn ghost sm"
               onclick={() => showTorrents(d)}
-              title="List available torrent mirrors"
+              title={$t("study.read.downloads.list_mirrors")}
             >
               Mirrors…
             </button>
@@ -372,9 +373,9 @@
       <h3>Mirrors torrent</h3>
       <p class="modal-hint">{torrentsTarget.title}</p>
       {#if torrentsLoading}
-        <p class="muted small">Searching mirrors…</p>
+        <p class="muted small">Buscando mirrors…</p>
       {:else if torrents.length === 0}
-        <p class="muted small">No torrent mirrors found.</p>
+        <p class="muted small">Nenhum mirror torrent encontrado.</p>
       {:else}
         <ul class="torrent-list">
           {#each torrents as t (t.magnet)}
@@ -405,7 +406,7 @@
           class="btn primary"
           onclick={() => (torrentsTarget = null)}
         >
-          Close
+          Fechar
         </button>
       </div>
     </div>
@@ -414,8 +415,8 @@
 
 <ConfirmDialog
   bind:open={confirmClearOpen}
-  title="Clear completed"
-  message="This removes completed and canceled download entries. Downloaded files remain intact."
+  title={$t("study.read.downloads.clear_finished_title")}
+  message={$t("study.read.downloads.clear_finished_body")}
   confirmLabel="Limpar"
   variant="danger"
   onConfirm={clearFinished}

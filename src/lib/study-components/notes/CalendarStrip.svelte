@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
   import type { JournalSummary } from "$lib/notes-bridge";
 
   type Props = {
@@ -61,7 +62,7 @@
   }
 </script>
 
-<div class="calendar-strip" role="group" aria-label="14-day calendar">
+<div class="calendar-strip" role="group" aria-label={$t("study.notes.nb.calendar_aria")}>
   <button
     type="button"
     class="nav-btn"
@@ -101,8 +102,8 @@
       type="button"
       class="month-btn"
       onclick={onShowMonth}
-      title="View full month"
-    >Month</button>
+      title={$t("study.notes.nb.view_full_month")}
+    >{$t("study.notes.calendar.month")}</button>
   {/if}
 </div>
 

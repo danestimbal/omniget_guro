@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
   import SettingsField from "./SettingsField.svelte";
   import SettingsSlider from "./SettingsSlider.svelte";
   import SettingsToggle from "./SettingsToggle.svelte";
@@ -23,8 +24,8 @@
 
 <section class="tab">
   <SettingsField
-    label="Completion threshold"
-    description="Percentage of the video from which a lesson is marked complete"
+    label={$t("study.settings.player.completion_limit")}
+    description={$t("study.settings.player.completion_limit_desc")}
     valueDisplay={`${Math.round((player.completion_threshold ?? 0.95) * 100)}%`}
   >
     <SettingsSlider
@@ -37,8 +38,8 @@
   </SettingsField>
 
   <SettingsField
-    label="Long skip"
-    description="Jump time with J/L (shortcut)"
+    label={$t("study.settings.player.long_seek")}
+    description="Tempo do salto com J/L (atalho)"
     valueDisplay={`${(player.seek_step_long_ms ?? 10000) / 1000}s`}
   >
     <SettingsSlider
@@ -51,8 +52,8 @@
   </SettingsField>
 
   <SettingsField
-    label="Short skip"
-    description="Jump time with Shift+J/L"
+    label={$t("study.settings.player.short_seek")}
+    description="Tempo do salto com Shift+J/L"
     valueDisplay={`${(player.seek_step_short_ms ?? 3000) / 1000}s`}
   >
     <SettingsSlider
@@ -65,30 +66,30 @@
   </SettingsField>
 
   <SettingsField
-    label="Pause on minimize"
-    description="Pause the video when the window loses focus"
+    label="Pausar ao minimizar"
+    description={$t("study.settings.player.pause_blur_desc")}
   >
     <SettingsToggle
       value={player.pause_on_minimize ?? false}
       onChange={(v) => setPlayer("pause_on_minimize", v)}
-      ariaLabel="Pause on minimize"
+      ariaLabel="Pausar ao minimizar"
     />
   </SettingsField>
 
   <SettingsField
-    label="ESC exits fullscreen"
-    description="When on, ESC exits fullscreen. When off, ESC closes the lesson"
+    label="ESC sai do fullscreen"
+    description="Quando ativo, ESC sai do fullscreen. Quando inativo, ESC fecha a aula"
   >
     <SettingsToggle
       value={player.esc_exit_fullscreen ?? true}
       onChange={(v) => setPlayer("esc_exit_fullscreen", v)}
-      ariaLabel="ESC exits fullscreen"
+      ariaLabel="ESC sai do fullscreen"
     />
   </SettingsField>
 
   <SettingsField
-    label="Hero blur intensity"
-    description="Blur behind the title in the course page hero"
+    label="Intensidade do blur do hero"
+    description={$t("study.settings.player.hero_blur_desc")}
     valueDisplay={`${player.hero_blur_intensity ?? 40}`}
   >
     <SettingsSlider
@@ -101,13 +102,13 @@
   </SettingsField>
 
   <SettingsField
-    label="Generate thumbnails automatically"
-    description="Creates a VTT sprite for progress-bar previews (uses disk space)"
+    label="Gerar miniaturas automaticamente"
+    description="Cria sprite VTT pra preview na barra de progresso (consome disco)"
   >
     <SettingsToggle
       value={player.thumbnails_auto_generate ?? false}
       onChange={(v) => setPlayer("thumbnails_auto_generate", v)}
-      ariaLabel="Generate thumbnails automatically"
+      ariaLabel="Gerar miniaturas automaticamente"
     />
   </SettingsField>
 </section>

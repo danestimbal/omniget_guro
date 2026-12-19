@@ -145,7 +145,7 @@
       notifyDocksDirty();
       await openPage(r.id);
       void awardXp("page_created", 15, { page_id: r.id, name });
-      showToast("ok", "Page created");
+      showToast("ok", $t("study.notes.page_created"));
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
     }
@@ -161,7 +161,7 @@
       notesShell.setCounts(0, 0);
       notesShell.setSaving(false);
       notifyDocksDirty();
-      showToast("ok", "Page removed");
+      showToast("ok", $t("study.notes.page_removed"));
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
     }
@@ -181,10 +181,10 @@
       showToast(
         "ok",
         r.blocks_updated === 0
-          ? "Renamed"
+          ? $t("study.notes.page_renamed")
           : r.blocks_updated === 1
-            ? "Renamed and 1 block updated"
-            : `Renamed and ${r.blocks_updated} blocks updated`,
+            ? $t("study.notes.page_renamed_block")
+            : $t("study.notes.page_renamed_blocks", { count: r.blocks_updated }),
       );
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
@@ -314,7 +314,7 @@
     {/if}
 
     {#if loading}
-      <div class="state">Loading…</div>
+      <div class="state">Carregando…</div>
     {:else if notesTableMissing}
       <div class="state err">
         <p>{$t("study.library.error_loading_notes")}</p>
@@ -348,7 +348,7 @@
               renameValue = currentPage?.name ?? "";
               renameOpen = true;
             }}
-            title="Click to rename"
+            title="Click para renomear"
           >
             {currentPage.title ?? currentPage.name}
           </button>
@@ -361,22 +361,22 @@
           <button
             class="btn ghost sm"
             onclick={() => (coverManagerOpen = true)}
-            title="Set the page cover"
+            title={$t("study.notes.set_cover")}
           >
-            {coverUrl ? "Capa ✓" : "+ Capa"}
+            {coverUrl ? $t("study.notes.cover_done") : $t("study.notes.add_cover")}
           </button>
           <button
             class="btn ghost sm"
             onclick={() => (historyOpen = true)}
             disabled={firstBlockId === null}
-            title="View the history of this page's main block"
+            title={$t("study.notes.view_root_history")}
           >
-            🕐 Histórico
+            🕐 {$t("study.notes.history")}
           </button>
           <button
             class="btn ghost sm"
             onclick={undoLastOp}
-            title="Undo the last structural operation (Cmd+Alt+Z)"
+            title={$t("study.notes.undo_structural_hint")}
           >
             ↶
           </button>
@@ -390,14 +390,14 @@
           <a
             class="btn ghost sm"
             href="/study/notes/shortcuts"
-            title="Editor shortcuts"
+            title="Atalhos do editor"
           >
             ?
           </a>
           <button
             class="btn ghost sm"
             onclick={() => window.print()}
-            title="Print / Save PDF (Ctrl+P)"
+            title="Imprimir / Salvar PDF (Ctrl+P)"
           >
             Imprimir/PDF
           </button>
@@ -405,7 +405,7 @@
             class="btn ghost sm danger"
             onclick={() => (confirmDeletePageOpen = true)}
           >
-            Delete page
+            {$t("study.notes.delete_page")}
           </button>
         </div>
       </header>
@@ -436,8 +436,7 @@
       {@const firstBlock = blockTree.length > 0 ? blockTree[0] : null}
       {#if blockTree.length > 1}
         <p class="editor-banner">
-          Esta página tem múltiplos blocos antigos. C1 edita só o primeiro;
-          os demais ficam preservados no DB e voltam visíveis em C1.5.
+          {$t("study.notes.legacy_blocks_hint")}
         </p>
       {/if}
       <Editor
@@ -469,7 +468,7 @@
   blockId={firstBlockId}
   onRestored={() => {
     void reloadTree();
-    showToast("ok", "Version restored");
+    showToast("ok", $t("study.notes.version_restored"));
   }}
   onClose={() => (historyOpen = false)}
 />
@@ -489,11 +488,13 @@
 
 <ConfirmDialog
   bind:open={confirmDeletePageOpen}
-  title="Delete page"
+  title={$t("study.notes.delete_page")}
   message={currentPage
-    ? `"${currentPage.title ?? currentPage.name}" e todos os seus blocos serão removidos. Esta ação não pode ser desfeita.`
+    ? $t("study.notes.delete_confirm", {
+        name: currentPage.title ?? currentPage.name,
+      })
     : ""}
-  confirmLabel="Delete"
+  confirmLabel={$t("study.common.delete")}
   variant="danger"
   onConfirm={deletePage}
 />

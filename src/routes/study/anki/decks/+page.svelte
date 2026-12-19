@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
   import ConfirmDialog from "$lib/study-components/ConfirmDialog.svelte";
@@ -297,21 +298,21 @@
 </script>
 
 <section class="study-page">
-  <PageHero title="Decks" />
+  <PageHero title={$t("study.anki.decks.title")} />
 
   {#if loading}
-    <p class="muted">Loading tree…</p>
+    <p class="muted">{$t("study.anki.decks.loading_tree")}</p>
   {:else if error}
     <p class="error">{error}</p>
   {:else}
     <div class="toolbar">
       <button type="button" class="btn-primary" onclick={() => openCreate(null)}>
-        + New deck
+        + {$t("study.anki.decks.new_deck")}
       </button>
-      <a href="/study/anki/decks/filtered" class="advanced-link">Filtered decks →</a>
-      <a href="/study/anki/decks/presets" class="advanced-link">Presets →</a>
+      <a href="/study/anki/decks/filtered" class="advanced-link">{$t("study.anki.decks.filtered_decks")}</a>
+      <a href="/study/anki/decks/presets" class="advanced-link">{$t("study.anki.decks.presets")}</a>
       <span class="hint">
-        Use <code>::</code> in the name to create a sub-deck (e.g. <code>Languages::Spanish</code>)
+        {$t("study.anki.decks.subdeck_hint_a")} <code>::</code> {$t("study.anki.decks.subdeck_hint_b")} <code>Idiomas::Espanhol</code>)
       </span>
     </div>
 
@@ -343,7 +344,7 @@
               type="button"
               class="name-btn"
               onclick={() => startRename(node)}
-              aria-label="Rename {node.name}"
+              aria-label={$t("study.anki.decks.rename_aria", { name: node.name })}
             >
               <span class="name">{node.name}</span>
               {#if node.filtered}
@@ -354,12 +355,12 @@
           <span class="count" title="{count} cards">{count}</span>
         </div>
         <div class="actions">
-          <a class="action study" href="/study/anki/study/{node.deck_id}">Study</a>
+          <a class="action study" href="/study/anki/study/{node.deck_id}">{$t("study.anki.decks.study")}</a>
           <button
             type="button"
             class="action"
             onclick={() => openCreate(node.deck_id)}
-            title="Create sub-deck"
+            title={$t("study.anki.decks.create_subdeck")}
           >
             + sub
           </button>
@@ -367,16 +368,16 @@
             type="button"
             class="action"
             onclick={() => openReparent(node)}
-            title="Move deck"
+            title={$t("study.anki.decks.move_deck")}
             disabled={node.deck_id === 1}
           >
-            move
+            mover
           </button>
           <button
             type="button"
             class="action"
             onclick={() => openConfig(node.deck_id)}
-            title="Configure deck"
+            title={$t("study.anki.decks.configure_deck")}
             disabled={node.filtered}
           >
             config
@@ -385,10 +386,10 @@
             type="button"
             class="action danger"
             onclick={() => askDelete(node)}
-            title="Delete deck"
+            title={$t("study.anki.decks.delete_deck")}
             disabled={node.deck_id === 1}
           >
-            delete
+            {$t("study.common.delete")}
           </button>
         </div>
       </div>
@@ -403,11 +404,11 @@
 
 <ConfirmDialog
   bind:open={confirmOpen}
-  title="Delete deck"
+  title={$t("study.anki.decks.delete_deck")}
   message={pendingDelete
-    ? `"${pendingDelete.name}" and all its subdecks will be removed. Cards return to the parent deck (Default if at the root). This action cannot be undone.`
+    ? $t("study.anki.decks.delete_confirm", { name: pendingDelete.name })
     : ""}
-  confirmLabel="Delete"
+  confirmLabel={$t("study.common.delete")}
   variant="danger"
   onConfirm={confirmDelete}
 />
@@ -421,11 +422,11 @@
     }}
   >
     <div class="modal" role="dialog" aria-modal="true">
-      <h3>Move "{reparentDeck.name}"</h3>
+      <h3>{$t("study.anki.decks.move_title", { name: reparentDeck.name })}</h3>
       <label>
-        <span>New parent deck</span>
+        <span>{$t("study.anki.decks.new_parent")}</span>
         <select bind:value={reparentTarget}>
-          <option value={null}>(root)</option>
+          <option value={null}>{$t("study.anki.decks.root")}</option>
           {#each reparentOptions as d (d.id)}
             <option value={d.id}>{d.name}</option>
           {/each}
@@ -433,10 +434,10 @@
       </label>
       <div class="modal-actions">
         <button type="button" class="btn-secondary" onclick={closeReparent}>
-          Cancel
+          {$t("study.common.cancel")}
         </button>
         <button type="button" class="btn-primary" onclick={commitReparent}>
-          Move
+          {$t("study.anki.decks.move")}
         </button>
       </div>
     </div>
@@ -452,21 +453,21 @@
     }}
   >
     <div class="modal" role="dialog" aria-modal="true">
-      <h3>New deck</h3>
+      <h3>{$t("study.anki.decks.new_deck_title")}</h3>
       {#if createParentId != null}
         {@const parent = allDecks.find((d) => d.id === createParentId)}
         {#if parent}
           <p class="muted small">
-            Will be created inside <code>{parent.name}</code>
+            {$t("study.anki.decks.created_inside")} <code>{parent.name}</code>
           </p>
         {/if}
       {/if}
       <label>
-        <span>Name</span>
+        <span>{$t("study.anki.notetypes.name_label")}</span>
         <input
           type="text"
           bind:value={createName}
-          placeholder="Spanish"
+          placeholder="Espanhol"
           onkeydown={(e) => {
             if (e.key === "Enter") commitCreate();
           }}
@@ -475,7 +476,7 @@
       </label>
       <div class="modal-actions">
         <button type="button" class="btn-secondary" onclick={closeCreate}>
-          Cancel
+          {$t("study.common.cancel")}
         </button>
         <button
           type="button"
@@ -483,7 +484,7 @@
           onclick={commitCreate}
           disabled={createBusy || !createName.trim()}
         >
-          {createBusy ? "Creating…" : "Create"}
+          {createBusy ? $t("study.notes.creating") : $t("study.common.create")}
         </button>
       </div>
     </div>
@@ -500,7 +501,7 @@
   >
     <div class="modal config-modal" role="dialog" aria-modal="true">
       <header class="modal-head">
-        <h3>Deck options</h3>
+        <h3>{$t("study.anki.decks.config_title")}</h3>
         {#if configData}
           <small class="muted">{configData.name}</small>
         {/if}
@@ -509,11 +510,11 @@
         <p class="error small">{configError}</p>
       {/if}
       {#if !configData}
-        <p class="muted">Loading…</p>
+        <p class="muted">{$t("study.anki.settings.loading")}</p>
       {:else}
         <div class="config-grid">
           <label>
-            <span>New cards per day</span>
+            <span>{$t("study.anki.settings.new_per_day")}</span>
             <input
               type="number"
               min="0"
@@ -521,7 +522,7 @@
             />
           </label>
           <label>
-            <span>Reviews per day</span>
+            <span>{$t("study.anki.settings.rev_per_day")}</span>
             <input
               type="number"
               min="0"
@@ -529,7 +530,7 @@
             />
           </label>
           <label>
-            <span>Leech threshold</span>
+            <span>{$t("study.anki.settings.leech_threshold")}</span>
             <input
               type="number"
               min="0"
@@ -537,7 +538,7 @@
             />
           </label>
           <label>
-            <span>Desired retention</span>
+            <span>{$t("study.anki.settings.retention")}</span>
             <input
               type="number"
               min="0.5"
@@ -547,7 +548,7 @@
             />
           </label>
           <label>
-            <span>Initial ease</span>
+            <span>{$t("study.anki.decks.initial_ease")}</span>
             <input
               type="number"
               min="1.3"
@@ -556,7 +557,7 @@
             />
           </label>
           <label class="span-2">
-            <span>Learning steps (minutes, space-separated)</span>
+            <span>{$t("study.anki.decks.learn_steps_space")}</span>
             <input
               type="text"
               value={fmtSteps(configData.config.learn_steps)}
@@ -568,7 +569,7 @@
             />
           </label>
           <label class="span-2">
-            <span>Relearning steps (minutes)</span>
+            <span>{$t("study.anki.decks.relearn_steps_min")}</span>
             <input
               type="text"
               value={fmtSteps(configData.config.relearn_steps)}
@@ -583,7 +584,7 @@
       {/if}
       <div class="modal-actions">
         <button type="button" class="btn-secondary" onclick={closeConfig}>
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -591,7 +592,7 @@
           onclick={saveConfig}
           disabled={configBusy || !configData}
         >
-          {configBusy ? "Saving…" : "Save"}
+          {configBusy ? $t("study.common.saving") : $t("study.common.save")}
         </button>
       </div>
     </div>

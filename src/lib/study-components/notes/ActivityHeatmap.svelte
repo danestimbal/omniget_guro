@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
   import type { JournalSummary } from "$lib/notes-bridge";
 
   type Props = {
@@ -26,8 +27,8 @@
     return new Date(y, m - 1, day);
   }
 
-  function fmtDay(d: number): string {
-    return decodeDay(d).toLocaleDateString(undefined, {
+  function fmtDayBR(d: number): string {
+    return decodeDay(d).toLocaleDateString("pt-BR", {
       weekday: "long",
       day: "2-digit",
       month: "long",
@@ -105,7 +106,7 @@
       <span class="legend-label">mais</span>
     </span>
   </header>
-  <div class="heatmap" role="img" aria-label="Activity in the last 90 days">
+  <div class="heatmap" role="img" aria-label={$t("study.notes.nb.activity_90")}>
     {#each grid as col, ci (ci)}
       <div class="col">
         {#each col as cell (cell.day)}
@@ -114,7 +115,7 @@
             class="cell lvl-{cell.level}"
             class:future={cell.isFuture}
             disabled={cell.isFuture}
-            aria-label="{cell.count} blocks on {fmtDay(cell.day)}"
+            aria-label="{cell.count} blocos em {fmtDayBR(cell.day)}"
             onmouseenter={(e) => {
               hoverCell = cell;
               const r = (e.target as HTMLElement).getBoundingClientRect();
@@ -134,7 +135,7 @@
       style:top={`${hoverPos.y}px`}
       role="status"
     >
-      {hoverCell.count} block{hoverCell.count === 1 ? "" : "s"} · {fmtDay(hoverCell.day)}
+      {hoverCell.count} bloco{hoverCell.count === 1 ? "" : "s"} · {fmtDayBR(hoverCell.day)}
     </div>
   {/if}
 </div>

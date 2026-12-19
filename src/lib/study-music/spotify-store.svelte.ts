@@ -1,3 +1,5 @@
+import { get } from "svelte/store";
+import { t } from "$lib/i18n";
 import { pluginInvoke } from "$lib/plugin-invoke";
 import { musicPlayer, type MusicTrack } from "./player-store.svelte";
 import { spotifySdk } from "./spotify-sdk.svelte";
@@ -125,7 +127,7 @@ export function spotifyTrackToMusicTrack(track: SpotifyTrack): MusicTrack {
 
 async function resolveSpotifyToYoutube(track: MusicTrack): Promise<string> {
   if (!track.title || !track.artist) {
-    throw new Error("Track has no metadata to resolve on YouTube");
+    throw new Error("Track sem metadata pra resolver no YouTube");
   }
   console.log("[spotify-yt] resolving:", {
     title: track.title,
@@ -152,7 +154,7 @@ async function resolveSpotifyToYoutube(track: MusicTrack): Promise<string> {
     score: res.score,
     url_preview: res.youtube_url?.slice(0, 100),
   });
-  if (!res.youtube_url) throw new Error("YouTube returned no URL");
+  if (!res.youtube_url) throw new Error(get(t)("study.music.store.yt_no_url"));
   return res.youtube_url;
 }
 

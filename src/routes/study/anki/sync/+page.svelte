@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import {
     ankiOpen,
     ankiSyncProviderGet,
@@ -46,7 +47,7 @@
       pending = p;
       hydrateForm(i.provider);
     } catch (e: any) {
-      error = typeof e === "string" ? e : (e?.message ?? "Error");
+      error = typeof e === "string" ? e : (e?.message ?? $t("study.common.error"));
     } finally {
       loading = false;
     }
@@ -97,7 +98,7 @@
       showToast("info", "Provedor salvo");
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     } finally {
       busy = false;
     }
@@ -108,9 +109,9 @@
     busy = true;
     try {
       await ankiSyncProviderTest(buildConfig());
-      showToast("info", "Connection OK");
+      showToast("info", $t("study.anki.sync.connection_ok"));
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Failed"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Falhou"));
     } finally {
       busy = false;
     }
@@ -126,14 +127,14 @@
       showToast(outcome.action === "no_provider" ? "error" : "info", outcome.message);
       await load();
     } catch (e: any) {
-      error = typeof e === "string" ? e : (e?.message ?? "Error");
+      error = typeof e === "string" ? e : (e?.message ?? $t("study.common.error"));
     } finally {
       busy = false;
     }
   }
 
   function fmtDate(secs: number): string {
-    if (!secs) return "never";
+    if (!secs) return $t("study.tg_sync.never");
     return new Date(secs * 1000).toLocaleString();
   }
 
@@ -147,10 +148,9 @@
 
 <div class="sync-page">
   <header class="page-head">
-    <h1>Sync</h1>
+    <h1>{$t("study.anki.sync.title")}</h1>
     <p class="muted">
-      File-based sync: collection.anki2 + media via WebDAV, a local folder or a .colpkg backup.
-      Does not use the AnkiWeb server.
+      {$t("study.anki.sync.files_desc")}
     </p>
   </header>
 
@@ -159,22 +159,22 @@
   {:else if error}
     <AnkiCard variant="ghost" padding="m">
       <p class="error">{error}</p>
-      <AnkiButton onclick={load} variant="primary">Try again</AnkiButton>
+      <AnkiButton onclick={load} variant="primary">Tentar novamente</AnkiButton>
     </AnkiCard>
   {:else}
     <section class="status-row">
       <AnkiCard padding="m" variant={info && info.kind !== "none" ? "highlight" : "default"}>
         <div class="status-grid">
           <div>
-            <span class="kpi-tag">Active provider</span>
+            <span class="kpi-tag">Provedor ativo</span>
             <strong class="kpi">{info?.display ?? "—"}</strong>
           </div>
           <div>
-            <span class="kpi-tag">Last sync</span>
+            <span class="kpi-tag">Último sync</span>
             <strong class="kpi">{info ? fmtDate(info.last_sync_secs) : "—"}</strong>
           </div>
           <div>
-            <span class="kpi-tag">Local changes</span>
+            <span class="kpi-tag">{$t("study.anki.sync.local_changes")}</span>
             <strong class="kpi">{pending?.total ?? 0}</strong>
           </div>
         </div>
@@ -185,7 +185,7 @@
             disabled={busy || !info || info.kind === "none"}
             onclick={run}
           >
-            {busy ? "Syncing…" : "☁️ Sync now"}
+            {busy ? $t("study.anki.syncing") : `☁️ ${$t("study.anki.sync_now")}`}
           </AnkiButton>
         </div>
       </AnkiCard>
@@ -193,7 +193,7 @@
 
     {#if lastOutcome}
       <AnkiCard padding="m" variant="ghost">
-        <h3 class="card-h">Result</h3>
+        <h3 class="card-h">Resultado</h3>
         <div class="outcome">
           <span class="ank-pill ank-pill--info">{lastOutcome.action}</span>
           <p class="outcome-msg">{lastOutcome.message}</p>
@@ -205,10 +205,10 @@
     {/if}
 
     <section class="provider-section">
-      <h2>Configure provider</h2>
+      <h2>Configurar provedor</h2>
       <div class="provider-tabs" role="tablist">
         <button class="ptab" class:active={chosen === "local_folder"} onclick={() => (chosen = "local_folder")}>
-          📁 Local folder
+          📁 Pasta local
         </button>
         <button class="ptab" class:active={chosen === "webdav"} onclick={() => (chosen = "webdav")}>
           ☁️ WebDAV
@@ -221,46 +221,46 @@
       <AnkiCard padding="m">
         {#if chosen === "local_folder"}
           <p class="hint">
-            Use a folder synced by Dropbox/Google Drive/iCloud Drive. GuroHub writes
+            Use uma pasta sincronizada por Dropbox/Google Drive/iCloud Drive. O OmniGet escreve
             <code>collection.anki2</code> + <code>media.zip</code> + <code>manifest.json</code>.
           </p>
           <label class="field">
-            <span>Folder path</span>
+            <span>Caminho da pasta</span>
             <input class="input" type="text" placeholder="C:\Users\you\Dropbox\anki" bind:value={folderPath} />
           </label>
         {:else if chosen === "webdav"}
           <p class="hint">
-            Compatible with Nextcloud, ownCloud, Synology, Apache mod_dav. Use HTTPS whenever possible.
+            {$t("study.anki.sync.webdav_hint")}
           </p>
           <label class="field">
             <span>URL</span>
-            <input class="input" type="url" placeholder="https://cloud.example.com/remote.php/dav/files/me/anki/" bind:value={webdavUrl} />
+            <input class="input" type="url" placeholder="https://nuvem.exemplo.com/remote.php/dav/files/me/anki/" bind:value={webdavUrl} />
           </label>
           <label class="field">
-            <span>Username</span>
+            <span>{$t("study.anki.sync.user")}</span>
             <input class="input" type="text" autocomplete="username" bind:value={webdavUser} />
           </label>
           <label class="field">
-            <span>Password (app password recommended)</span>
+            <span>Senha (de app, recomendado)</span>
             <input class="input" type="password" autocomplete="new-password" bind:value={webdavPass} />
           </label>
         {:else}
           <p class="hint">
-            Manual <code>.colpkg</code> backup. Each sync writes a new timestamped file.
-            You can import it back via Import.
+            Backup manual em <code>.colpkg</code>. Cada sync gera um arquivo novo timestamped.
+            {$t("study.anki.sync.export_hint")}
           </p>
           <label class="field">
-            <span>Destination folder</span>
+            <span>Pasta de destino</span>
             <input class="input" type="text" placeholder="C:\Users\you\Documents\anki-backups" bind:value={colpkgDir} />
           </label>
         {/if}
 
         <div class="actions">
           <AnkiButton variant="outline" onclick={test} disabled={busy || !isFormValid()}>
-            Test connection
+            {$t("study.anki.sync.test_connection")}
           </AnkiButton>
           <AnkiButton variant="primary" onclick={save} disabled={busy || !isFormValid()}>
-            Save provider
+            Salvar provedor
           </AnkiButton>
         </div>
       </AnkiCard>

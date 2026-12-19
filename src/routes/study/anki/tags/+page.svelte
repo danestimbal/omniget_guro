@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
 
@@ -107,10 +108,10 @@
       showToast(
         "ok",
         r.updated === 0
-          ? "Tag renamed"
+          ? "Tag renomeada"
           : r.updated === 1
-            ? "Tag renamed · 1 note updated"
-            : `Tag renamed · ${r.updated} notes updated`,
+            ? "Tag renomeada · 1 nota atualizada"
+            : `Tag renomeada · ${r.updated} notas atualizadas`,
       );
       renameTarget = null;
       await load();
@@ -143,10 +144,10 @@
       showToast(
         "ok",
         r.updated === 0
-          ? "Tag moved"
+          ? "Tag movida"
           : r.updated === 1
-            ? "Tag moved · 1 note updated"
-            : `Tag moved · ${r.updated} notes updated`,
+            ? "Tag movida · 1 nota atualizada"
+            : `Tag movida · ${r.updated} notas atualizadas`,
       );
       reparentTarget = null;
       await load();
@@ -167,10 +168,10 @@
       showToast(
         "ok",
         r.removed === 0
-          ? "No unused tags"
+          ? $t("study.anki.tags.no_unused")
           : r.removed === 1
-            ? "1 tag removed"
-            : `${r.removed} tags removed`,
+            ? "1 tag removida"
+            : $t("study.anki.tags.removed_many", { count: r.removed }),
       );
       if (r.removed > 0) await load();
     } catch (e) {
@@ -208,10 +209,10 @@
   <PageHero
     title="Tags"
     subtitle={totalTags === 0
-      ? "Manage the collection tags"
+      ? $t("study.anki.tags.subtitle")
       : totalTags === 1
-        ? "1 tag · " + (unusedCount === 1 ? "1 unused" : `${unusedCount} unused`)
-        : `${totalTags} tags · ${unusedCount === 1 ? "1 unused" : `${unusedCount} unused`}`}
+        ? $t("study.anki.tags.count_one_unused", { total: 1, unused: 1 })
+        : $t("study.anki.tags.count_many_unused", { total: totalTags, unused: unusedCount })}
   />
 
   {#if toast}
@@ -224,7 +225,7 @@
     <input
       class="filter"
       type="search"
-      placeholder="Filter tags…"
+      placeholder={$t("study.anki.tags.filter_placeholder")}
       bind:value={filter}
     />
     <button
@@ -232,23 +233,23 @@
       onclick={clearUnused}
       disabled={cleanupBusy || unusedCount === 0}
     >
-      {cleanupBusy ? "Cleaning…" : "Delete unused"}
+      {cleanupBusy ? $t("study.anki.tags.cleaning") : $t("study.anki.tags.clean_unused")}
     </button>
   </div>
 
   {#if loading}
-    <div class="state">Loading tags…</div>
+    <div class="state">{$t("study.anki.tags.loading")}</div>
   {:else if error}
     <div class="state err">{error}</div>
-    <button class="btn ghost" onclick={load}>Try again</button>
+    <button class="btn ghost" onclick={load}>Tentar de novo</button>
   {:else if tree.length === 0}
     <div class="empty">
-      <p>No tags yet.</p>
-      <p class="hint">Tags are created when you add one to a note.</p>
+      <p>{$t("study.anki.tags.no_tags")}</p>
+      <p class="hint">{$t("study.anki.tags.no_tags_hint")}</p>
     </div>
   {:else if visibleTree.length === 0}
     <div class="empty">
-      <p>No tag matches "{filter}".</p>
+      <p>{$t("study.anki.tags.no_match", { filter })}</p>
     </div>
   {:else}
     <ul class="tree">
@@ -267,7 +268,7 @@
           type="button"
           class="caret"
           aria-expanded={!node.collapsed}
-          aria-label={node.collapsed ? "Expand" : "Collapse"}
+          aria-label={node.collapsed ? "Expandir" : "Recolher"}
           onclick={() => toggleCollapse(node)}
         >
           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -292,14 +293,14 @@
           class="btn ghost xs"
           onclick={() => askRename(node)}
         >
-          Rename
+          Renomear
         </button>
         <button
           type="button"
           class="btn ghost xs"
           onclick={() => askReparent(node)}
         >
-          Move
+          Mover
         </button>
       </div>
     </div>
@@ -330,9 +331,9 @@
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); renameTarget = null; } }}
     >
-      <h3 id="rename-title">Rename tag</h3>
+      <h3 id="rename-title">Renomear tag</h3>
       <p class="modal-hint">
-        Use <code>::</code> for hierarchy (e.g. <code>book::ch1</code>).
+        Use <code>::</code> para hierarquia (ex: <code>livro::cap1</code>).
       </p>
       <input
         class="modal-input"
@@ -348,7 +349,7 @@
           onclick={() => (renameTarget = null)}
           disabled={renameBusy}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -356,7 +357,7 @@
           onclick={confirmRename}
           disabled={renameBusy || !renameNewValue.trim() || renameNewValue.trim() === renameTarget.full_name}
         >
-          {renameBusy ? "Renaming…" : "Rename"}
+          {renameBusy ? "Renomeando…" : "Renomear"}
         </button>
       </footer>
     </div>
@@ -379,16 +380,15 @@
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); reparentTarget = null; } }}
     >
-      <h3 id="reparent-title">Move <code>{reparentTarget.full_name}</code></h3>
+      <h3 id="reparent-title">{$t("study.anki.tags.reparent_move")} <code>{reparentTarget.full_name}</code></h3>
       <p class="modal-hint">
-        New parent (leave empty to move to the root). Use <code>::</code> to
-        chain levels.
+        {$t("study.anki.tags.reparent_hint")}
       </p>
       <input
         class="modal-input"
         type="text"
         bind:value={reparentNewParent}
-        placeholder="(root)"
+        placeholder="(raiz)"
         onkeydown={(e) => { if (e.key === "Enter") confirmReparent(); }}
       />
       <footer class="modal-foot">
@@ -398,7 +398,7 @@
           onclick={() => (reparentTarget = null)}
           disabled={reparentBusy}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -406,7 +406,7 @@
           onclick={confirmReparent}
           disabled={reparentBusy}
         >
-          {reparentBusy ? "Moving…" : "Move"}
+          {reparentBusy ? "Movendo…" : "Mover"}
         </button>
       </footer>
     </div>

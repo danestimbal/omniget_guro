@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
+
   type Props = {
     open: boolean;
     onClose: () => void;
@@ -9,51 +11,51 @@
   type Shortcut = { keys: string[]; label: string };
   type Group = { title: string; items: Shortcut[] };
 
-  const groups: Group[] = [
+  const groups = $derived<Group[]>([
     {
-      title: "Playback",
+      title: $t("study.player.keys.g_playback"),
       items: [
-        { keys: ["Space"], label: "Play / Pause" },
-        { keys: ["F"], label: "Fullscreen" },
-        { keys: ["M"], label: "Mute / Unmute" },
-        { keys: ["T"], label: "Theater mode" },
-        { keys: ["Esc"], label: "Exit fullscreen / Close" },
+        { keys: [$t("study.player.keys.key_space")], label: $t("study.player.keys.play_pause") },
+        { keys: ["F"], label: $t("study.player.keys.fullscreen") },
+        { keys: ["M"], label: $t("study.player.keys.mute_unmute") },
+        { keys: ["T"], label: $t("study.player.keys.cinema_mode") },
+        { keys: ["Esc"], label: $t("study.player.keys.exit_fullscreen") },
       ],
     },
     {
-      title: "Navigation",
+      title: $t("study.player.keys.g_navigation"),
       items: [
-        { keys: ["←", "J"], label: "Back 10s" },
-        { keys: ["→", "L", "K"], label: "Forward 10s" },
-        { keys: ["Shift", "+", "J"], label: "Back 3s (fine seek)" },
-        { keys: ["Shift", "+", "L"], label: "Forward 3s (fine seek)" },
-        { keys: [","], label: "Previous frame (paused)" },
-        { keys: ["."], label: "Next frame (paused)" },
-        { keys: ["0", "—", "9"], label: "Jump to 0%, 10%, … 90%" },
+        { keys: ["←", "J"], label: $t("study.player.keys.back_10") },
+        { keys: ["→", "L", "K"], label: $t("study.player.keys.fwd_10") },
+        { keys: ["Shift", "+", "J"], label: $t("study.player.keys.back_3") },
+        { keys: ["Shift", "+", "L"], label: $t("study.player.keys.fwd_3") },
+        { keys: [","], label: $t("study.player.keys.prev_frame") },
+        { keys: ["."], label: $t("study.player.keys.next_frame") },
+        { keys: ["0", "—", "9"], label: $t("study.player.keys.jump_pct") },
       ],
     },
     {
-      title: "Speed",
+      title: $t("study.player.keys.g_speed"),
       items: [
-        { keys: ["["], label: "Decrease speed" },
-        { keys: ["]"], label: "Increase speed" },
+        { keys: ["["], label: $t("study.player.keys.speed_down") },
+        { keys: ["]"], label: $t("study.player.keys.speed_up") },
       ],
     },
     {
-      title: "Subtitles / Notes",
+      title: $t("study.player.keys.g_subs_notes"),
       items: [
-        { keys: ["C"], label: "Next subtitle (cycle)" },
-        { keys: ["N"], label: "Add note at timestamp" },
+        { keys: ["C"], label: $t("study.player.keys.next_subtitle") },
+        { keys: ["N"], label: $t("study.player.keys.add_note_ts") },
       ],
     },
     {
-      title: "General",
+      title: $t("study.player.keys.g_general"),
       items: [
-        { keys: ["?"], label: "Show this panel" },
-        { keys: ["/"], label: "Search (from any route)" },
+        { keys: ["?"], label: $t("study.player.keys.show_panel") },
+        { keys: ["/"], label: $t("study.player.keys.search_anywhere") },
       ],
     },
-  ];
+  ]);
 
   function onBackdropKey(e: KeyboardEvent) {
     if (e.key === "Escape" || e.key === "?" || e.key === "/") {
@@ -68,15 +70,15 @@
     class="overlay"
     role="dialog"
     aria-modal="true"
-    aria-label="Keyboard shortcuts"
+    aria-label="Atalhos de teclado"
     tabindex="-1"
     onkeydown={onBackdropKey}
   >
-    <button type="button" class="bg-btn" aria-label="Close" onclick={onClose}></button>
+    <button type="button" class="bg-btn" aria-label="Fechar" onclick={onClose}></button>
     <div class="modal" role="document">
       <header class="head">
-        <h2>Keyboard shortcuts</h2>
-        <button type="button" class="close" aria-label="Close" onclick={onClose}>×</button>
+        <h2>Atalhos de teclado</h2>
+        <button type="button" class="close" aria-label="Fechar" onclick={onClose}>×</button>
       </header>
       <div class="body">
         {#each groups as g (g.title)}
@@ -102,7 +104,7 @@
         {/each}
       </div>
       <footer class="foot">
-        Press <kbd>?</kbd> or <kbd>Esc</kbd> to close
+        Pressione <kbd>?</kbd> ou <kbd>Esc</kbd> para fechar
       </footer>
     </div>
   </div>

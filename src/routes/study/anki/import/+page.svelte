@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
 
@@ -131,7 +132,7 @@
       lastSourcePath = picked;
       const kind = detectKind(picked);
       if (!kind) {
-        error = `Unrecognized format: ${picked}`;
+        error = $t("study.anki.import.bad_format", { name: picked });
         return;
       }
       busy = true;
@@ -158,7 +159,7 @@
         result = { kind: "json", data };
       } else {
         if (csvNotetypeId === null || csvDeckId === null) {
-          error = "Selecione um modelo e um deck antes de importar CSV.";
+          error = $t("study.anki.import.select_notetype_deck");
           return;
         }
         const delim = csvDelimiter === "" ? null : csvDelimiter;
@@ -210,7 +211,7 @@
         await pluginInvoke("study", "study:anki:export:json", { targetPath: target });
       } else {
         if (exportNotetypeId == null) {
-          showExportToast("err", "Selecione um modelo para exportar CSV");
+          showExportToast("err", $t("study.anki.import.select_notetype_export"));
           return;
         }
         const delim = exportDelimiter === "" ? null : exportDelimiter;
@@ -220,7 +221,7 @@
           delimiter: delim,
         });
       }
-      showExportToast("ok", `Exported · ${target.split(/[\\/]/).pop()}`);
+      showExportToast("ok", `Exportado · ${target.split(/[\\/]/).pop()}`);
     } catch (e) {
       showExportToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -231,52 +232,52 @@
   function summaryRows(r: Result): { label: string; value: number | string }[] {
     if (r.kind === "apkg") {
       return [
-        { label: "Notes added", value: r.data.notes_added },
-        { label: "Cards added", value: r.data.cards_added },
-        { label: "New decks", value: r.data.decks_added },
-        { label: "New note types", value: r.data.notetypes_added },
-        { label: "Media copied", value: r.data.media_added },
-        { label: "Revlog imported", value: r.data.revlog_added },
-        { label: "Notes skipped (already exist)", value: r.data.skipped_existing_notes },
+        { label: $t("study.anki.import.notes_added"), value: r.data.notes_added },
+        { label: $t("study.anki.import.cards_added"), value: r.data.cards_added },
+        { label: $t("study.anki.import.decks_new"), value: r.data.decks_added },
+        { label: $t("study.anki.import.notetypes_new"), value: r.data.notetypes_added },
+        { label: $t("study.anki.import.media_copied"), value: r.data.media_added },
+        { label: $t("study.anki.import.revlog_imported"), value: r.data.revlog_added },
+        { label: $t("study.anki.import.notes_skipped"), value: r.data.skipped_existing_notes },
       ];
     }
     if (r.kind === "json") {
       return [
-        { label: "Notes added", value: r.data.notes_added },
-        { label: "Cards added", value: r.data.cards_added },
-        { label: "New decks", value: r.data.decks_added },
-        { label: "New deck configs", value: r.data.deck_configs_added },
-        { label: "New note types", value: r.data.notetypes_added },
-        { label: "Revlog imported", value: r.data.revlog_added },
-        { label: "Notes skipped (already exist)", value: r.data.skipped_existing_notes },
+        { label: "Notes adicionadas", value: r.data.notes_added },
+        { label: "Cards adicionados", value: r.data.cards_added },
+        { label: "Decks novos", value: r.data.decks_added },
+        { label: $t("study.anki.import.deck_configs_new"), value: r.data.deck_configs_added },
+        { label: "Modelos novos", value: r.data.notetypes_added },
+        { label: "Revlog importado", value: r.data.revlog_added },
+        { label: $t("study.anki.import.notes_skipped"), value: r.data.skipped_existing_notes },
       ];
     }
     return [
-      { label: "Rows imported", value: r.data.imported },
-      { label: "Rows skipped", value: r.data.skipped },
+      { label: $t("study.anki.import.rows_imported"), value: r.data.imported },
+      { label: $t("study.anki.import.rows_skipped"), value: r.data.skipped },
     ];
   }
 </script>
 
 <section class="study-page">
-  <PageHero title="Import / Export" subtitle="Move data between GuroHub and other Anki clients" />
+  <PageHero title={$t("study.anki.import.title")} subtitle={$t("study.anki.import.subtitle")} />
 
   <div class="format-grid">
     <article class="format-card">
       <h3>.apkg / .colpkg</h3>
-      <p>Collection exported from Anki desktop. Includes notes, cards, decks, note types, revlog and media.</p>
-      <small class="muted">Conflicts: existing notes (same id or guid) are skipped.</small>
+      <p>{$t("study.anki.import.fmt_apkg")}</p>
+      <small class="muted">{$t("study.anki.import.fmt_apkg_conflicts")}</small>
     </article>
     <article class="format-card">
       <h3>.json</h3>
-      <p>Internal plugin snapshot (created by Export &gt; JSON). Full round-trip.</p>
+      <p>{$t("study.anki.import.fmt_json")}</p>
     </article>
     <article class="format-card csv-card">
       <h3>.csv / .tsv</h3>
-      <p>Spreadsheet with the note type's field columns + optional Tags and Deck.</p>
+      <p>{$t("study.anki.import.fmt_csv")}</p>
       <div class="csv-options">
         <label>
-          <span>Note type</span>
+          <span>{$t("study.anki.revlog.th_notetype")}</span>
           <select bind:value={csvNotetypeId} disabled={busy}>
             {#each notetypes as nt (nt.id)}
               <option value={nt.id}>{nt.name}</option>
@@ -284,7 +285,7 @@
           </select>
         </label>
         <label>
-          <span>Deck</span>
+          <span>{$t("study.anki.sidebar.decks")}</span>
           <select bind:value={csvDeckId} disabled={busy}>
             {#each decks as d (d.id)}
               <option value={d.id}>{d.name}</option>
@@ -292,17 +293,17 @@
           </select>
         </label>
         <label>
-          <span>Delimiter</span>
+          <span>{$t("study.anki.import.delimiter")}</span>
           <select bind:value={csvDelimiter} disabled={busy}>
             <option value="">Auto</option>
             <option value={"\t"}>Tab</option>
-            <option value=",">Comma</option>
-            <option value=";">Semicolon</option>
+            <option value=",">{$t("study.anki.import.comma")}</option>
+            <option value=";">{$t("study.anki.import.semicolon")}</option>
           </select>
         </label>
         <label class="checkbox">
           <input type="checkbox" bind:checked={csvHasHeader} disabled={busy} />
-          <span>First line is a header</span>
+          <span>{$t("study.anki.import.first_row_header")}</span>
         </label>
       </div>
     </article>
@@ -310,10 +311,10 @@
 
   <div class="cta-row">
     <button type="button" class="btn-primary" onclick={pickAndImport} disabled={busy}>
-      {busy ? "Importing…" : "Choose file and import"}
+      {busy ? $t("study.anki.import.importing") : $t("study.anki.import.pick_and_import")}
     </button>
     {#if lastSourcePath && !busy}
-      <span class="last-path">Last: {lastSourcePath}</span>
+      <span class="last-path">{$t("study.anki.import.last")}: {lastSourcePath}</span>
     {/if}
   </div>
 
@@ -322,9 +323,9 @@
   {/if}
 
   <section class="export-section">
-    <h2 class="section-heading">Export</h2>
+    <h2 class="section-heading">{$t("study.anki.import.export")}</h2>
     <p class="section-lede">
-      Save the collection to a file. Useful for external backup, migration or sharing.
+      {$t("study.anki.import.export_lede")}
     </p>
 
     {#if exportToast}
@@ -336,49 +337,49 @@
     <div class="export-grid">
       <article class="export-card">
         <h3>.apkg</h3>
-        <p>Compatible with Anki desktop. Includes notes, cards, decks, note types and media.</p>
+        <p>{$t("study.anki.import.export_apkg_desc")}</p>
         <button
           type="button"
           class="btn-secondary"
           onclick={() => pickAndExport("apkg")}
           disabled={exporting !== null || busy}
         >
-          {exporting === "apkg" ? "Exporting…" : "Export .apkg"}
+          {exporting === "apkg" ? $t("study.anki.import.exporting") : $t("study.anki.import.export_apkg")}
         </button>
       </article>
 
       <article class="export-card">
         <h3>.colpkg</h3>
-        <p>Full collection (Anki's preferred format for a full backup).</p>
+        <p>{$t("study.anki.import.export_colpkg_desc")}</p>
         <button
           type="button"
           class="btn-secondary"
           onclick={() => pickAndExport("colpkg")}
           disabled={exporting !== null || busy}
         >
-          {exporting === "colpkg" ? "Exporting…" : "Export .colpkg"}
+          {exporting === "colpkg" ? $t("study.anki.import.exporting") : $t("study.anki.import.export_colpkg")}
         </button>
       </article>
 
       <article class="export-card">
         <h3>.json</h3>
-        <p>Internal snapshot. Re-importable with a full round-trip.</p>
+        <p>{$t("study.anki.import.export_json_desc")}</p>
         <button
           type="button"
           class="btn-secondary"
           onclick={() => pickAndExport("json")}
           disabled={exporting !== null || busy}
         >
-          {exporting === "json" ? "Exporting…" : "Export .json"}
+          {exporting === "json" ? $t("study.anki.import.exporting") : $t("study.anki.import.export_json")}
         </button>
       </article>
 
       <article class="export-card csv-card">
         <h3>.csv (notes)</h3>
-        <p>Note spreadsheet for a specific note type. Useful for editing in Excel/Sheets.</p>
+        <p>{$t("study.anki.import.export_csv_desc")}</p>
         <div class="export-options">
           <label>
-            <span>Note type</span>
+            <span>Modelo</span>
             <select bind:value={exportNotetypeId} disabled={exporting !== null}>
               {#each notetypes as nt (nt.id)}
                 <option value={nt.id}>{nt.name}</option>
@@ -390,8 +391,8 @@
             <select bind:value={exportDelimiter} disabled={exporting !== null}>
               <option value="">Auto</option>
               <option value={"\t"}>Tab</option>
-              <option value=",">Comma</option>
-              <option value=";">Semicolon</option>
+              <option value=",">{$t("study.anki.import.comma")}</option>
+              <option value=";">{$t("study.anki.import.semicolon")}</option>
             </select>
           </label>
         </div>
@@ -401,7 +402,7 @@
           onclick={() => pickAndExport("csv")}
           disabled={exporting !== null || busy || exportNotetypeId == null}
         >
-          {exporting === "csv" ? "Exporting…" : "Export .csv"}
+          {exporting === "csv" ? $t("study.anki.import.exporting") : $t("study.anki.import.export_csv")}
         </button>
       </article>
     </div>
@@ -410,7 +411,7 @@
   {#if result}
     <section class="card result-card">
       <header class="card-head">
-        <h2>Import complete</h2>
+        <h2>{$t("study.anki.import.import_done")}</h2>
         <span class="kind-badge">{result.kind.toUpperCase()}</span>
       </header>
       <ul class="summary-list">
@@ -423,19 +424,19 @@
       </ul>
       {#if result.kind === "csv" && result.data.errors.length > 0}
         <details class="errors">
-          <summary>{result.data.errors.length} rows with errors</summary>
+          <summary>{$t("study.anki.import.error_rows", { count: result.data.errors.length })}</summary>
           <ul>
             {#each result.data.errors.slice(0, 20) as err (err)}
               <li>{err}</li>
             {/each}
             {#if result.data.errors.length > 20}
-              <li class="muted">… and {result.data.errors.length - 20} more</li>
+              <li class="muted">{$t("study.anki.import.more_n", { count: result.data.errors.length - 20 })}</li>
             {/if}
           </ul>
         </details>
       {/if}
       <footer class="card-foot">
-        <a class="back-link" href="/study/anki">View in dashboard →</a>
+        <a class="back-link" href="/study/anki">Ver no painel →</a>
       </footer>
     </section>
   {/if}

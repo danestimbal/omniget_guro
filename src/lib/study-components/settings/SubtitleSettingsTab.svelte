@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
   import SettingsField from "./SettingsField.svelte";
   import SettingsSlider from "./SettingsSlider.svelte";
   import SettingsToggle from "./SettingsToggle.svelte";
@@ -27,10 +28,10 @@
     { value: "pt", label: "Português" },
     { value: "en", label: "English" },
     { value: "es", label: "Español" },
-    { value: "default", label: "Default (auto)" },
+    { value: "default", label: $t("study.settings.subtitle.default_auto") },
   ];
   const fontOptions = [
-    { value: "system", label: "System" },
+    { value: "system", label: "Sistema" },
     { value: "serif", label: "Serif" },
     { value: "sans", label: "Sans-serif" },
   ];
@@ -49,7 +50,7 @@
     />
   </div>
 
-  <SettingsField label="Default language" description="Track auto-selected when the file name matches">
+  <SettingsField label={$t("study.settings.subtitle.default_lang")} description={$t("study.settings.subtitle.default_lang_desc")}>
     <SettingsSelect
       value={player.subtitles_default_lang ?? "pt-BR"}
       options={langOptions}
@@ -57,7 +58,7 @@
     />
   </SettingsField>
 
-  <SettingsField label="Secondary language" description="Fallback when the default language is not available in the lesson">
+  <SettingsField label={$t("study.settings.subtitle.secondary_lang")} description={$t("study.settings.subtitle.secondary_lang_desc")}>
     <SettingsSelect
       value={player.subtitles_secondary_lang ?? "en"}
       options={langOptions}
@@ -65,7 +66,7 @@
     />
   </SettingsField>
 
-  <SettingsField label="Size" valueDisplay={`${player.subtitles_size ?? 100}%`}>
+  <SettingsField label="Tamanho" valueDisplay={`${player.subtitles_size ?? 100}%`}>
     <SettingsSlider
       value={player.subtitles_size ?? 100}
       min={50}
@@ -75,7 +76,7 @@
     />
   </SettingsField>
 
-  <SettingsField label="Sync" description="Compensates for subtitle delay" valueDisplay={`${(player.subtitles_offset_ms ?? 0) / 1000}s`}>
+  <SettingsField label="Sincronia" description="Compensa atraso na legenda" valueDisplay={`${(player.subtitles_offset_ms ?? 0) / 1000}s`}>
     <SettingsSlider
       value={player.subtitles_offset_ms ?? 0}
       min={-5000}
@@ -85,28 +86,28 @@
     />
   </SettingsField>
 
-  <SettingsField label="Text color">
+  <SettingsField label="Cor do texto">
     <SettingsColorPicker
       value={player.subtitles_text_color ?? "#ffffff"}
       onChange={(v) => setPlayer("subtitles_text_color", v)}
     />
   </SettingsField>
 
-  <SettingsField label="Background color">
+  <SettingsField label="Cor de fundo">
     <SettingsColorPicker
       value={player.subtitles_background_color ?? "#000000"}
       onChange={(v) => setPlayer("subtitles_background_color", v)}
     />
   </SettingsField>
 
-  <SettingsField label="Outline color">
+  <SettingsField label="Cor da borda">
     <SettingsColorPicker
       value={player.subtitles_outline_color ?? "#000000"}
       onChange={(v) => setPlayer("subtitles_outline_color", v)}
     />
   </SettingsField>
 
-  <SettingsField label="Opacity" valueDisplay={`${player.subtitles_opacity ?? 100}%`}>
+  <SettingsField label="Opacidade" valueDisplay={`${player.subtitles_opacity ?? 100}%`}>
     <SettingsSlider
       value={player.subtitles_opacity ?? 100}
       min={0}
@@ -116,7 +117,7 @@
     />
   </SettingsField>
 
-  <SettingsField label="Font">
+  <SettingsField label="Fonte">
     <SettingsSelect
       value={player.subtitles_font ?? "system"}
       options={fontOptions}
@@ -124,22 +125,22 @@
     />
   </SettingsField>
 
-  <SettingsField label="Bold">
+  <SettingsField label="Negrito">
     <SettingsToggle
       value={player.subtitles_bold ?? false}
       onChange={(v) => setPlayer("subtitles_bold", v)}
-      ariaLabel="Bold"
+      ariaLabel="Negrito"
     />
   </SettingsField>
 
   <SettingsField
-    label="Respect .ass styling"
-    description="When on, .ass files keep their own colors, positions and fonts instead of applying the global settings"
+    label="Respeitar estilo do .ass"
+    description={$t("study.settings.subtitle.ass_desc")}
   >
     <SettingsToggle
       value={player.ass_subtitles_styling ?? true}
       onChange={(v) => setPlayer("ass_subtitles_styling", v)}
-      ariaLabel="Respect .ass styling"
+      ariaLabel="Respeitar styling do .ass"
     />
   </SettingsField>
 </section>

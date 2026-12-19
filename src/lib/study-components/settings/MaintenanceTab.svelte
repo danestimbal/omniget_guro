@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
   import {
     studyLibraryVacuum,
     studyLibraryExportState,
@@ -35,7 +36,7 @@
       lastVacuum = r;
       onToast(
         "ok",
-        `Cleanup: ${r.seek_logs_deleted} logs, ${r.notifications_deleted} notifications, ${r.recents_deleted} recents`,
+        $t("study.settings.maintenance.vacuum_done", { logs: r.seek_logs_deleted, notifs: r.notifications_deleted, recents: r.recents_deleted }),
       );
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
@@ -59,7 +60,7 @@
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      onToast("ok", `Exported ${data.courses.length} courses`);
+      onToast("ok", `Exportados ${data.courses.length} cursos`);
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -109,7 +110,7 @@
       lastImport = r;
       onToast(
         "ok",
-        `Import ${r.mode}: ${r.imported} imported, ${r.skipped} skipped, ${r.missing} missing`,
+        $t("study.settings.maintenance.import_done", { mode: r.mode, imported: r.imported, skipped: r.skipped, missing: r.missing }),
       );
       importPreview = null;
       importDoubleConfirm = false;
@@ -134,17 +135,15 @@
   <article class="card">
     <header class="card-head">
       <div>
-        <h3>Cleanup</h3>
+        <h3>{$t("study.settings.maintenance.vacuum_title")}</h3>
         <p class="hint">
-          Removes: seek logs older than 30 days, dismissed notifications older than 90 days,
-          recents outside the top 50.
+          {$t("study.settings.maintenance.vacuum_hint")}
         </p>
       </div>
     </header>
     {#if lastVacuum}
       <p class="report">
-        Last: {lastVacuum.seek_logs_deleted} logs · {lastVacuum.notifications_deleted} notifications
-        · {lastVacuum.recents_deleted} recents
+        {$t("study.settings.maintenance.vacuum_done", { logs: lastVacuum.seek_logs_deleted, notifs: lastVacuum.notifications_deleted, recents: lastVacuum.recents_deleted })}
       </p>
     {/if}
     <div class="actions">
@@ -154,7 +153,7 @@
         disabled={vacuumRunning}
         onclick={() => (vacuumConfirmOpen = true)}
       >
-        {vacuumRunning ? "Cleaning…" : "Run cleanup"}
+        {vacuumRunning ? "Limpando…" : "Executar limpeza"}
       </button>
     </div>
   </article>
@@ -162,10 +161,9 @@
   <article class="card">
     <header class="card-head">
       <div>
-        <h3>Export data</h3>
+        <h3>{$t("study.settings.maintenance.export_title")}</h3>
         <p class="hint">
-          Saves a JSON file with the state of every course (progress, watched, recents).
-          Useful for backup or switching machines.
+          {$t("study.settings.maintenance.export_hint")}
         </p>
       </div>
     </header>
@@ -176,7 +174,7 @@
         disabled={exporting}
         onclick={exportData}
       >
-        {exporting ? "Exporting…" : "Export now"}
+        {exporting ? $t("study.settings.exporting") : $t("study.settings.export_now")}
       </button>
     </div>
   </article>
@@ -184,15 +182,15 @@
   <article class="card">
     <header class="card-head">
       <div>
-        <h3>Import data</h3>
+        <h3>{$t("study.settings.maintenance.import_title")}</h3>
         <p class="hint">
-          Loads a JSON backup. You choose the merge mode before applying.
+          {$t("study.settings.maintenance.import_hint")}
         </p>
       </div>
     </header>
     {#if lastImport}
       <p class="report">
-        Last: {lastImport.imported} imported · {lastImport.skipped} skipped · {lastImport.missing} missing
+        Última: {lastImport.imported} importados · {lastImport.skipped} pulados · {lastImport.missing} ausentes
         ({lastImport.mode})
       </p>
     {/if}
@@ -205,41 +203,41 @@
         style:display="none"
       />
       <button type="button" class="btn ghost" onclick={pickImport}>
-        Select file…
+        Selecionar arquivo…
       </button>
     </div>
   </article>
 </section>
 
 {#if vacuumConfirmOpen}
-  <div class="modal-bg" role="dialog" aria-modal="true" aria-label="Confirm cleanup">
-    <button type="button" class="bg-btn" aria-label="Close" onclick={() => (vacuumConfirmOpen = false)}></button>
+  <div class="modal-bg" role="dialog" aria-modal="true" aria-label="Confirmar limpeza">
+    <button type="button" class="bg-btn" aria-label="Fechar" onclick={() => (vacuumConfirmOpen = false)}></button>
     <div class="modal" role="document">
-      <h3>Run cleanup?</h3>
-      <p>The following items will be permanently deleted:</p>
+      <h3>{$t("study.settings.maintenance.vacuum_confirm_title")}</h3>
+      <p>{$t("study.settings.maintenance.vacuum_confirm_intro")}</p>
       <ul>
-        <li>Seek logs older than 30 days</li>
-        <li>Dismissed notifications older than 90 days</li>
-        <li>Recents outside the 50 most used</li>
+        <li>{$t("study.settings.maintenance.vacuum_confirm_logs")}</li>
+        <li>{$t("study.settings.maintenance.vacuum_confirm_notifs")}</li>
+        <li>{$t("study.settings.maintenance.vacuum_confirm_recents")}</li>
       </ul>
-      <p class="reassure">Does not affect progress, notes or the watched-lessons bitfield.</p>
+      <p class="reassure">{$t("study.settings.maintenance.vacuum_reassure")}</p>
       <div class="modal-actions">
-        <button type="button" class="btn ghost" onclick={() => (vacuumConfirmOpen = false)}>Cancel</button>
-        <button type="button" class="btn primary" onclick={runVacuum}>Confirm</button>
+        <button type="button" class="btn ghost" onclick={() => (vacuumConfirmOpen = false)}>Cancelar</button>
+        <button type="button" class="btn primary" onclick={runVacuum}>Confirmar</button>
       </div>
     </div>
   </div>
 {/if}
 
 {#if importPreview}
-  <div class="modal-bg" role="dialog" aria-modal="true" aria-label="Confirm import">
-    <button type="button" class="bg-btn" aria-label="Close" onclick={cancelImport}></button>
+  <div class="modal-bg" role="dialog" aria-modal="true" aria-label={$t("study.notes.maintenance.import_aria")}>
+    <button type="button" class="bg-btn" aria-label="Fechar" onclick={cancelImport}></button>
     <div class="modal" role="document">
-      <h3>Import {importPreview.courses.length} {importPreview.courses.length === 1 ? "course" : "courses"}?</h3>
-      <p class="hint">Backup exported on {fmtExportedAt(importPreview.exported_at)}</p>
+      <h3>{$t("study.settings.maintenance.import_confirm", { count: importPreview.courses.length })}</h3>
+      <p class="hint">Backup exportado em {fmtExportedAt(importPreview.exported_at)}</p>
 
       <fieldset class="modes">
-        <legend>Merge mode</legend>
+        <legend>Modo de mesclagem</legend>
         <label class="mode-row" class:selected={importMode === "skip"}>
           <input
             type="radio"
@@ -252,7 +250,7 @@
             }}
           />
           <span>
-            <strong>Skip</strong> — keeps existing state, only imports courses with no local state
+            <strong>Skip</strong> {$t("study.settings.maintenance.skip_desc")}
           </span>
         </label>
         <label class="mode-row recommended" class:selected={importMode === "merge"}>
@@ -267,7 +265,7 @@
             }}
           />
           <span>
-            <strong>Merge</strong> <span class="rec-tag">recommended</span> — keeps the higher progress between local and backup
+            <strong>Merge</strong> <span class="rec-tag">{$t("study.settings.maintenance.merge_rec")}</span> {$t("study.settings.maintenance.merge_desc")}
           </span>
         </label>
         <label class="mode-row danger" class:selected={importMode === "overwrite"}>
@@ -282,20 +280,19 @@
             }}
           />
           <span>
-            <strong>Overwrite</strong> — replaces ALL local state with the backup's (irreversible)
+            <strong>Overwrite</strong> {$t("study.settings.maintenance.overwrite_desc")}
           </span>
         </label>
       </fieldset>
 
       {#if importMode === "overwrite" && importDoubleConfirm}
         <div class="warning">
-          <strong>Are you sure?</strong> This will erase local progress that isn't in the backup.
-          We recommend exporting first.
+          <strong>{$t("study.settings.maintenance.overwrite_warn_title")}</strong> {$t("study.settings.maintenance.overwrite_warn")}
         </div>
       {/if}
 
       <div class="modal-actions">
-        <button type="button" class="btn ghost" onclick={cancelImport}>Cancel</button>
+        <button type="button" class="btn ghost" onclick={cancelImport}>Cancelar</button>
         <button
           type="button"
           class="btn"
@@ -305,13 +302,13 @@
           onclick={confirmImport}
         >
           {#if importing}
-            Importing…
+            {$t("study.settings.maintenance.importing")}
           {:else if importMode === "overwrite" && !importDoubleConfirm}
-            Continue with Overwrite
+            {$t("study.settings.maintenance.overwrite_next")}
           {:else if importMode === "overwrite"}
-            Confirm Overwrite
+            {$t("study.settings.maintenance.overwrite_confirm")}
           {:else}
-            Import ({importMode})
+            Importar ({importMode})
           {/if}
         </button>
       </div>

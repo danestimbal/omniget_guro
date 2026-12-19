@@ -3,7 +3,7 @@
   import { t } from "$lib/i18n";
 
   const FACEBOOK_URL = "https://www.facebook.com/gurohub";
-  const APP_VERSION = "0.9.1";
+  const APP_VERSION = "0.10.1";
 
   async function openFacebook() {
     await open(FACEBOOK_URL);

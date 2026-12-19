@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { showToast } from "$lib/stores/toast-store.svelte";
   import {
@@ -89,7 +90,7 @@
     try {
       sessions = await telegramCloneList();
     } catch (e: any) {
-      error = typeof e === "string" ? e : (e?.message ?? "Error");
+      error = typeof e === "string" ? e : (e?.message ?? $t("study.common.error"));
     } finally {
       loading = false;
     }
@@ -111,7 +112,7 @@
   async function startClone() {
     const source = chatById(sourceId);
     if (!source) {
-      showToast("error", "Selecione uma origem");
+      showToast("error", $t("study.telegram.clone.select_origin"));
       return;
     }
     starting = true;
@@ -135,11 +136,11 @@
           drop_captions: dropCaptions,
         },
       });
-      showToast("info", `Clone iniciado: ${result.dest_title}`);
+      showToast("info", $t("study.telegram.clone.clone_started", { title: result.dest_title }));
       view = "list";
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     } finally {
       starting = false;
     }
@@ -150,7 +151,7 @@
       await telegramClonePause({ sessionId: s.id });
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     }
   }
 
@@ -174,7 +175,7 @@
       });
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     }
   }
 
@@ -183,7 +184,7 @@
       await telegramCloneCancel({ sessionId: s.id });
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     }
   }
 
@@ -192,7 +193,7 @@
       await telegramCloneDelete({ sessionId: s.id });
       await refreshSessions();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     }
   }
 
@@ -203,11 +204,11 @@
 
   function statusLabel(status: string): string {
     switch (status) {
-      case "running": return "In progress";
-      case "paused": return "Paused";
-      case "completed": return "Done";
-      case "error": return "Error";
-      case "cancelled": return "Cancelled";
+      case "running": return $t("study.telegram.clone.st_running");
+      case "paused": return $t("study.telegram.clone.st_paused");
+      case "completed": return $t("study.telegram.clone.st_completed");
+      case "error": return $t("study.common.error");
+      case "cancelled": return $t("study.telegram.clone.st_cancelled");
       default: return status;
     }
   }
@@ -223,10 +224,10 @@
     <aside class="panel" role="dialog" aria-modal="true" aria-label="Clonar canais">
       <header class="panel-header">
         <div>
-          <h2>Clonar canais</h2>
-          <p class="subtitle">Copie todas as mensagens de um canal para outro via forward.</p>
+          <h2>{$t("study.telegram.clone.title")}</h2>
+          <p class="subtitle">{$t("study.telegram.clone.subtitle")}</p>
         </div>
-        <button type="button" class="icon-btn" onclick={close} aria-label="Close">
+        <button type="button" class="icon-btn" onclick={close} aria-label="Fechar">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M18 6L6 18" />
             <path d="M6 6l12 12" />
@@ -243,7 +244,7 @@
           aria-selected={view === "list"}
           onclick={() => (view = "list")}
         >
-          Sessions {sessions.length > 0 ? `(${sessions.length})` : ""}
+          {$t("study.telegram.clone.sessions")} {sessions.length > 0 ? `(${sessions.length})` : ""}
         </button>
         <button
           type="button"
@@ -253,7 +254,7 @@
           aria-selected={view === "new"}
           onclick={() => (view = "new")}
         >
-          New
+          Nova
         </button>
       </nav>
 
@@ -261,9 +262,9 @@
         {#if view === "new"}
           <section class="form-section">
             <label class="field">
-              <span class="field-label">Origem</span>
+              <span class="field-label">{$t("study.telegram.clone.origin")}</span>
               <select class="input" bind:value={sourceId}>
-                <option value={null}>— Select a channel —</option>
+                <option value={null}>{$t("study.telegram.clone.select_channel")}</option>
                 {#each selectableChats() as c (c.id)}
                   <option value={c.id}>{c.title}</option>
                 {/each}
@@ -271,32 +272,32 @@
             </label>
 
             <fieldset class="dest-fieldset">
-              <legend class="field-label">Destination</legend>
+              <legend class="field-label">{$t("study.telegram.clone.dest")}</legend>
               <label class="radio-row">
                 <input type="radio" bind:group={destMode} value="auto" />
                 <div>
-                  <span class="radio-title">Create new channel</span>
-                  <span class="radio-desc">Creates it automatically. You become the owner.</span>
+                  <span class="radio-title">{$t("study.telegram.clone.dest_new")}</span>
+                  <span class="radio-desc">{$t("study.telegram.clone.dest_new_desc")}</span>
                 </div>
               </label>
               {#if destMode === "auto"}
                 <input
                   type="text"
                   class="input dest-title"
-                  placeholder="New channel name (optional)"
+                  placeholder={$t("study.telegram.clone.new_channel_name_placeholder")}
                   bind:value={destTitle}
                 />
               {/if}
               <label class="radio-row">
                 <input type="radio" bind:group={destMode} value="existing" />
                 <div>
-                  <span class="radio-title">Existing channel</span>
-                  <span class="radio-desc">Use one of your channels/groups.</span>
+                  <span class="radio-title">{$t("study.telegram.clone.dest_existing")}</span>
+                  <span class="radio-desc">{$t("study.telegram.clone.dest_existing_desc")}</span>
                 </div>
               </label>
               {#if destMode === "existing"}
                 <select class="input dest-title" bind:value={destId}>
-                  <option value={null}>— Select —</option>
+                  <option value={null}>{$t("study.telegram.clone.select_none")}</option>
                   {#each selectableChats().filter((c) => c.id !== sourceId) as c (c.id)}
                     <option value={c.id}>{c.title}</option>
                   {/each}
@@ -305,39 +306,39 @@
             </fieldset>
 
             <details class="advanced">
-              <summary>Advanced options</summary>
+              <summary>{$t("study.telegram.clone.advanced")}</summary>
               <div class="advanced-grid">
                 <label class="field">
-                  <span class="field-label">Delay between batches (ms)</span>
+                  <span class="field-label">Delay entre lotes (ms)</span>
                   <input type="number" class="input" min="0" max="60000" bind:value={delayMs} />
                 </label>
                 <label class="field">
-                  <span class="field-label">Batch size</span>
+                  <span class="field-label">Tamanho do lote</span>
                   <input type="number" class="input" min="1" max="100" bind:value={batchSize} />
                 </label>
                 <label class="checkbox-row">
                   <input type="checkbox" bind:checked={limitEnabled} />
-                  <span>Limit quantity</span>
+                  <span>Limitar quantidade</span>
                 </label>
                 {#if limitEnabled}
                   <label class="field">
-                    <span class="field-label">Maximum messages</span>
+                    <span class="field-label">{$t("study.telegram.clone.max_messages")}</span>
                     <input type="number" class="input" min="1" bind:value={limit} />
                   </label>
                 {/if}
                 <label class="checkbox-row">
                   <input type="checkbox" bind:checked={dropAuthor} />
-                  <span>Remove original author</span>
+                  <span>{$t("study.telegram.clone.remove_author")}</span>
                 </label>
                 <label class="checkbox-row">
                   <input type="checkbox" bind:checked={dropCaptions} />
-                  <span>Remove captions</span>
+                  <span>{$t("study.telegram.clone.remove_captions")}</span>
                 </label>
               </div>
             </details>
 
             <div class="actions">
-              <button type="button" class="button" onclick={close} disabled={starting}>Cancel</button>
+              <button type="button" class="button" onclick={close} disabled={starting}>{$t("study.common.cancel")}</button>
               <button
                 type="button"
                 class="button primary"
@@ -356,8 +357,8 @@
               <div class="status status-error">{error}</div>
             {:else if sessions.length === 0}
               <div class="status">
-                <p>No clone session yet.</p>
-                <button type="button" class="button primary" onclick={() => (view = "new")}>Create new</button>
+                <p>{$t("study.telegram.clone.no_sessions")}</p>
+                <button type="button" class="button primary" onclick={() => (view = "new")}>{$t("study.telegram.clone.create_new")}</button>
               </div>
             {:else}
               <ul class="session-list">
@@ -382,8 +383,8 @@
                       ></div>
                     </div>
                     <div class="session-meta">
-                      <span>{s.cloned_count} / {s.total_collected || "?"} messages</span>
-                      {#if s.failed_count > 0}<span class="failed">· {s.failed_count} failures</span>{/if}
+                      <span>{s.cloned_count} / {s.total_collected || "?"} mensagens</span>
+                      {#if s.failed_count > 0}<span class="failed">· {s.failed_count} falhas</span>{/if}
                       <span>· delay {s.options.delay_ms}ms</span>
                     </div>
                     {#if s.error}
@@ -391,15 +392,15 @@
                     {/if}
                     <div class="session-actions">
                       {#if s.status === "running"}
-                        <button type="button" class="button" onclick={() => pauseSession(s)}>Pause</button>
+                        <button type="button" class="button" onclick={() => pauseSession(s)}>Pausar</button>
                       {:else if s.status === "paused" || s.status === "error"}
-                        <button type="button" class="button primary" onclick={() => resumeSession(s)}>Resume</button>
+                        <button type="button" class="button primary" onclick={() => resumeSession(s)}>Retomar</button>
                       {/if}
                       {#if s.status === "running" || s.status === "paused"}
-                        <button type="button" class="button danger" onclick={() => cancelSession(s)}>Cancel</button>
+                        <button type="button" class="button danger" onclick={() => cancelSession(s)}>{$t("study.common.cancel")}</button>
                       {/if}
                       {#if s.status !== "running"}
-                        <button type="button" class="button ghost" onclick={() => deleteSession(s)}>Remove</button>
+                        <button type="button" class="button ghost" onclick={() => deleteSession(s)}>{$t("study.common.delete")}</button>
                       {/if}
                     </div>
                   </li>

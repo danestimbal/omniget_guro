@@ -1,6 +1,7 @@
 <script lang="ts">
   import SettingsField from "./SettingsField.svelte";
   import { pluginInvoke } from "$lib/plugin-invoke";
+  import { t } from "$lib/i18n";
 
   type PotokenVisitor = {
     has_token: boolean;
@@ -98,7 +99,7 @@
         "youtube:player_invalidate_cache",
         {},
       );
-      lastInfo = `player.js cache cleared (${r.player_js_rows_deleted} row(s)).`;
+      lastInfo = `Cache do player.js limpo (${r.player_js_rows_deleted} linha(s)).`;
       await refresh();
     } catch (e) {
       lastError = String(e);
@@ -113,7 +114,7 @@
     lastInfo = null;
     try {
       const r = await pluginInvoke<{ deleted: number }>("study", "youtube:potoken_clear", {});
-      lastInfo = `PoTokens removed: ${r.deleted}.`;
+      lastInfo = `PoTokens removidos: ${r.deleted}.`;
       await refresh();
     } catch (e) {
       lastError = String(e);
@@ -136,7 +137,7 @@
           video_id: manualContentVideoId.trim() || undefined,
         },
       );
-      lastInfo = `Tokens saved. visitor=${r.visitor_saved} content=${r.content_saved}.`;
+      lastInfo = `Tokens salvos. visitor=${r.visitor_saved} content=${r.content_saved}.`;
       manualVisitorToken = "";
       manualContentToken = "";
       manualContentVideoId = "";
@@ -151,7 +152,7 @@
 
   async function runTestVideo() {
     if (!testVideoId.trim()) {
-      lastError = "Paste a video ID or YouTube URL.";
+      lastError = "Cole um video ID ou URL de YouTube.";
       return;
     }
     testRunning = true;
@@ -169,12 +170,12 @@
   }
 
   function formatTokenStatus(v: PotokenVisitor | undefined): string {
-    if (!v || !v.has_token) return "missing";
-    if (v.expired) return "expired";
+    if (!v || !v.has_token) return "ausente";
+    if (v.expired) return "expirado";
     const s = v.expires_in_seconds ?? 0;
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
-    return `valid for ${h}h${m}min`;
+    return $t("study.settings.youtube.valid_for", { hours: h, minutes: m });
   }
 
   $effect(() => {
@@ -183,9 +184,9 @@
 </script>
 
 <section class="tab">
-  <SettingsField label="YouTube client" description="State of the study plugin for YouTube/Music audio playback.">
+  <SettingsField label={$t("study.settings.youtube.client")} description={$t("study.settings.youtube.client_desc")}>
     {#if loading && !clientStatus}
-      <span class="muted">Loading…</span>
+      <span class="muted">Carregando…</span>
     {:else if clientStatus}
       <dl class="status-grid">
         <dt>Decipher engine</dt><dd><code>{clientStatus.decipher_engine}</code></dd>
@@ -197,89 +198,89 @@
           {#if clientStatus.player_cache_id}
             <code>{clientStatus.player_cache_id}</code>
             {#if clientStatus.player_cache_age_seconds !== null}
-              <span class="muted"> · {Math.floor(clientStatus.player_cache_age_seconds / 60)}min ago</span>
+              <span class="muted"> · {$t("study.settings.youtube.cache_age", { count: Math.floor(clientStatus.player_cache_age_seconds / 60) })}</span>
             {/if}
           {:else}
-            <span class="muted">empty</span>
+            <span class="muted">vazio</span>
           {/if}
         </dd>
       </dl>
     {/if}
     <div class="row">
-      <button class="btn" disabled={loading} onclick={invalidatePlayerCache}>Clear player.js cache</button>
+      <button class="btn" disabled={loading} onclick={invalidatePlayerCache}>{$t("study.settings.youtube.clear_player_cache")}</button>
     </div>
   </SettingsField>
 
-  <SettingsField label="PoToken" description="Authentication token signed by YouTube. Generated automatically via bgutils-js in boa_engine.">
+  <SettingsField label={$t("study.settings.youtube.potoken")} description={$t("study.settings.youtube.potoken_desc")}>
     {#if potokenStatus}
       <dl class="status-grid">
-        <dt>Minting available</dt><dd><code>{potokenStatus.minting_available ? "yes" : "no"}</code></dd>
+        <dt>{$t("study.settings.youtube.mint_available")}</dt><dd><code>{potokenStatus.minting_available ? $t("study.common.confirm") : $t("study.common.cancel")}</code></dd>
         <dt>Visitor token</dt><dd>{formatTokenStatus(potokenStatus.visitor)}</dd>
-        <dt>Content tokens cached</dt><dd><code>{potokenStatus.content_cached_count}</code></dd>
+        <dt>{$t("study.settings.youtube.content_tokens_cached")}</dt><dd><code>{potokenStatus.content_cached_count}</code></dd>
       </dl>
     {/if}
     <div class="row">
-      <button class="btn" disabled={loading} onclick={clearPotokens}>Clear PoTokens</button>
+      <button class="btn" disabled={loading} onclick={clearPotokens}>{$t("study.settings.youtube.clear_potokens")}</button>
       <button class="btn ghost" onclick={() => (manualPanelOpen = !manualPanelOpen)}>
-        {manualPanelOpen ? "Close manual token" : "Paste manual token…"}
+        {manualPanelOpen ? $t("study.settings.youtube.close_manual_token") : $t("study.settings.youtube.paste_manual_token")}
       </button>
     </div>
     {#if manualPanelOpen}
       <div class="manual-panel">
         <p class="hint">
-          Capture from DevTools (F12) on <code>music.youtube.com</code>: Network tab, POST request <code>youtubei/v1/player</code>, the body has
-          <code>serviceIntegrityDimensions.poToken</code> (content) and <code>context.user.visitorData</code>.
+          Capture do DevTools (F12) em <code>music.youtube.com</code>: aba Network, request POST <code>youtubei/v1/player</code>, body tem
+          <code>serviceIntegrityDimensions.poToken</code> (content) e <code>context.user.visitorData</code>.
         </p>
         <label class="field">
-          <span>Visitor token (optional)</span>
+          <span>Visitor token (opcional)</span>
           <input type="text" placeholder="CgsxxxxxYAk%3D…" bind:value={manualVisitorToken} />
         </label>
         <label class="field">
-          <span>Content token (optional, requires video ID)</span>
+          <span>Content token (opcional, requer video ID)</span>
           <input type="text" placeholder="MnQxxxxxxxxx…" bind:value={manualContentToken} />
         </label>
         <label class="field">
-          <span>Video ID (for content token)</span>
+          <span>Video ID (para content token)</span>
           <input type="text" placeholder="dQw4w9WgXcQ" bind:value={manualContentVideoId} />
         </label>
         <div class="row">
-          <button class="btn primary" disabled={loading} onclick={saveManualToken}>Save</button>
+          <button class="btn primary" disabled={loading} onclick={saveManualToken}>Salvar</button>
         </div>
       </div>
     {/if}
   </SettingsField>
 
-  <SettingsField label="Test video" description="Tries each client in the cascade and shows which one got a cipher/stream. Useful for debugging.">
+  <SettingsField label={$t("study.settings.youtube.test_video")} description={$t("study.settings.youtube.test_video_desc")}>
     <div class="test-row">
       <input
         type="text"
-        placeholder="Paste a video ID (dQw4w9WgXcQ) or full URL"
+        placeholder="Cole video ID (dQw4w9WgXcQ) ou URL completa"
         bind:value={testVideoId}
         disabled={testRunning}
       />
       <button class="btn primary" disabled={testRunning || !testVideoId.trim()} onclick={runTestVideo}>
-        {testRunning ? "Testing…" : "Test"}
+        {testRunning ? "Testando…" : "Testar"}
       </button>
     </div>
     {#if testResult}
       <div class="test-summary">
         <strong>{testResult.video_id}</strong> ·
         {#if testResult.first_working_client}
-          first working client: <code>{testResult.first_working_client}</code>
+          primeiro cliente OK: <code>{testResult.first_working_client}</code>
         {:else}
-          <span class="error">no client worked</span>
+          <span class="error">nenhum cliente funcionou</span>
         {/if}
       </div>
       <table class="cascade-table">
         <thead>
           <tr>
-            <th>Client</th>
+            <th>Cliente</th>
             <th>Status</th>
             <th>Audio</th>
-            <th>Direct</th>
-            <th>Cipher</th>
+            <th>Direto</th>
+            <th>Cifra</th>
             <th>sts/pot</th>
-            <th>Detail</th>
+            <th>Detalhe</th>
           </tr>
         </thead>
         <tbody>

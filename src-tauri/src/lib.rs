@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::Manager;
@@ -17,14 +19,25 @@ pub mod core;
 pub mod extension_storage;
 pub mod external_url;
 pub mod hotkey;
+pub mod jobs;
+pub mod limits_strip;
+pub mod llm_manager;
 pub mod local_bridge;
+pub mod local_bridge_debug;
+pub mod local_bridge_jobs;
+pub mod local_bridge_llm;
 pub mod mcp;
+pub mod missions;
 pub mod models;
 pub mod platforms;
 pub mod plugin_host;
 pub mod plugin_loader;
+pub mod profile;
+pub mod secrets;
 pub mod storage;
 pub mod tray;
+pub mod world_bench;
+pub mod world_manager;
 
 struct DesktopCookieProvider;
 
@@ -206,6 +219,10 @@ pub struct AppState {
     pub omnidisc_stream: Arc<commands::omnidisc::stream::StreamManager>,
     pub omnidisc_mls: Arc<commands::omnidisc::mls::MlsManager>,
     pub omnidisc_uploads: Arc<commands::omnidisc::upload::UploadManager>,
+    pub profile: Arc<profile::ProfileManager>,
+    pub llm: Arc<llm_manager::LlmManager>,
+    /// Lazy on purpose: a user who never opens `/world` pays nothing.
+    pub world: std::sync::OnceLock<Arc<world_manager::WorldManager>>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -269,10 +286,20 @@ pub fn run() {
         omnidisc_stream: Arc::new(commands::omnidisc::stream::StreamManager::default()),
         omnidisc_mls: Arc::new(commands::omnidisc::mls::MlsManager::default()),
         omnidisc_uploads: Arc::new(commands::omnidisc::upload::UploadManager::default()),
+        profile: Arc::new(profile::ProfileManager::new()),
+        llm: Arc::new(llm_manager::LlmManager::new()),
+        world: std::sync::OnceLock::new(),
     };
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+    // A second profile (`OMNIGET_DATA_DIR` set by hand, not by portable mode)
+    // is its own app: own settings, own bridge port, no single-instance lock.
+    let second_profile = std::env::var_os("OMNIGET_DATA_DIR").is_some()
+        && std::env::var("OMNIGET_PORTABLE").ok().as_deref() != Some("1");
+    let builder = tauri::Builder::default();
+    let builder = if second_profile {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(url) =
                 external_url::find_external_url_arg(argv.iter().skip(1).map(|arg| arg.as_str()))
             {
@@ -291,6 +318,8 @@ pub fn run() {
                 tray::show_window(app);
             }
         }))
+    };
+    builder
         .manage(state)
         .manage(Arc::new(tokio::sync::RwLock::new(
             plugin_loader::PluginManager::new(
@@ -326,6 +355,11 @@ pub fn run() {
             None,
         ))
         .setup(|app| {
+            // Provider keys (and anything else the core stores) go through the
+            // app's store — keychain where the policy allows it — instead of
+            // the core's file default. Must run before any secret is read.
+            omniget_core::core::secrets::install(std::sync::Arc::new(secrets::AppSecretStore));
+
             // A janela principal e criada aqui, e nao pelo `tauri.conf.json`
             // (`"create": false`), porque so daqui da para passar
             // `.data_directory(...)` ao WebView2. O Tauri resolve esse caminho
@@ -406,6 +440,23 @@ pub fn run() {
                     });
                 }
             }
+
+            // Modo bench do mundo (`OMNIGET_WORLD_BENCH=<cenario>`): mesmo molde
+            // do smoke; abre `/world?bench=`, recebe o JSON e sai. Ver `world_bench.rs`.
+            world_bench::maybe_run(app);
+
+            // The pet survives restarts when the user left it on.
+            if commands::pet::load_prefs().enabled {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = commands::pet::pet_open(handle).await {
+                        tracing::warn!("pet window did not reopen: {error}");
+                    }
+                });
+            }
+
+            // So does the limits strip; off by default, and then this is a no-op.
+            limits_strip::commands::restore(app.handle());
 
             commands::host_queue::register_event_listeners(app.handle());
             {
@@ -581,14 +632,17 @@ pub fn run() {
                 }
             });
             {
+                if core::download_journal::init().is_err() {
+                    tracing::warn!("download journal unavailable; evidence persistence is incomplete");
+                }
                 let app_handle = app.handle().clone();
                 omniget_core::core::log_hook::set_log_sink(std::sync::Arc::new(move |id, line| {
                     // B33: caixa-preta. Toda linha de log de download passa por
                     // aqui, e o `record` redige antes de guardar — e o unico
                     // ponto onde da para capturar o historico sem instrumentar
                     // cada chamada uma por uma.
-                    core::flight_recorder::record(line);
-                    let should_emit = core::download_log::push_line(id, line);
+                    let line = core::flight_recorder::redact(line);
+                    let should_emit = core::download_log::push_line(id, &line);
                     if should_emit {
                         // A linha vai junto para o card mostrar "a última
                         // coisa que o yt-dlp disse" sem pedir o log inteiro
@@ -641,6 +695,36 @@ pub fn run() {
                     for url in event.urls() {
                         let raw = url.to_string();
                         let handle = app_handle.clone();
+                        // Sign in with OpenRouter (PKCE) comes back on the same
+                        // scheme; it is a key exchange, not a media URL.
+                        if raw.starts_with("omniget://openrouter-auth") {
+                            let code = url
+                                .query_pairs()
+                                .find(|(k, _)| k == "code")
+                                .map(|(_, v)| v.into_owned())
+                                .unwrap_or_default();
+                            let state = url
+                                .query_pairs()
+                                .find(|(k, _)| k == "state")
+                                .map(|(_, v)| v.into_owned());
+                            tauri::async_runtime::spawn(async move {
+                                use tauri::Emitter;
+                                let payload = match omniget_core::core::tools::ai_keys::pkce_finish(
+                                    &code,
+                                    state.as_deref(),
+                                )
+                                .await
+                                {
+                                    Ok(key) => serde_json::json!({ "ok": true, "key": key }),
+                                    Err(error) => {
+                                        tracing::warn!("OpenRouter PKCE exchange failed: {error}");
+                                        serde_json::json!({ "ok": false, "error": error.to_string() })
+                                    }
+                                };
+                                let _ = handle.emit("llm://openrouter-auth", payload);
+                            });
+                            continue;
+                        }
                         tauri::async_runtime::spawn(async move {
                             if let Err(error) =
                                 external_url::handle_external_url(&handle, raw, "deep-link").await
@@ -713,7 +797,8 @@ pub fn run() {
             {
                 let app_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    local_bridge::spawn(app_handle).await;
+                    local_bridge::spawn(app_handle.clone()).await;
+                    jobs::boot(&app_handle);
                 });
             }
             {
@@ -869,58 +954,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::auth_webview::open_auth_webview,
             commands::omnidisc::omnidisc_connect,
-            commands::omnidisc::auth::omnidisc_register,
-            commands::omnidisc::auth::omnidisc_login,
-            commands::omnidisc::auth::omnidisc_logout,
-            commands::omnidisc::auth::omnidisc_has_session,
-            commands::omnidisc::api::omnidisc_list_messages,
-            commands::omnidisc::api::omnidisc_send_message,
-            commands::omnidisc::api::omnidisc_edit_message,
-            commands::omnidisc::api::omnidisc_delete_message,
-            commands::omnidisc::api::omnidisc_add_reaction,
-            commands::omnidisc::api::omnidisc_remove_reaction,
-            commands::omnidisc::api::omnidisc_ack,
             commands::omnidisc::gateway::omnidisc_typing,
-            commands::omnidisc::api::omnidisc_create_guild,
-            commands::omnidisc::api::omnidisc_create_channel,
-            commands::omnidisc::api::omnidisc_create_invite,
-            commands::omnidisc::api::omnidisc_join_invite,
-            commands::omnidisc::api::omnidisc_create_dm,
-            commands::omnidisc::api::omnidisc_update_me,
-            commands::omnidisc::api::omnidisc_get_user,
-            commands::omnidisc::api::omnidisc_get_guild,
-            commands::omnidisc::api::omnidisc_get_me,
-            commands::omnidisc::api::omnidisc_search,
-            commands::omnidisc::api::omnidisc_list_pins,
-            commands::omnidisc::api::omnidisc_pin_message,
-            commands::omnidisc::api::omnidisc_list_relationships,
-            commands::omnidisc::api::omnidisc_add_relationship,
-            commands::omnidisc::api::omnidisc_accept_relationship,
-            commands::omnidisc::api::omnidisc_remove_relationship,
-            commands::omnidisc::api::omnidisc_block_user,
-            commands::omnidisc::api::omnidisc_list_notes,
-            commands::omnidisc::api::omnidisc_put_note,
-            commands::omnidisc::api::omnidisc_update_guild,
-            commands::omnidisc::api::omnidisc_delete_guild,
-            commands::omnidisc::api::omnidisc_leave_guild,
-            commands::omnidisc::api::omnidisc_transfer_guild,
-            commands::omnidisc::api::omnidisc_create_role,
-            commands::omnidisc::api::omnidisc_update_role,
-            commands::omnidisc::api::omnidisc_delete_role,
-            commands::omnidisc::api::omnidisc_set_member_role,
-            commands::omnidisc::api::omnidisc_update_member,
-            commands::omnidisc::api::omnidisc_kick_member,
-            commands::omnidisc::api::omnidisc_ban_member,
-            commands::omnidisc::api::omnidisc_unban_member,
-            commands::omnidisc::api::omnidisc_list_bans,
-            commands::omnidisc::api::omnidisc_audit_log,
-            commands::omnidisc::api::omnidisc_update_channel,
-            commands::omnidisc::api::omnidisc_delete_channel,
-            commands::omnidisc::api::omnidisc_put_overwrite,
-            commands::omnidisc::api::omnidisc_delete_overwrite,
-            commands::omnidisc::api::omnidisc_list_sessions,
-            commands::omnidisc::api::omnidisc_revoke_session,
-            commands::omnidisc::api::omnidisc_revoke_other_sessions,
             commands::omnidisc::device::omnidisc_device_fingerprint,
             commands::omnidisc::device::omnidisc_list_user_devices,
             commands::omnidisc::device::omnidisc_revoke_device,
@@ -1076,6 +1110,7 @@ pub fn run() {
             commands::channels::channel_update,
             commands::channels::channel_check_now,
             commands::channels::sync_channels_tray,
+            commands::channels::sync_tray_strings,
             commands::ai::ai_get_config,
             commands::ai::ai_set_config,
             commands::ai::ai_test,
@@ -1172,6 +1207,7 @@ pub fn run() {
             commands::tools::downloads::tool_aria2_download,
             commands::tools::downloads::tool_manifest_download,
             commands::tools::files::tool_dupes_scan,
+            commands::tools::files::tool_shred,
             commands::tools::files::tool_dupes_delete,
             commands::tools::files::tool_rename_plan,
             commands::tools::files::tool_rename_apply,
@@ -1185,6 +1221,28 @@ pub fn run() {
             commands::tools::images::tool_resize,
             commands::tools::images::tool_ocr_status,
             commands::tools::images::tool_ocr_run,
+            commands::tools::images::tool_exif_read,
+            commands::tools::images::tool_exif_strip,
+            commands::tools::images::tool_icon_pack,
+            commands::tools::images::tool_img_dupes,
+            commands::tools::images::tool_img_compress,
+            commands::tools::video::tool_video_compress,
+            commands::tools::video::tool_video_restore,
+            commands::tools::video::tool_video_gif,
+            commands::tools::video::tool_video_silence,
+            commands::tools::video::tool_subtitle_convert,
+            commands::tools::video::tool_subtitle_burn,
+            commands::tools::audio::tool_audio_clean,
+            commands::tools::ctf::tool_ctf_hash,
+            commands::tools::ctf::tool_ctf_hmac,
+            commands::tools::ctf::tool_ctf_hash_id,
+            commands::tools::ctf::tool_ctf_magic,
+            commands::tools::ctf::tool_ctf_cipher,
+            commands::tools::ctf::tool_ctf_caesar_brute,
+            commands::tools::ctf::tool_ctf_xor,
+            commands::tools::ctf::tool_ctf_encode,
+            commands::tools::ctf::tool_ctf_detect,
+            commands::tools::ctf::tool_ctf_freq,
             commands::tools::phone::tool_kde_status,
             commands::tools::phone::tool_kde_share,
             commands::tools::phone::tool_kde_ping,
@@ -1208,8 +1266,22 @@ pub fn run() {
             commands::tools::ai::tool_keys_export,
             commands::tools::ai::tool_keys_use,
             commands::tools::ai::tool_mcp_status,
+            commands::tools::ai::tool_mcp_clients,
+            commands::tools::ai::tool_mcp_client_snippets,
+            commands::tools::ai::tool_mcp_client_create,
+            commands::tools::ai::tool_mcp_client_revoke,
+            commands::tools::ai::tool_mcp_root_grant,
+            commands::tools::ai::tool_mcp_root_revoke,
+            commands::tools::ai::tool_mcp_executors,
+            commands::tools::ai::tool_mcp_execution_grant,
+            commands::tools::ai::tool_mcp_network_grant,
+            commands::tools::ai::tool_mcp_gateway_grant,
+            commands::tools::ai::tool_mcp_media_configure,
+            commands::tools::ai::tool_mcp_media_budget,
             commands::tools::ai::tool_mcp_set_enabled,
             commands::tools::ai::tool_mcp_selftest,
+            mcp::auth::tool_mcp_auth_requests,
+            mcp::auth::tool_mcp_auth_request_answer,
             commands::tools::desktop::tool_hotkeys_get,
             commands::tools::desktop::tool_hotkey_set,
             commands::tools::desktop::tool_autoclick_start,
@@ -1243,6 +1315,13 @@ pub fn run() {
             commands::tools::pdf::tool_pdf_sanitize,
             commands::tools::pdf::tool_pdf_ocr,
             commands::tools::pdf::tool_pdf_office,
+            commands::tools::pdf::tool_pdf_repair,
+            commands::tools::pdf::tool_pdf_redaction_check,
+            commands::tools::pdf::tool_pdf_password,
+            commands::tools::pdf::tool_pdf_watermark,
+            commands::tools::pdf::tool_pdf_crop,
+            commands::tools::pdf::tool_pdf_outline_read,
+            commands::tools::pdf::tool_pdf_outline_write,
             commands::tools::system::tool_win_tweaks_status,
             commands::tools::system::tool_win_tweak_apply,
             commands::tools::system::tool_clean_scan,
@@ -1390,11 +1469,303 @@ pub fn run() {
             commands::app_lifecycle::force_exit_app,
             commands::app_lifecycle::get_debug_info,
             commands::app_lifecycle::get_portable_info,
+            commands::tools::twitch::tool_tw_emotes,
+            commands::tools::twitch::tool_tw_chat_replay,
+            commands::tools::music::tool_music_playlist,
+            commands::tools::music::tool_lyrics_sync,
+            commands::tools::music::tool_music_history,
+            commands::tools::reddit::tool_rd_download,
+            commands::tools::reddit::tool_rd_thread,
+            commands::tools::reddit::tool_rd_gdpr,
+            commands::tools::images::tool_img_stitch,
+            commands::tools::images::tool_img_sprite,
+            commands::tools::bilibili::tool_bili_danmaku_export,
+            commands::tools::bilibili::tool_bili_danmaku_burn,
+            commands::tools::games::tool_switch_album,
+            commands::tools::games::tool_clip_organizer,
+            commands::tools::games::tool_protondb,
+            commands::tools::system::tool_hosts_read,
+            commands::tools::system::tool_hosts_apply,
+            commands::tools::system::tool_hosts_restore,
+            commands::tools::video::tool_sticker,
+            commands::tools::pdf::tool_pdf_markdown,
+            commands::tools::linkedin::tool_li_overview,
+            commands::tools::linkedin::tool_li_connections,
+            commands::tools::linkedin::tool_li_messages,
+            commands::tools::linkedin::tool_li_checklist,
+            // Fase 1 (perfil local) — f1-perfil-core
+            commands::profile::profile_get,
+            commands::profile::profile_set_nickname,
+            commands::profile::profile_set_skin,
+            commands::profile::profile_sign,
+            commands::profile::profile_export_public,
+            // Fase 6 (bench do mundo) — f6-bench
+            commands::world_bench::world_bench_report,
+            // Fase 2 (/llm) — f2-llm-commands, f2-wire-probe; Fase 5 (pet) — f5-pet-window
+            commands::llm::roster::llm_roster_list,
+            commands::llm::roster::llm_roster_create,
+            commands::llm::roster::llm_roster_update,
+            commands::llm::roster::llm_roster_delete,
+            commands::llm::roster::llm_roster_apply_template,
+            commands::llm::prompts::sync_llm_prompts,
+            commands::llm::chat::llm_conversation_list,
+            commands::llm::chat::llm_conversation_get,
+            commands::llm::chat::llm_conversation_delete,
+            commands::llm::chat::llm_turn_start,
+            commands::llm::help::help_turn_start,
+            commands::llm::help::help_tool_call,
+            commands::llm::chat::llm_turn_cancel,
+            commands::llm::chat::llm_tool_answer,
+            commands::llm::chat::llm_tool_asks_pending,
+            commands::llm::chat::llm_workspace_set,
+            commands::llm::chat::llm_workspace_get,
+            commands::llm::chat::llm_turn_undo,
+            local_bridge_debug::debug_report,
+            commands::llm::skills::llm_skills_install_repo,
+            commands::llm::roster::llm_acp_detect,
+            commands::llm::roster::llm_acp_agent_create,
+            commands::llm::jobs::llm_jobs_list,
+            commands::llm::jobs::llm_job_get,
+            commands::llm::jobs::llm_job_submit,
+            commands::llm::jobs::llm_job_cancel,
+            commands::llm::jobs::llm_job_delete,
+            commands::llm::jobs::llm_loops_list,
+            commands::llm::jobs::llm_loop_create,
+            commands::llm::jobs::llm_loop_cancel,
+            commands::llm::jobs::llm_loop_delete,
+            commands::llm::jobs::llm_triggers_list,
+            commands::llm::jobs::llm_trigger_save,
+            commands::llm::jobs::llm_trigger_delete,
+            commands::llm::jobs::llm_trigger_fire,
+            commands::llm::chat::llm_permission_rules_get,
+            commands::llm::chat::llm_permission_rules_set,
+            commands::llm::chat::llm_switch_model,
+            commands::llm::models::llm_models_list,
+            commands::llm::observatory::llm_telemetry_snapshot,
+            commands::llm::prune::llm_prune_status,
+            commands::llm::prune::llm_prune_set_config,
+            commands::llm::prune::llm_prune_set_jev_key,
+            commands::llm::local::llm_local_status,
+            commands::llm::local::llm_local_install_llama,
+            commands::llm::local::llm_local_models,
+            commands::llm::local::llm_bridge_openai_enabled,
+            commands::llm::wire_probe::llm_wire_probe_run,
+            commands::llm::wire_probe::llm_wire_probe_last,
+            commands::pet::pet_open,
+            commands::pet::pet_close,
+            commands::pet::pet_set_corner,
+            commands::pet::pet_set_click_through,
+            commands::pet::pet_capabilities,
+            commands::pet::pet_emit_intent,
+            commands::pet::pet_set_ask_pending,
+            limits_strip::commands::limits_strip_get_prefs,
+            limits_strip::commands::limits_strip_set_prefs,
+            limits_strip::commands::limits_strip_open,
+            limits_strip::commands::limits_strip_close,
+            limits_strip::commands::limits_strip_state,
+            limits_strip::commands::limits_strip_refresh,
+            limits_strip::commands::limits_strip_set_expanded,
+            commands::tools::ai::tool_ai_keys_openrouter_pkce,
+            commands::tools::ai::tool_ai_keys_openrouter_pkce_finish,
+            commands::llm::roster::llm_roster_templates,
+            commands::llm::local::llm_local_download_model,
+            commands::llm::local::llm_local_start_llama,
+            commands::llm::local::llm_local_stop_llama,
+            // Rodada 3: Fase 3 (MCP, skills) e Fase 4 (contas)
+            commands::llm::mcp::llm_mcp_list,
+            commands::llm::mcp::llm_mcp_upsert,
+            commands::llm::mcp::llm_mcp_remove,
+            commands::llm::mcp::llm_mcp_test,
+            commands::llm::mcp::llm_mcp_tools,
+            commands::llm::mcp::llm_mcp_grant,
+            commands::llm::skills::llm_skills_list,
+            commands::llm::skills::llm_skills_install_dir,
+            commands::llm::skills::llm_skills_install_zip,
+            commands::llm::skills::llm_skills_install_git,
+            commands::llm::skills::llm_skills_remove,
+            commands::llm::skills::llm_skills_catalog,
+            commands::llm::skills::llm_skills_install_catalog,
+            commands::llm::skills::llm_skills_confirm_install,
+            commands::llm::skills::llm_skills_discard_install,
+            commands::llm::skills::llm_skills_pending,
+            commands::llm::skills::llm_skills_scanner,
+            commands::llm::accounts::llm_accounts_list,
+            commands::llm::accounts::llm_accounts_detect,
+            commands::llm::accounts::llm_accounts_create,
+            commands::llm::accounts::llm_accounts_remove,
+            commands::llm::accounts::llm_accounts_login,
+            commands::llm::accounts::llm_accounts_set_disabled,
+            commands::llm::accounts::llm_cli_usage_report,
+            commands::llm::accounts::llm_accounts_set_sandbox,
+            commands::llm::accounts::llm_accounts_activate,
+            commands::llm::accounts::llm_accounts_set_chain,
+            commands::llm::accounts::llm_accounts_rotation,
+            // Fase 7 (mundo) — f7-world-bridge
+            commands::world::session::world_exists,
+            commands::world::session::world_create,
+            commands::world::session::world_open,
+            commands::world::house::house_status,
+            commands::world::house::house_open,
+            commands::world::house::house_close,
+            commands::world::house::house_join,
+            commands::world::house::house_leave,
+            commands::world::house::house_input,
+            commands::world::house::house_chat,
+            commands::world::city::city_status,
+            commands::world::city::city_join,
+            commands::world::city::city_leave,
+            commands::world::city::city_input,
+            commands::world::city::city_interest,
+            commands::world::city::city_chat,
+            commands::world::city::city_resync,
+            commands::world::city::city_api,
+            commands::world::city::city_asset,
+            commands::world::city::city_session,
+            commands::world::city::city_login,
+            commands::world::city::city_register,
+            commands::world::city::city_logout,
+            commands::world::session::world_close,
+            commands::world::session::world_set_visible,
+            commands::world::session::world_resync,
+            commands::world::session::world_activity,
+            commands::world::demo::world_demo,
+            commands::world::session::world_delete,
+            commands::world::input::world_input,
+            commands::world::tier::world_tier_get,
+            commands::world::tier::world_tier_set,
+            commands::world::tier::world_calibration_save,
+            // assist:begin
+            commands::assist::memory::assist_memory_list,
+            commands::assist::memory::assist_memory_scopes,
+            commands::assist::memory::assist_memory_history,
+            commands::assist::memory::assist_memory_profile,
+            commands::assist::memory::assist_memory_create,
+            commands::assist::memory::assist_memory_correct,
+            commands::assist::memory::assist_memory_confirm,
+            commands::assist::memory::assist_memory_retract,
+            commands::assist::memory::assist_memory_forget,
+            commands::assist::memory::assist_memory_export,
+            commands::assist::memory::assist_memory_import,
+            commands::assist::memory::assist_memory_backups,
+            commands::assist::memory::assist_memory_delete_backups,
+            commands::assist::memory::assist_memory_reindex,
+            commands::assist::reading::assist_reading_overview,
+            commands::assist::reading::assist_reading_list_all,
+            commands::assist::reading::assist_reading_journey,
+            commands::assist::reading::assist_reading_start_journey,
+            commands::assist::reading::assist_reading_update_journey,
+            commands::assist::reading::assist_reading_delete_journey,
+            commands::assist::reading::assist_reading_record_progress,
+            commands::assist::reading::assist_reading_note_context,
+            commands::assist::reading::assist_reading_record_viewing,
+            commands::assist::reading::assist_reading_forget_reaction,
+            commands::assist::reading::assist_reading_get_prefs,
+            commands::assist::reading::assist_reading_set_prefs,
+            commands::assist::reading::assist_reading_assess,
+            commands::assist::reading::assist_reading_skill_status,
+            commands::assist::reading::assist_reading_install_skill,
+            commands::assist::bots::assist_bot_create,
+            commands::assist::bots::assist_bot_get,
+            commands::assist::bots::assist_bots_list,
+            commands::assist::bots::assist_bot_save_profile,
+            commands::assist::bots::assist_bot_set_connection,
+            commands::assist::bots::assist_bot_bind_skill,
+            commands::assist::bots::assist_bot_unbind_skill,
+            commands::assist::bots::assist_bot_skill_grants,
+            commands::assist::bots::assist_bot_capabilities,
+            commands::assist::bots::assist_bot_skill_reads,
+            commands::assist::bots::assist_bot_capability_catalog,
+            commands::llm::skills::llm_skills_status,
+            commands::llm::skills::llm_skills_reproject,
+            commands::llm::skills::llm_skills_accept,
+            commands::llm::skills::llm_skills_reinstall,
+            commands::assist::runs::assist_runs_list,
+            commands::assist::runs::assist_run_get,
+            commands::assist::runs::assist_run_diff,
+            commands::assist::runs::assist_permissions_pending,
+            commands::assist::runs::assist_permission_answer,
+            commands::assist::runs::assist_run_cancel,
+            commands::assist::runs::assist_run_resolve,
+            commands::assist::runs::assist_runtime_caps,
+            commands::assist::runs::assist_budget_in_flight,
+            commands::llm::jobs::llm_job_resume,
+            commands::llm::jobs::llm_job_mark_done,
+            commands::llm::jobs::llm_job_discard,
+            commands::llm::jobs::llm_loop_resume,
+            commands::llm::jobs::llm_loop_settle,
+            commands::llm::jobs::llm_trigger_mute,
+            commands::assist::groups::assist_group_list,
+            commands::assist::groups::assist_group_create,
+            commands::assist::groups::assist_group_update,
+            commands::assist::groups::assist_group_delete,
+            commands::assist::groups::assist_group_messages,
+            commands::assist::groups::assist_group_send,
+            commands::assist::groups::assist_group_cancel,
+            commands::assist::groups::assist_group_shares,
+            commands::assist::groups::assist_group_share,
+            commands::assist::groups::assist_group_unshare,
+            commands::assist::groups::assist_conversation_context,
+            commands::assist::groups::assist_worktree_create,
+            commands::assist::groups::assist_worktree_list,
+            commands::assist::groups::assist_worktree_remove,
+            // assist:end
+            // missions:start (autonomy: missions, learning, packs)
+            commands::assist::missions::assist_mission_list,
+            commands::assist::missions::assist_mission_get,
+            commands::assist::missions::assist_mission_create,
+            commands::assist::missions::assist_mission_from_chat,
+            commands::assist::missions::assist_mission_start,
+            commands::assist::missions::assist_mission_pause,
+            commands::assist::missions::assist_mission_resume,
+            commands::assist::missions::assist_mission_cancel,
+            commands::assist::missions::assist_mission_delete,
+            commands::assist::missions::assist_mission_note,
+            commands::assist::missions::assist_mission_revise_criteria,
+            commands::assist::missions::assist_mission_accept,
+            commands::assist::missions::assist_mission_unblock_task,
+            commands::assist::missions::assist_mission_allow_replay,
+            commands::assist::missions::assist_mission_revise_budget,
+            commands::assist::missions::assist_mission_verify,
+            commands::assist::missions::assist_mission_diagnostics,
+            commands::assist::missions::assist_mission_log,
+            commands::assist::missions::assist_mission_presets,
+            commands::assist::missions::assist_mission_apply_preset,
+            commands::assist::missions::assist_mission_group_plan,
+            commands::assist::missions::assist_mcp_derived_bot_revoke,
+            commands::assist::learning::assist_learning_overview,
+            commands::assist::learning::assist_learning_settings_save,
+            commands::assist::learning::assist_learning_observe,
+            commands::assist::learning::assist_learning_revoke,
+            commands::assist::learning::assist_learning_propose,
+            commands::assist::learning::assist_learning_revise,
+            commands::assist::learning::assist_learning_candidate,
+            commands::assist::learning::assist_learning_add_case,
+            commands::assist::learning::assist_learning_delete_case,
+            commands::assist::learning::assist_learning_record_fixture,
+            commands::assist::learning::assist_learning_evaluate,
+            commands::assist::learning::assist_learning_eval_status,
+            commands::assist::learning::assist_learning_promote,
+            commands::assist::learning::assist_learning_rollback,
+            commands::assist::learning::assist_learning_export,
+            commands::assist::learning::assist_learning_forget,
+            commands::assist::packs::assist_packs_catalog,
+            commands::assist::packs::assist_packs_plan,
+            commands::assist::packs::assist_packs_apply,
+            commands::assist::packs::assist_packs_items,
+            commands::assist::packs::assist_packs_text,
+            commands::assist::packs::assist_packs_history,
+            commands::assist::packs::assist_packs_rollback,
+            commands::assist::packs::assist_packs_agent_to_bot,
+            commands::tools::ai::tool_mcp_execution_grant_revoke,
+            commands::tools::ai::tool_mcp_execution_grants_list,
+            // missions:end
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } = &event {
+                // The managed llama-server dies with the app (phase 2).
+                tauri::async_runtime::block_on(omniget_core::core::llm::local_servers::stop());
                 let state = app_handle.state::<AppState>();
                 let session_mutex = state.torrent_session.clone();
                 tauri::async_runtime::block_on(async move {

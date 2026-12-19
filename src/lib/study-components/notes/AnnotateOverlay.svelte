@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+import { t } from "$lib/i18n";
   import { notesLessonsLink } from "$lib/notes-bridge";
 
   type Props = {
@@ -83,7 +84,7 @@
   });
 </script>
 
-<div class="annotate-overlay" role="dialog" aria-label="Lesson annotation">
+<div class="annotate-overlay" role="dialog" aria-label={$t("study.notes.nb.annotate_aria")}>
   <header class="head">
     <div class="title-block">
       <strong>Anotar momento</strong>
@@ -92,8 +93,8 @@
     <button
       type="button"
       class="close-btn"
-      aria-label="Close"
-      title="Close (Esc)"
+      aria-label="Fechar"
+      title="Fechar (Esc)"
       onclick={() => {
         void flushSave();
         onClose();
@@ -103,7 +104,7 @@
   <textarea
     bind:this={textareaEl}
     class="body"
-    placeholder="Note something about this moment of the lesson… (auto-saves, Esc closes)"
+    placeholder="Anote algo sobre este momento da aula… (auto-salva, Esc fecha)"
     bind:value={body}
     oninput={onInput}
     onkeydown={onKeyDown}

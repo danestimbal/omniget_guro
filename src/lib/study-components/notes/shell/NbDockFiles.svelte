@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+import { t } from "$lib/i18n";
   import CreatePageDialog from "../CreatePageDialog.svelte";
   import NbNotebookCreateDialog from "./NbNotebookCreateDialog.svelte";
   import NbNotebookCoverDialog from "./NbNotebookCoverDialog.svelte";
@@ -166,17 +167,17 @@
     const nb = notebooksStore.byId(notebookId);
     if (!nb) return;
     if (nb.id === 1) {
-      window.alert("The 'Personal' notebook can't be deleted.");
+      window.alert($t("study.notes.files.personal_locked"));
       return;
     }
     if (nb.page_count > 0) {
       const ok = window.confirm(
-        `Deleting "${nb.name}" removes ${nb.page_count} page${nb.page_count === 1 ? "" : "s"} forever. Continue?`,
+        $t("study.notes.files.delete_confirm", { name: nb.name, count: nb.page_count }),
       );
       if (!ok) return;
       const r = await notebooksStore.delete(notebookId, true);
       if (!r.deleted) {
-        window.alert("Failed to delete the notebook.");
+        window.alert("Falha ao excluir notebook.");
       } else {
         await reloadPages();
       }
@@ -207,7 +208,7 @@
   async function pickIcon(notebookId: number) {
     closeContext();
     const icon = window.prompt(
-      "Icon (lucide name, e.g. book, briefcase). Empty = no icon.",
+      $t("study.notes.files.icon_hint"),
       notebooksStore.byId(notebookId)?.icon_lucide ?? "",
     );
     if (icon == null) return;
@@ -260,7 +261,7 @@
       class="head-btn"
       type="button"
       onclick={() => void openJournalToday()}
-      title="Today's journal"
+      title="Journal de hoje"
       aria-label="Journal de hoje"
     >
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -272,7 +273,7 @@
 
   <input
     class="search"
-    placeholder="Filter pages…"
+    placeholder={$t("study.notes.files.filter_pages")}
     bind:value={search}
   />
 
@@ -329,9 +330,9 @@
                 type="button"
                 class="page-row add-page"
                 onclick={() => startCreatePage(nb.id)}
-                title="New page in this notebook"
+                title={$t("study.notes.files.new_page_here")}
               >
-                <span class="page-name">+ New page</span>
+                <span class="page-name">{$t("study.notes.files.new_page")}</span>
               </button>
             </li>
           </ul>
@@ -381,10 +382,10 @@
       type="button"
       class="new-nb"
       onclick={() => (createNotebookOpen = true)}
-      title="New notebook (Ctrl+Shift+N)"
+      title="Novo notebook (Ctrl+Shift+N)"
     >
       <span aria-hidden="true">＋</span>
-      <span>New notebook</span>
+      <span>Novo notebook</span>
     </button>
   </footer>
 </div>
@@ -405,7 +406,7 @@
         Tornar ativo
       </button>
       <button class="ctx-item" onclick={() => startRename(nb.id)}>
-        Rename
+        Renomear
       </button>
       <button class="ctx-item" onclick={() => openCover(nb.id)}>
         Capa…
@@ -414,7 +415,7 @@
         Cor…
       </button>
       <button class="ctx-item" onclick={() => void pickIcon(nb.id)}>
-        Ícone…
+        {$t("study.notes.files.pick_icon")}
       </button>
       <hr />
       {#if nb.closed}
@@ -423,7 +424,7 @@
         </button>
       {:else}
         <button class="ctx-item" onclick={() => void doClose(nb.id)}>
-          Close
+          Fechar
         </button>
       {/if}
       <button class="ctx-item danger" onclick={() => void doDelete(nb.id)}>
@@ -446,7 +447,7 @@
   >
     <div class="rename-card">
       <label>
-        <span>Rename notebook</span>
+        <span>Renomear notebook</span>
         <input
           type="text"
           bind:value={renameDraft}
@@ -463,10 +464,10 @@
       </label>
       <div class="rename-actions">
         <button type="button" class="btn ghost" onclick={() => (renameTarget = null)}>
-          Cancel
+          Cancelar
         </button>
         <button type="button" class="btn primary" onclick={() => void commitRename()}>
-          Save
+          Salvar
         </button>
       </div>
     </div>

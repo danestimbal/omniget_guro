@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
   import StatCard from "$lib/study-components/StatCard.svelte";
@@ -35,13 +36,13 @@
   let error = $state("");
   let data = $state<GraphsResponse | null>(null);
 
-  const periodOptions = [
-    { value: "1m", label: "1 month" },
-    { value: "3m", label: "3 meses" },
-    { value: "6m", label: "6 meses" },
-    { value: "1y", label: "1 ano" },
-    { value: "all", label: "Tudo" },
-  ];
+  const periodOptions = $derived([
+    { value: "1m", label: $t("study.anki.stats.p_1m") },
+    { value: "3m", label: $t("study.anki.stats.p_3m") },
+    { value: "6m", label: $t("study.anki.stats.p_6m") },
+    { value: "1y", label: $t("study.anki.stats.p_1y") },
+    { value: "all", label: $t("study.anki.stats.p_all") },
+  ]);
 
   async function load() {
     loading = true;
@@ -131,60 +132,60 @@
 </script>
 
 <section class="study-page">
-  <PageHero title="Statistics" />
+  <PageHero title={$t("study.anki.stats.title")} />
 
   <div class="period-row">
     <SegmentedControl
       options={periodOptions}
       bind:value={period}
-      ariaLabel="Period"
+      ariaLabel={$t("study.anki.stats.period_aria")}
     />
-    <a href="/study/anki/stats/revlog" class="advanced-link">Detailed revlog →</a>
+    <a href="/study/anki/stats/revlog" class="advanced-link">{$t("study.anki.stats.revlog_link")}</a>
   </div>
 
   {#if loading}
-    <p class="muted">Loading…</p>
+    <p class="muted">{$t("study.common.loading")}</p>
   {:else if error}
     <p class="error">{error}</p>
   {:else if data}
     <div class="kpi-grid">
-      <StatCard label="Reviews" value={fmtNumber(totalReviews)} hint="in the period" />
-      <StatCard label="Tempo total" value={fmtHours(totalHours)} hint="estudando" />
+      <StatCard label={$t("study.anki.stats.reviews")} value={fmtNumber(totalReviews)} hint={$t("study.anki.stats.in_period")} />
+      <StatCard label={$t("study.anki.stats.total_time")} value={fmtHours(totalHours)} hint={$t("study.anki.stats.studying")} />
       <StatCard
-        label="Average time"
+        label={$t("study.anki.stats.avg_time")}
         value={`${avgSecs.toFixed(1)}s`}
-        hint="per review"
+        hint={$t("study.anki.stats.per_review")}
       />
       <StatCard
-        label="Daily load"
+        label={$t("study.anki.stats.daily_load")}
         value={dailyLoad.toFixed(1)}
-        hint="next 30 days"
+        hint={$t("study.anki.stats.next_30")}
       />
     </div>
 
     <section class="card heatmap-card">
       <header class="card-head">
-        <h2>Activity (last 12 months)</h2>
+        <h2>{$t("study.anki.stats.activity_12m")}</h2>
         <div class="legend">
-          <span>menos</span>
+          <span>{$t("study.anki.stats.less")}</span>
           <span class="cell level-0" aria-hidden="true"></span>
           <span class="cell level-1" aria-hidden="true"></span>
           <span class="cell level-2" aria-hidden="true"></span>
           <span class="cell level-3" aria-hidden="true"></span>
           <span class="cell level-4" aria-hidden="true"></span>
-          <span>mais</span>
+          <span>{$t("study.anki.stats.more")}</span>
         </div>
       </header>
       {#if heatmap.weeks.length === 0}
-        <p class="muted small">No reviews in this period.</p>
+        <p class="muted small">{$t("study.anki.stats.no_reviews")}</p>
       {:else}
-        <div class="heatmap" role="img" aria-label="Daily reviews heatmap">
+        <div class="heatmap" role="img" aria-label={$t("study.anki.stats.heatmap_aria")}>
           {#each heatmap.weeks as week, i (i)}
             <div class="week">
               {#each week as day (day.date)}
                 <span
                   class="cell level-{day.level}"
-                  title="{day.date}: {day.count} {day.count === 1 ? 'review' : 'reviews'}"
+                  title="{day.date}: {day.count} {day.count === 1 ? $t('study.anki.stats.review_one') : $t('study.anki.stats.review_many')}"
                 ></span>
               {/each}
             </div>
@@ -196,32 +197,32 @@
     <div class="grid-2">
       <section class="card">
         <header class="card-head">
-          <h2>Interval distribution</h2>
-          <small class="muted">Cards in review</small>
+          <h2>{$t("study.anki.stats.intervals_dist")}</h2>
+          <small class="muted">{$t("study.anki.stats.cards_in_review")}</small>
         </header>
         {@render barChart(data.interval_distribution)}
       </section>
 
       <section class="card">
         <header class="card-head">
-          <h2>Ease distribution</h2>
-          <small class="muted">Cards in review</small>
+          <h2>{$t("study.anki.stats.ease_dist")}</h2>
+          <small class="muted">{$t("study.anki.stats.cards_in_review")}</small>
         </header>
         {@render barChart(data.ease_distribution)}
       </section>
 
       <section class="card">
         <header class="card-head">
-          <h2>Carga futura</h2>
-          <small class="muted">Next 30 days</small>
+          <h2>{$t("study.anki.stats.future_load")}</h2>
+          <small class="muted">{$t("study.anki.stats.next_30")}</small>
         </header>
         {@render futureChart(data.future_due)}
       </section>
 
       <section class="card">
         <header class="card-head">
-          <h2>Retention curve</h2>
-          <small class="muted">% de acertos por dia</small>
+          <h2>{$t("study.anki.stats.retention_curve")}</h2>
+          <small class="muted">{$t("study.anki.stats.acc_per_day")}</small>
         </header>
         {@render retentionChart(data.retention_curve)}
       </section>
@@ -230,14 +231,14 @@
     {#if data.notetype_stats.length > 0}
       <section class="card">
         <header class="card-head">
-          <h2>Por modelo</h2>
+          <h2>{$t("study.anki.stats.by_notetype")}</h2>
         </header>
         <table class="nt-table">
           <thead>
             <tr>
-              <th>Modelo</th>
-              <th class="num">Cards</th>
-              <th class="num">Average interval (d)</th>
+              <th>{$t("study.anki.stats.th_notetype")}</th>
+              <th class="num">{$t("study.anki.stats.th_cards")}</th>
+              <th class="num">{$t("study.anki.stats.th_avg_interval")}</th>
             </tr>
           </thead>
           <tbody>
@@ -284,9 +285,9 @@
   })()}
   {@const max = filled.reduce((m, r) => (r.count > m ? r.count : m), 0)}
   {#if max === 0}
-    <p class="muted small">No cards scheduled.</p>
+    <p class="muted small">Nenhum card programado.</p>
   {:else}
-    <div class="vbar" role="img" aria-label="Card distribution per day">
+    <div class="vbar" role="img" aria-label={$t("study.anki.stats.future_aria")}>
       {#each filled as f (f.day)}
         {@const h = max === 0 ? 0 : (f.count / max) * 100}
         <span
@@ -308,7 +309,7 @@
 
 {#snippet retentionChart(rows: RetentionEntry[])}
   {#if rows.length < 2}
-    <p class="muted small">At least 2 days with reviews required.</p>
+    <p class="muted small">{$t("study.anki.stats.min_days")}</p>
   {:else}
     {@const w = 360}
     {@const h = 120}

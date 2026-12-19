@@ -1,5 +1,6 @@
 <script lang="ts">
   import { studyPlayerSeekHeatmap, type SeekHeatmap } from "$lib/study-bridge";
+  import { t } from "$lib/i18n";
 
   type Props = {
     lessonId: number;
@@ -41,16 +42,16 @@
 </script>
 
 {#if !loading && !error && showPanel && heatmap}
-  <section class="heat" aria-label="Seek analysis for this lesson">
+  <section class="heat" aria-label={$t("study.player.seek_analysis")}>
     <header class="head">
-      <span class="eyebrow">Analysis</span>
-      <h3>Rewind distribution</h3>
-      <span class="count">{heatmap.total_seeks} seeks</span>
+      <span class="eyebrow">{$t("study.player.seek_eyebrow")}</span>
+      <h3>{$t("study.player.seek_dist_title")}</h3>
+      <span class="count">{$t("study.player.seek_count", { count: heatmap.total_seeks })}</span>
     </header>
     <p class="hint">
-      Each bar represents 10 seconds. Tall bars show where you (or others) rewound most — probably a harder section.
+      {$t("study.player.seek_dist_hint")}
     </p>
-    <div class="track" role="img" aria-label="Seek heatmap">
+    <div class="track" role="img" aria-label="Heatmap de seeks">
       <svg viewBox="0 0 {Math.max(heatmap.buckets.length, 1)} 40" preserveAspectRatio="none" width="100%" height="40">
         {#each heatmap.buckets as v, i (i)}
           {@const ratio = maxBucket > 0 ? v / maxBucket : 0}

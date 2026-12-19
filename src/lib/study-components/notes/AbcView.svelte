@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { t } from "$lib/i18n";
 
   type Props = {
     source: string;
@@ -132,7 +133,7 @@
       type="button"
       class="abc-toggle"
       onclick={toggleMode}
-      title={mode === "render" ? "Edit source" : "Back to score"}
+      title={mode === "render" ? $t("study.notes.nb.edit_source") : $t("study.notes.nb.back_to_score")}
     >
       {mode === "render" ? "‹/›" : "▶"}
     </button>
@@ -146,17 +147,17 @@
       onblur={onSourceBlur}
       spellcheck="false"
       rows={Math.max(6, editingValue.split("\n").length)}
-      aria-label="Score source (ABC notation)"
+      aria-label={$t("study.notes.nb.abc_source_aria")}
     ></textarea>
   {:else if renderState.kind === "idle"}
-    <p class="abc-state">No source. Click ‹/› to edit.</p>
+    <p class="abc-state">Sem source. Clique em ‹/› para editar.</p>
   {:else if renderState.kind === "loading"}
     <p class="abc-state">renderizando…</p>
   {:else if renderState.kind === "error"}
     <div class="abc-error">
       <p class="abc-error-msg">erro: {renderState.message}</p>
       <button type="button" class="abc-edit-btn" onclick={toggleMode}
-        >Edit source</button>
+        >{$t("study.notes.nb.edit_source")}</button>
     </div>
   {/if}
 

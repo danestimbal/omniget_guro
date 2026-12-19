@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
   import ConfirmDialog from "$lib/study-components/ConfirmDialog.svelte";
@@ -141,28 +142,28 @@
     };
   }
 
-  const stockOptions: { value: StockKind; label: string; hint: string }[] = [
+  const stockOptions = $derived.by((): { value: StockKind; label: string; hint: string }[] => [
     {
       value: "basic",
-      label: "Basic",
-      hint: "Simple front/back — 1 card per note",
+      label: $t("study.anki.notetypes.stock_basic"),
+      hint: "Front/Back simples — 1 card por nota",
     },
     {
       value: "basic_and_reversed",
-      label: "Basic + reversed",
-      hint: "Front↔Back makes 2 cards per note",
+      label: $t("study.anki.notetypes.stock_basic_rev"),
+      hint: "Front↔Back gera 2 cards por nota",
     },
     {
       value: "basic_optional_reversed",
-      label: "Basic (optional reversed)",
-      hint: "Reverse only if the 'Add Reverse' field is filled",
+      label: $t("study.anki.notetypes.stock_basic_opt"),
+      hint: $t("study.anki.notetypes.stock_basic_opt_hint"),
     },
     {
       value: "cloze",
-      label: "Cloze",
-      hint: "Use {{c1::texto}} para gerar 1 card por lacuna",
+      label: $t("study.anki.notetypes.stock_cloze"),
+      hint: $t("study.anki.notetypes.stock_cloze_hint", { ex: "{{c1::texto}}" }),
     },
-  ];
+  ]);
 
   function showToast(kind: "ok" | "err", msg: string) {
     toast = { kind, msg };
@@ -281,7 +282,7 @@
   function addTemplate() {
     if (!draft) return;
     if (draft.config.kind === "cloze") {
-      showToast("err", "Cloze note types have 1 fixed template");
+      showToast("err", $t("study.anki.notetypes.cloze_fixed_toast"));
       return;
     }
     const ord = nextOrd(draft.templates);
@@ -325,7 +326,7 @@
         { notetype: draft },
       );
       saveSummary = summary;
-      showToast("ok", "Note type updated");
+      showToast("ok", "Modelo atualizado");
       const id = draft.id;
       editMode = false;
       draft = null;
@@ -357,7 +358,7 @@
         args,
       );
       cloneOpen = false;
-      showToast("ok", "Note type cloned");
+      showToast("ok", "Modelo clonado");
       await loadList();
       await selectNotetype(r.id);
     } catch (e) {
@@ -385,7 +386,7 @@
         args,
       );
       createOpen = false;
-      showToast("ok", "Note type created");
+      showToast("ok", "Modelo criado");
       await loadList();
       await selectNotetype(r.id);
     } catch (e) {
@@ -409,7 +410,7 @@
         id: target.id,
       });
       if (selected?.id === target.id) deselect();
-      showToast("ok", `"${target.name}" removed`);
+      showToast("ok", `"${target.name}" removido`);
       await loadList();
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
@@ -432,9 +433,9 @@
 </script>
 
 <section class="study-page">
-  <PageHero title="Note types" subtitle="Note types in the collection">
+  <PageHero title={$t("study.anki.notetypes.title")} subtitle={$t("study.anki.notetypes.subtitle")}>
     {#snippet actions()}
-      <button class="btn primary" onclick={openCreate}>+ New note type</button>
+      <button class="btn primary" onclick={openCreate}>+ $t("study.anki.notetypes.new_model")</button>
     {/snippet}
   </PageHero>
 
@@ -445,23 +446,23 @@
   {/if}
 
   {#if loading}
-    <div class="state">Loading note types…</div>
+    <div class="state">{$t("study.anki.notetypes.loading")}</div>
   {:else if error}
     <div class="state err">{error}</div>
-    <button class="btn ghost" onclick={loadList}>Try again</button>
+    <button class="btn ghost" onclick={loadList}>{$t("study.anki.settings.try_again")}</button>
   {:else if summaries.length === 0}
     <div class="empty">
-      <h3>No note types yet</h3>
+      <h3>{$t("study.anki.notetypes.empty_title")}</h3>
       <p>
-        Create a note type from a stock type to start adding notes.
+        {$t("study.anki.notetypes.empty_desc")}
       </p>
       <button class="btn primary" onclick={openCreate}>
-        Create first note type
+        {$t("study.anki.notetypes.create_first")}
       </button>
     </div>
   {:else}
     <div class="grid">
-      <ul class="list" aria-label="Note type list">
+      <ul class="list" aria-label={$t("study.anki.notetypes.list_aria")}>
         {#each summaries as s (s.id)}
           <li>
             <button
@@ -471,14 +472,14 @@
             >
               <div class="row-name">
                 <span class="badge" class:cloze={s.kind === "cloze"}>
-                  {s.kind === "cloze" ? "Cloze" : "Normal"}
+                  {s.kind === "cloze" ? $t("study.anki.notetypes.kind_cloze") : $t("study.anki.notetypes.kind_normal")}
                 </span>
                 <span class="row-title">{s.name}</span>
               </div>
               <div class="row-meta">
-                <span>{s.field_count} fields</span>
+                <span>{$t("study.anki.notetypes.fields_count", { count: s.field_count })}</span>
                 <span>·</span>
-                <span>{s.template_count} templates</span>
+                <span>{$t("study.anki.notetypes.templates_count", { count: s.template_count })}</span>
               </div>
             </button>
           </li>
@@ -487,10 +488,10 @@
 
       <div class="detail" aria-live="polite">
         {#if detailLoading}
-          <div class="state">Loading details…</div>
+          <div class="state">{$t("study.anki.notetypes.loading_details")}</div>
         {:else if !selected}
           <div class="placeholder">
-            <p>Selecione um modelo na lista pra ver fields, templates e CSS.</p>
+            <p>{$t("study.anki.notetypes.select_hint")}</p>
           </div>
         {:else}
           <header class="detail-head">
@@ -500,7 +501,7 @@
                   class="title-input"
                   type="text"
                   bind:value={draft.name}
-                  aria-label="Note type name"
+                  aria-label={$t("study.anki.notetypes.name_aria")}
                 />
               {:else}
                 <h3>{selected.name}</h3>
@@ -509,7 +510,7 @@
                 {selected.config.kind === "cloze" ? "Cloze" : "Normal"}
                 · {selected.fields.length} fields
                 · {selected.templates.length} templates
-                · updated on {formatDate(selected.mtime_secs)}
+                · {$t("study.anki.notetypes.updated_at", { when: formatDate(selected.mtime_secs) })}
               </p>
             </div>
             <div class="detail-actions">
@@ -519,18 +520,18 @@
                   onclick={cancelEdit}
                   disabled={saving}
                 >
-                  Cancel
+                  {$t("study.common.cancel")}
                 </button>
                 <button
                   class="btn primary"
                   onclick={saveDraft}
                   disabled={saving}
                 >
-                  {saving ? "Saving…" : "Save"}
+                  {saving ? $t("study.common.saving") : $t("study.common.save")}
                 </button>
               {:else}
-                <button class="btn ghost" onclick={openClone}>Clone</button>
-                <button class="btn ghost" onclick={startEdit}>Edit</button>
+                <button class="btn ghost" onclick={openClone}>{$t("study.anki.notetypes.clone")}</button>
+                <button class="btn ghost" onclick={startEdit}>{$t("study.anki.notetypes.edit")}</button>
                 <button
                   class="btn ghost danger"
                   onclick={() =>
@@ -543,7 +544,7 @@
                       mtime_secs: selected!.mtime_secs,
                     })}
                 >
-                  Delete
+                  {$t("study.common.delete")}
                 </button>
               {/if}
             </div>
@@ -552,44 +553,42 @@
           {#if editMode && selectedNoteCount !== null && selectedNoteCount > 0}
             <div class="info-banner warn">
               <strong>{selectedNoteCount}</strong>
-              {selectedNoteCount === 1 ? "note uses" : "notes use"} this note type.
-              Adding/removing fields or templates regenerates cards and adjusts
-              existing notes. Tags, scheduling and reviews stay intact.
+              {$t("study.anki.notetypes.edit_warn", { count: selectedNoteCount })}
             </div>
           {:else if !editMode && selectedNoteCount !== null && selectedNoteCount > 0}
             <div class="info-banner">
               <strong>{selectedNoteCount}</strong>
-              {selectedNoteCount === 1 ? "note uses" : "notes use"} this note type.
+              {$t("study.anki.notetypes.notes_use", { count: selectedNoteCount })}
             </div>
           {:else}
             <div class="info-banner subtle">
-              No notes use this note type yet.
+              {$t("study.anki.notetypes.no_notes_yet")}
             </div>
           {/if}
 
           {#if saveSummary}
             <div class="info-banner ok">
-              Salvo:
+              {$t("study.anki.notetypes.saved_summary")}
               {#if saveSummary.fields_added}
-                +{saveSummary.fields_added} {saveSummary.fields_added === 1 ? "field" : "fields"}
+                {$t("study.anki.notetypes.fields_added", { count: saveSummary.fields_added })}
               {/if}
               {#if saveSummary.fields_removed}
-                · −{saveSummary.fields_removed} {saveSummary.fields_removed === 1 ? "field" : "fields"}
+                {$t("study.anki.notetypes.fields_removed", { count: saveSummary.fields_removed })}
               {/if}
               {#if saveSummary.templates_added}
-                · +{saveSummary.templates_added} {saveSummary.templates_added === 1 ? "template" : "templates"}
+                {$t("study.anki.notetypes.templates_added", { count: saveSummary.templates_added })}
               {/if}
               {#if saveSummary.templates_removed}
-                · −{saveSummary.templates_removed} {saveSummary.templates_removed === 1 ? "template" : "templates"}
+                {$t("study.anki.notetypes.templates_removed", { count: saveSummary.templates_removed })}
               {/if}
               {#if saveSummary.cards_added}
-                · +{saveSummary.cards_added} {saveSummary.cards_added === 1 ? "card" : "cards"}
+                {$t("study.anki.notetypes.cards_added", { count: saveSummary.cards_added })}
               {/if}
               {#if saveSummary.cards_removed}
-                · −{saveSummary.cards_removed} {saveSummary.cards_removed === 1 ? "card" : "cards"}
+                {$t("study.anki.notetypes.cards_removed", { count: saveSummary.cards_removed })}
               {/if}
               {#if saveSummary.notes_rewritten}
-                · {saveSummary.notes_rewritten} {saveSummary.notes_rewritten === 1 ? "nota ajustada" : "notas ajustadas"}
+                · {$t("study.anki.notetypes.notes_adjusted", { count: saveSummary.notes_rewritten })}
               {/if}
             </div>
           {/if}
@@ -597,17 +596,17 @@
           {#if editMode && draft}
             <section class="block">
               <header class="block-head">
-                <h4>Fields</h4>
+                <h4>{$t("study.anki.notetypes.fields_title")}</h4>
                 <button
                   class="btn ghost small"
                   onclick={addField}
                   disabled={saving}
                 >
-                  + Add field
+                  + {$t("study.anki.notetypes.add_field")}
                 </button>
               </header>
               <label class="lbl inline">
-                <span>Sort field</span>
+                <span>{$t("study.anki.notetypes.sort_field")}</span>
                 <select
                   bind:value={draft.config.sort_field_idx}
                   disabled={saving}
@@ -624,7 +623,7 @@
                     <input
                       type="text"
                       bind:value={f.name}
-                      placeholder="Field name"
+                      placeholder={$t("study.anki.notetypes.field_name_placeholder")}
                       disabled={saving}
                     />
                     <span class="flags">
@@ -656,7 +655,7 @@
                     <div class="row-actions">
                       <button
                         class="iconbtn"
-                        title="Move up"
+                        title={$t("study.anki.notetypes.move_up")}
                         onclick={() => moveField(f.ord, -1)}
                         disabled={saving}
                       >
@@ -664,7 +663,7 @@
                       </button>
                       <button
                         class="iconbtn"
-                        title="Move down"
+                        title={$t("study.anki.notetypes.move_down")}
                         onclick={() => moveField(f.ord, 1)}
                         disabled={saving}
                       >
@@ -672,7 +671,7 @@
                       </button>
                       <button
                         class="iconbtn danger"
-                        title="Remove"
+                        title={$t("study.common.delete")}
                         onclick={() => removeField(f.ord)}
                         disabled={saving || f.config.prevent_deletion}
                       >
@@ -686,56 +685,56 @@
 
             <section class="block">
               <header class="block-head">
-                <h4>Templates</h4>
+                <h4>{$t("study.anki.notetypes.templates_title")}</h4>
                 {#if draft.config.kind !== "cloze"}
                   <button
                     class="btn ghost small"
                     onclick={addTemplate}
                     disabled={saving}
                   >
-                    + Add template
+                    + {$t("study.anki.notetypes.add_template")}
                   </button>
                 {/if}
               </header>
               {#if draft.templates.length > 1}
                 <div class="tpl-tabs" role="tablist">
-                  {#each draft.templates as t (t.ord)}
+                  {#each draft.templates as tpl (tpl.ord)}
                     <button
                       role="tab"
-                      aria-selected={activeTemplateOrd === t.ord}
-                      class:active={activeTemplateOrd === t.ord}
-                      onclick={() => (activeTemplateOrd = t.ord)}
+                      aria-selected={activeTemplateOrd === tpl.ord}
+                      class:active={activeTemplateOrd === tpl.ord}
+                      onclick={() => (activeTemplateOrd = tpl.ord)}
                     >
-                      {t.name}
+                      {tpl.name}
                     </button>
                   {/each}
                 </div>
               {/if}
-              {#each draft.templates as t (t.ord)}
-                {#if t.ord === activeTemplateOrd || draft.templates.length === 1}
+              {#each draft.templates as tpl (tpl.ord)}
+                {#if tpl.ord === activeTemplateOrd || draft.templates.length === 1}
                   <div class="tpl-edit">
                     <label class="lbl">
-                      <span>Name</span>
+                      <span>{$t("study.anki.notetypes.name_label")}</span>
                       <input
                         type="text"
-                        bind:value={t.name}
+                        bind:value={tpl.name}
                         disabled={saving}
                       />
                     </label>
                     <div class="tpl-pane">
                       <div class="tpl-col">
-                        <span class="tpl-label">Front (Q)</span>
+                        <span class="tpl-label">{$t("study.anki.notetypes.front_q")}</span>
                         <textarea
-                          bind:value={t.config.q_format}
+                          bind:value={tpl.config.q_format}
                           rows="8"
                           spellcheck="false"
                           disabled={saving}
                         ></textarea>
                       </div>
                       <div class="tpl-col">
-                        <span class="tpl-label">Back (A)</span>
+                        <span class="tpl-label">{$t("study.anki.notetypes.back_a")}</span>
                         <textarea
-                          bind:value={t.config.a_format}
+                          bind:value={tpl.config.a_format}
                           rows="8"
                           spellcheck="false"
                           disabled={saving}
@@ -745,10 +744,10 @@
                     {#if draft.templates.length > 1}
                       <button
                         class="btn ghost danger small"
-                        onclick={() => removeTemplate(t.ord)}
+                        onclick={() => removeTemplate(tpl.ord)}
                         disabled={saving}
                       >
-                        Remove this template
+                        {$t("study.anki.notetypes.remove_this_template")}
                       </button>
                     {/if}
                   </div>
@@ -757,7 +756,7 @@
             </section>
 
             <section class="block">
-              <h4>CSS global</h4>
+              <h4>{$t("study.anki.notetypes.css_global")}</h4>
               <textarea
                 class="css-edit"
                 bind:value={draft.config.css}
@@ -768,9 +767,9 @@
             </section>
           {:else}
             <section class="block">
-              <h4>Fields</h4>
+              <h4>{$t("study.anki.notetypes.fields_title")}</h4>
               <p class="hint">
-                Sort field: <code>{sortFieldName}</code>
+                {$t("study.anki.notetypes.sort_field_is")} <code>{sortFieldName}</code>
               </p>
               <ol class="fields">
                 {#each selected.fields as f (f.ord)}
@@ -787,7 +786,7 @@
                         <span class="chip">no-search</span>
                       {/if}
                       {#if f.config.prevent_deletion}
-                        <span class="chip locked">protegido</span>
+                        <span class="chip locked">{$t("study.anki.notetypes.protected")}</span>
                       {/if}
                     </span>
                     {#if f.config.description}
@@ -799,17 +798,17 @@
             </section>
 
             <section class="block">
-              <h4>Templates</h4>
+              <h4>{$t("study.anki.notetypes.templates_title")}</h4>
               {#if selected.templates.length > 1}
                 <div class="tpl-tabs" role="tablist">
-                  {#each selected.templates as t (t.ord)}
+                  {#each selected.templates as tpl (tpl.ord)}
                     <button
                       role="tab"
-                      aria-selected={activeTemplateOrd === t.ord}
-                      class:active={activeTemplateOrd === t.ord}
-                      onclick={() => (activeTemplateOrd = t.ord)}
+                      aria-selected={activeTemplateOrd === tpl.ord}
+                      class:active={activeTemplateOrd === tpl.ord}
+                      onclick={() => (activeTemplateOrd = tpl.ord)}
                     >
-                      {t.name}
+                      {tpl.name}
                     </button>
                   {/each}
                 </div>
@@ -818,11 +817,11 @@
               {#if activeTemplate}
                 <div class="tpl-pane">
                   <div class="tpl-col">
-                    <span class="tpl-label">Front (Q)</span>
+                    <span class="tpl-label">{$t("study.anki.notetypes.front_q")}</span>
                     <pre>{activeTemplate.config.q_format}</pre>
                   </div>
                   <div class="tpl-col">
-                    <span class="tpl-label">Back (A)</span>
+                    <span class="tpl-label">{$t("study.anki.notetypes.back_a")}</span>
                     <pre>{activeTemplate.config.a_format}</pre>
                   </div>
                 </div>
@@ -830,18 +829,18 @@
             </section>
 
             <section class="block">
-              <h4>CSS global</h4>
-              <pre class="css">{selected.config.css || "/* sem CSS */"}</pre>
+              <h4>{$t("study.anki.notetypes.css_global")}</h4>
+              <pre class="css">{selected.config.css || $t("study.anki.notetypes.no_css")}</pre>
             </section>
 
             {#if selected.config.kind === "cloze"}
               <section class="block">
-                <h4>Cloze</h4>
+                <h4>{$t("study.anki.notetypes.cloze_title")}</h4>
                 <p class="hint">
-                  Cloze note types make 1 card for each
+                  {$t("study.anki.notetypes.cloze_hint_a")}
                   <code>{"{{c1::…}}"}</code>,
-                  <code>{"{{c2::…}}"}</code> etc. in the field. Use
-                  <code>{"{{c1::text::hint}}"}</code> to include a hint.
+                  <code>{"{{c2::…}}"}</code> {$t("study.anki.notetypes.cloze_hint_b")}
+                  <code>{"{{c1::dica::pista}}"}</code> {$t("study.anki.notetypes.cloze_hint_c")}
                 </p>
               </section>
             {/if}
@@ -861,19 +860,19 @@
     }}
   >
     <div class="modal" role="dialog" aria-modal="true">
-      <h3>New note type</h3>
+      <h3>{$t("study.anki.notetypes.new_model_title")}</h3>
 
       <label class="lbl">
-        <span>Name (optional)</span>
+        <span>{$t("study.anki.notetypes.name_optional")}</span>
         <input
           type="text"
-          placeholder="e.g. English vocabulary"
+          placeholder={$t("study.anki.notetypes.name_placeholder")}
           bind:value={createName}
         />
       </label>
 
       <fieldset class="stocks">
-        <legend>Stock type</legend>
+        <legend>{$t("study.anki.notetypes.stock_type")}</legend>
         {#each stockOptions as opt (opt.value)}
           <label class="stock" class:active={createKind === opt.value}>
             <input
@@ -897,10 +896,10 @@
           onclick={() => (createOpen = false)}
           disabled={creating}
         >
-          Cancel
+          {$t("study.common.cancel")}
         </button>
         <button class="btn primary" onclick={doCreate} disabled={creating}>
-          {creating ? "Creating…" : "Create note type"}
+          {creating ? $t("study.notes.creating") : $t("study.anki.notetypes.create_model")}
         </button>
       </footer>
     </div>
@@ -909,11 +908,11 @@
 
 <ConfirmDialog
   bind:open={confirmOpen}
-  title="Delete note type"
+  title={$t("study.anki.notetypes.delete_title")}
   message={pendingDelete
-    ? `"${pendingDelete.name}" will be removed. Associated cards and notes will also be deleted. This action cannot be undone.`
+    ? $t("study.anki.notetypes.delete_confirm", { name: pendingDelete.name })
     : ""}
-  confirmLabel="Delete"
+  confirmLabel={$t("study.common.delete")}
   variant="danger"
   onConfirm={confirmDelete}
 />
@@ -927,13 +926,12 @@
     }}
   >
     <div class="modal" role="dialog" aria-modal="true">
-      <h3>Clone note type</h3>
+      <h3>{$t("study.anki.notetypes.clone_title")}</h3>
       <p class="hint">
-        Creates a new independent note type with identical fields, templates and CSS.
-        Existing notes are not copied.
+        {$t("study.anki.notetypes.clone_desc")}
       </p>
       <label class="lbl">
-        <span>Clone name</span>
+        <span>{$t("study.anki.notetypes.clone_name")}</span>
         <input type="text" bind:value={cloneName} disabled={cloning} />
       </label>
       <footer class="modal-foot">
@@ -942,10 +940,10 @@
           onclick={() => (cloneOpen = false)}
           disabled={cloning}
         >
-          Cancel
+          Cancelar
         </button>
         <button class="btn primary" onclick={doClone} disabled={cloning}>
-          {cloning ? "Cloning…" : "Clonar"}
+          {cloning ? $t("study.anki.notetypes.cloning") : $t("study.anki.notetypes.clone")}
         </button>
       </footer>
     </div>

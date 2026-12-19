@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
 
@@ -228,7 +229,7 @@
         setGlobal("estTimes", showIntervalsOnButtons),
         setGlobal("lrnLearnAhead", learnAheadSecs),
       ]);
-      showToast("ok", "Study preferences saved");
+      showToast("ok", $t("study.anki.settings.toast_prefs_saved"));
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -263,7 +264,7 @@
         config: updated,
       });
       defaultDeckCfg = updated;
-      showToast("ok", "Deck defaults updated");
+      showToast("ok", $t("study.anki.settings.toast_deck_saved"));
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -293,7 +294,7 @@
         "study",
         "study:anki:backup:create",
       );
-      showToast("ok", `Backup created · ${formatBytes(r.bytes)}`);
+      showToast("ok", `Backup criado · ${formatBytes(r.bytes)}`);
       await loadBackups();
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
@@ -311,7 +312,7 @@
         { sourcePath: path },
       );
       verifyCache = { ...verifyCache, [path]: report };
-      showToast(report.ok ? "ok" : "err", report.ok ? "Backup intact" : "Backup has problems");
+      showToast(report.ok ? "ok" : "err", report.ok ? $t("study.anki.settings.toast_backup_ok") : $t("study.anki.settings.toast_backup_bad"));
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -332,7 +333,7 @@
         "study:anki:backup:restore",
         { sourcePath: restoreTargetPath },
       );
-      showToast("ok", "Collection restored");
+      showToast("ok", $t("study.anki.settings.toast_restored"));
       restoreTargetPath = null;
       await loadBackups();
     } catch (e) {
@@ -352,11 +353,11 @@
         { keep },
       );
       if (r.removed === 0) {
-        showToast("ok", "No old backups to remove");
+        showToast("ok", $t("study.anki.settings.toast_no_old"));
       } else {
         showToast(
           "ok",
-          r.removed === 1 ? "1 backup removed" : `${r.removed} backups removed`,
+          r.removed === 1 ? $t("study.anki.settings.toast_removed_one") : $t("study.anki.settings.toast_removed_many", { count: r.removed }),
         );
         await loadBackups();
       }
@@ -394,7 +395,7 @@
         "study:anki:config:get_global",
         { key },
       );
-      rawValue = v == null ? "(not found)" : JSON.stringify(v, null, 2);
+      rawValue = v == null ? $t("study.anki.settings.not_found") : JSON.stringify(v, null, 2);
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
       rawValue = null;
@@ -432,8 +433,8 @@
 
 <section class="study-page">
   <PageHero
-    title="Settings"
-    subtitle="Default behavior of the Anki client"
+    title={$t("study.anki.settings.title")}
+    subtitle={$t("study.anki.settings.subtitle")}
   />
 
   {#if toast}
@@ -443,10 +444,10 @@
   {/if}
 
   {#if loading}
-    <div class="state">Loading preferences…</div>
+    <div class="state">{$t("study.anki.settings.loading_prefs")}</div>
   {:else if error}
     <div class="state err">{error}</div>
-    <button class="btn ghost" onclick={load}>Try again</button>
+    <button class="btn ghost" onclick={load}>{$t("study.anki.settings.try_again")}</button>
   {:else}
     <div class="sections">
       <section class="card" class:open={openSection === "scheduler"}>
@@ -457,9 +458,9 @@
           aria-expanded={openSection === "scheduler"}
         >
           <div class="head-left">
-            <h3>Study</h3>
+            <h3>{$t("study.anki.settings.sec_study")}</h3>
             <span class="head-sub">
-              Scheduler version, counts, shortcuts
+              {$t("study.anki.settings.sec_study_sub")}
             </span>
           </div>
           <span class="chev" aria-hidden="true">›</span>
@@ -469,20 +470,20 @@
           <div class="card-body">
             <div class="field">
               <label for="schedver">
-                Scheduler version
-                <span class="hint">v3 is recommended (FSRS-5)</span>
+                {$t("study.anki.settings.schedver")}
+                <span class="hint">{$t("study.anki.settings.schedver_hint")}</span>
               </label>
               <select id="schedver" bind:value={schedulerVer}>
-                <option value="v1">v1 (legacy)</option>
-                <option value="v2">v2 (legacy)</option>
-                <option value="v3">v3 (current)</option>
+                <option value="v1">{$t("study.anki.settings.sched_v1_legacy")}</option>
+                <option value="v2">{$t("study.anki.settings.sched_v2_legacy")}</option>
+                <option value="v3">{$t("study.anki.settings.sched_v3_current")}</option>
               </select>
             </div>
 
             <div class="row">
               <div class="field">
                 <label for="learnahead">
-                  Learn-ahead time <span class="hint">sec</span>
+                  {$t("study.anki.settings.learn_ahead")} <span class="hint">{$t("study.anki.settings.unit_secs")}</span>
                 </label>
                 <input
                   id="learnahead"
@@ -490,12 +491,12 @@
                   min="0"
                   bind:value={learnAheadSecs}
                 />
-                <span class="default">default: 1200</span>
+                <span class="default">{$t("study.anki.settings.default_val", { value: "1200" })}</span>
               </div>
 
               <div class="field">
                 <label for="collapse">
-                  Collapse study time <span class="hint">sec</span>
+                  {$t("study.anki.settings.collapse_time")} <span class="hint">{$t("study.anki.settings.unit_secs")}</span>
                 </label>
                 <input
                   id="collapse"
@@ -503,14 +504,14 @@
                   min="0"
                   bind:value={collapseTime}
                 />
-                <span class="default">default: 1200</span>
+                <span class="default">{$t("study.anki.settings.default_val", { value: "1200" })}</span>
               </div>
             </div>
 
             <div class="field">
-              <label for="timelim">
-                Session time limit <span class="hint">sec, 0 disables</span>
-              </label>
+                <label for="timelim">
+                  {$t("study.anki.settings.time_limit")} <span class="hint">{$t("study.anki.settings.time_limit_hint")}</span>
+                </label>
               <input
                 id="timelim"
                 type="number"
@@ -521,11 +522,11 @@
 
             <label class="check">
               <input type="checkbox" bind:checked={showRemainingDueCounts} />
-              <span>Show remaining card counts</span>
+              <span>{$t("study.anki.settings.show_remaining")}</span>
             </label>
             <label class="check">
               <input type="checkbox" bind:checked={showIntervalsOnButtons} />
-              <span>Show upcoming intervals on the rating buttons</span>
+              <span>{$t("study.anki.settings.show_intervals")}</span>
             </label>
 
             <div class="actions">
@@ -534,7 +535,7 @@
                 onclick={saveScheduler}
                 disabled={saving === "scheduler"}
               >
-                {saving === "scheduler" ? "Saving…" : "Save"}
+                {saving === "scheduler" ? $t("study.common.saving") : $t("study.common.save")}
               </button>
             </div>
           </div>
@@ -549,9 +550,9 @@
           aria-expanded={openSection === "deck"}
         >
           <div class="head-left">
-            <h3>Deck defaults</h3>
+            <h3>{$t("study.anki.settings.sec_deck")}</h3>
             <span class="head-sub">
-              Limites diários, FSRS, learning steps, leeches
+              {$t("study.anki.settings.sec_deck_sub")}
             </span>
           </div>
           <span class="chev" aria-hidden="true">›</span>
@@ -560,18 +561,17 @@
         {#if openSection === "deck" && defaultDeckCfg}
           <div class="card-body">
             <p class="lede">
-              Esses valores se aplicam ao deck "Default" e a qualquer deck que
-              compartilhe esta configuração.
+              {$t("study.anki.settings.deck_lede")}
               {#if deckConfigs.length > 1}
-                Para presets adicionais, abra cada deck em
-                <a href="/study/anki/decks" class="inline-link">Decks</a>.
+                {$t("study.anki.settings.deck_lede_presets")}
+                <a href="/study/anki/decks" class="inline-link">{$t("study.hub.anki")}</a>.
               {/if}
             </p>
 
             <div class="row">
               <div class="field">
                 <label for="newperday">
-                  Novos cards por dia
+                  {$t("study.anki.settings.new_per_day")}
                 </label>
                 <input
                   id="newperday"
@@ -579,12 +579,12 @@
                   min="0"
                   bind:value={dailyNewLimit}
                 />
-                <span class="default">default: 20</span>
+                <span class="default">{$t("study.anki.settings.default_val", { value: "20" })}</span>
               </div>
 
               <div class="field">
                 <label for="revperday">
-                  Revisões por dia
+                  {$t("study.anki.settings.rev_per_day")}
                 </label>
                 <input
                   id="revperday"
@@ -592,13 +592,13 @@
                   min="0"
                   bind:value={dailyReviewLimit}
                 />
-                <span class="default">default: 200</span>
+                <span class="default">{$t("study.anki.settings.default_val", { value: "200" })}</span>
               </div>
             </div>
 
             <div class="field">
               <label for="retention">
-                Desired retention (FSRS) <span class="hint">0.7 to 0.99</span>
+                {$t("study.anki.settings.retention")} <span class="hint">{$t("study.anki.settings.retention_hint")}</span>
               </label>
               <input
                 id="retention"
@@ -609,32 +609,32 @@
                 bind:value={desiredRetention}
               />
               <span class="default">
-                default: 0.90 — higher means more reviews
+                {$t("study.anki.settings.retention_default")}
               </span>
             </div>
 
             <div class="row">
               <div class="field">
                 <label for="learn">
-                  Learning steps <span class="hint">minutes</span>
+                  {$t("study.anki.settings.learn_steps")} <span class="hint">{$t("study.anki.settings.unit_minutes")}</span>
                 </label>
                 <input id="learn" type="text" bind:value={learnStepsRaw} />
-                <span class="default">default: 1 10</span>
+                <span class="default">{$t("study.anki.settings.default_val", { value: "1 10" })}</span>
               </div>
 
               <div class="field">
                 <label for="relearn">
-                  Relearning steps <span class="hint">minutes</span>
+                  {$t("study.anki.settings.relearn_steps")} <span class="hint">{$t("study.anki.settings.unit_minutes")}</span>
                 </label>
                 <input id="relearn" type="text" bind:value={relearnStepsRaw} />
-                <span class="default">default: 10</span>
+                <span class="default">{$t("study.anki.settings.default_val", { value: "10" })}</span>
               </div>
             </div>
 
             <div class="row">
               <div class="field">
                 <label for="leech">
-                  Leech threshold <span class="hint">lapses before flagging</span>
+                  {$t("study.anki.settings.leech_threshold")} <span class="hint">{$t("study.anki.settings.leech_hint")}</span>
                 </label>
                 <input
                   id="leech"
@@ -642,42 +642,42 @@
                   min="1"
                   bind:value={leechThreshold}
                 />
-                <span class="default">default: 8</span>
+                <span class="default">{$t("study.anki.settings.default_val", { value: "8" })}</span>
               </div>
 
               <div class="field">
-                <label for="leechact">Action when a card becomes a leech</label>
+                <label for="leechact">{$t("study.anki.settings.leech_action")}</label>
                 <select id="leechact" bind:value={leechAction}>
-                  <option value="tag_only">Add tag only</option>
-                  <option value="suspend">Suspend card</option>
+                  <option value="tag_only">{$t("study.anki.settings.leech_tag_only")}</option>
+                  <option value="suspend">{$t("study.anki.settings.leech_suspend")}</option>
                 </select>
               </div>
             </div>
 
-            <h4 class="subhead">Session behavior</h4>
+            <h4 class="subhead">{$t("study.anki.settings.session_behavior")}</h4>
             <label class="check">
               <input type="checkbox" bind:checked={buryNew} />
-              <span>Bury related new cards until the next day</span>
+              <span>{$t("study.anki.settings.bury_new")}</span>
             </label>
             <label class="check">
               <input type="checkbox" bind:checked={buryReviews} />
-              <span>Bury related reviews until the next day</span>
+              <span>{$t("study.anki.settings.bury_reviews")}</span>
             </label>
             <label class="check">
               <input type="checkbox" bind:checked={buryInterday} />
-              <span>Bury related interday learning</span>
+              <span>{$t("study.anki.settings.bury_interday")}</span>
             </label>
             <label class="check">
               <input type="checkbox" bind:checked={disableAutoplay} />
-              <span>Disable audio/video autoplay</span>
+              <span>{$t("study.anki.settings.disable_autoplay")}</span>
             </label>
             <label class="check">
               <input type="checkbox" bind:checked={showTimer} />
-              <span>Show timer during study</span>
+              <span>{$t("study.anki.settings.show_timer")}</span>
             </label>
             <label class="check">
               <input type="checkbox" bind:checked={stopTimerOnAnswer} />
-              <span>Stop timer when the answer is shown</span>
+              <span>{$t("study.anki.settings.stop_timer_answer")}</span>
             </label>
 
             <div class="actions">
@@ -686,7 +686,7 @@
                 onclick={saveDeckDefaults}
                 disabled={saving === "deck"}
               >
-                {saving === "deck" ? "Saving…" : "Save defaults"}
+                {saving === "deck" ? $t("study.anki.settings.saving") : $t("study.anki.settings.save_deck")}
               </button>
             </div>
           </div>
@@ -701,13 +701,13 @@
           aria-expanded={openSection === "backup"}
         >
           <div class="head-left">
-            <h3>Backup</h3>
+            <h3>{$t("study.anki.settings.sec_backup")}</h3>
             <span class="head-sub">
               {backups.length === 0
-                ? "Manual snapshots of the collection"
+                ? $t("study.anki.settings.backup_sub_none")
                 : backups.length === 1
-                  ? "1 backup salvo"
-                  : `${backups.length} backups salvos`}
+                  ? $t("study.anki.settings.backup_saved_one")
+                  : $t("study.anki.settings.backup_saved_many", { count: backups.length })}
             </span>
           </div>
           <span class="chev" aria-hidden="true">›</span>
@@ -717,25 +717,25 @@
           <div class="card-body">
             <div class="backup-head">
               <p class="lede">
-                Backups ficam em <code>plugin_data_dir/backups/</code>. Restaurar
-                substitui a coleção atual — uma cópia de segurança é feita antes.
+                {$t("study.anki.settings.backup_lede_a")} <code>plugin_data_dir/backups/</code>.
+                {$t("study.anki.settings.backup_lede_b")}
               </p>
               <button
                 class="btn primary"
                 onclick={runBackup}
                 disabled={saving === "backup"}
               >
-                {saving === "backup" ? "Creating…" : "Create backup now"}
+                {saving === "backup" ? $t("study.anki.settings.creating") : $t("study.anki.settings.create_backup_now")}
               </button>
             </div>
 
             {#if backupsLoading}
-              <p class="muted small">Loading…</p>
+              <p class="muted small">{$t("study.anki.settings.loading")}</p>
             {:else if backups.length === 0}
               <div class="empty-backup">
-                <p>No backups yet.</p>
+                <p>{$t("study.anki.settings.no_backups")}</p>
                 <p class="hint">
-                  Create the first one before large imports or schema changes.
+                  {$t("study.anki.settings.no_backups_hint")}
                 </p>
               </div>
             {:else}
@@ -753,7 +753,7 @@
                             class:err={!v.ok}
                             title={v.message}
                           >
-                            {v.ok ? "intact" : "problem"}
+                            {v.ok ? $t("study.anki.settings.verify_ok") : $t("study.anki.settings.verify_bad")}
                           </span>
                         {/if}
                       </div>
@@ -768,14 +768,14 @@
                         onclick={() => verifyBackup(b.path)}
                         disabled={verifyingPath === b.path}
                       >
-                        {verifyingPath === b.path ? "Checking…" : "Check"}
+                        {verifyingPath === b.path ? $t("study.anki.settings.verifying") : $t("study.anki.settings.verify")}
                       </button>
                       <button
                         type="button"
                         class="btn ghost sm"
                         onclick={() => askRestore(b.path)}
                       >
-                        Restaurar
+                        {$t("study.anki.settings.restore")}
                       </button>
                     </div>
                   </li>
@@ -784,7 +784,7 @@
 
               <div class="cleanup-row">
                 <label class="cleanup-label">
-                  Manter os
+                  {$t("study.anki.settings.keep_latest_a")}
                   <input
                     type="number"
                     min="0"
@@ -792,14 +792,14 @@
                     class="cleanup-keep"
                     bind:value={cleanupKeep}
                   />
-                  mais recentes
+                  {$t("study.anki.settings.keep_latest_b")}
                 </label>
                 <button
                   class="btn ghost sm"
                   onclick={runCleanup}
                   disabled={cleanupBusy || backups.length <= cleanupKeep}
                 >
-                  {cleanupBusy ? "Cleaning…" : "Delete old"}
+                  {cleanupBusy ? $t("study.anki.settings.cleaning") : $t("study.anki.settings.clean_old")}
                 </button>
               </div>
             {/if}
@@ -815,8 +815,8 @@
           aria-expanded={openSection === "advanced"}
         >
           <div class="head-left">
-            <h3>Advanced</h3>
-            <span class="head-sub">Estado interno, debug</span>
+            <h3>{$t("study.anki.settings.sec_advanced")}</h3>
+            <span class="head-sub">{$t("study.anki.settings.sec_advanced_sub")}</span>
           </div>
           <span class="chev" aria-hidden="true">›</span>
         </button>
@@ -824,38 +824,38 @@
         {#if openSection === "advanced"}
           <div class="card-body">
             <dl class="kv">
-              <dt>Next new-card position</dt>
+              <dt>{$t("study.anki.settings.next_new_pos")}</dt>
               <dd>{nextNewCardPos}</dd>
-              <dt>Last unbury</dt>
+              <dt>{$t("study.anki.settings.last_unbury")}</dt>
               <dd>
                 {lastUnburied > 0
                   ? new Date(lastUnburied * 1000).toLocaleString()
                   : "—"}
               </dd>
-              <dt>Deck presets</dt>
+              <dt>{$t("study.anki.settings.deck_presets")}</dt>
               <dd>
-                {deckConfigs.length} cadastrados ({deckConfigs.reduce(
-                  (s, c) => s + c.use_count,
-                  0,
-                )} decks usando)
+                {$t("study.anki.settings.presets_registered", {
+                  count: deckConfigs.length,
+                  decks: deckConfigs.reduce((s, c) => s + c.use_count, 0),
+                })}
               </dd>
             </dl>
 
             <details class="raw">
-              <summary>Raw global config (col.conf)</summary>
+              <summary>{$t("study.anki.settings.raw_conf")}</summary>
               <pre>{JSON.stringify(globalConf, null, 2)}</pre>
             </details>
 
-            <h4 class="subhead">Inspecionar chave</h4>
+            <h4 class="subhead">{$t("study.anki.settings.inspect_key")}</h4>
             <p class="lede">
-              Reads or deletes a specific key in <code>col.conf</code>. Only use
-              if you know what you are doing.
+              {$t("study.anki.settings.inspect_lede_a")} <code>col.conf</code>
+              {$t("study.anki.settings.inspect_lede_b")}
             </p>
             <div class="raw-row">
               <input
                 type="text"
                 class="raw-input"
-                placeholder="e.g. schedVer"
+                placeholder={$t("study.anki.settings.raw_placeholder")}
                 bind:value={rawKey}
                 onkeydown={(e) => { if (e.key === "Enter") getRawKey(); }}
               />
@@ -865,7 +865,7 @@
                 onclick={getRawKey}
                 disabled={rawBusy || !rawKey.trim()}
               >
-                Read
+                {$t("study.anki.settings.read")}
               </button>
               <button
                 type="button"
@@ -873,7 +873,7 @@
                 onclick={() => (confirmDeleteKeyOpen = true)}
                 disabled={rawBusy || !rawKey.trim()}
               >
-                Delete
+                {$t("study.common.delete")}
               </button>
             </div>
             {#if rawValue !== null}
@@ -901,9 +901,10 @@
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); confirmDeleteKeyOpen = false; } }}
     >
-      <h3>Delete key?</h3>
+      <h3>{$t("study.anki.settings.delete_key_title")}</h3>
       <p class="modal-body">
-        Will delete <code>{rawKey}</code> from <code>col.conf</code>. This can't be undone.
+        {$t("study.anki.settings.delete_key_body")} <code>{rawKey}</code>
+        {$t("study.anki.settings.delete_key_body_b")}
       </p>
       <footer class="modal-foot">
         <button
@@ -911,14 +912,14 @@
           class="btn ghost"
           onclick={() => (confirmDeleteKeyOpen = false)}
         >
-          Cancel
+          {$t("study.common.cancel")}
         </button>
         <button
           type="button"
           class="btn primary danger"
           onclick={deleteRawKey}
         >
-          Delete
+          {$t("study.common.delete")}
         </button>
       </footer>
     </div>
@@ -941,11 +942,11 @@
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); restoreTargetPath = null; } }}
     >
-      <h3 id="restore-title">Restaurar este backup?</h3>
+      <h3 id="restore-title">{$t("study.anki.settings.restore_title")}</h3>
       <p class="modal-body">
-        A coleção atual vai ser substituída pelo conteúdo de
+        {$t("study.anki.settings.restore_body_a")}
         <code>{restoreTargetPath?.split(/[\\/]/).pop()}</code>.
-        Uma cópia de segurança é criada automaticamente antes.
+        {$t("study.anki.settings.restore_body_b")}
       </p>
       <footer class="modal-foot">
         <button
@@ -954,7 +955,7 @@
           onclick={() => (restoreTargetPath = null)}
           disabled={restoring}
         >
-          Cancel
+          {$t("study.common.cancel")}
         </button>
         <button
           type="button"
@@ -962,7 +963,7 @@
           onclick={confirmRestore}
           disabled={restoring}
         >
-          {restoring ? "Restoring…" : "Restore"}
+          {restoring ? $t("study.anki.settings.restoring") : $t("study.anki.settings.restore")}
         </button>
       </footer>
     </div>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { t } from "$lib/i18n";
   import {
     telegramFullChannelInfo,
     telegramSetMute,
@@ -87,7 +88,7 @@
         chatType,
       });
     } catch (e: any) {
-      infoError = typeof e === "string" ? e : (e?.message ?? "Failed to load info");
+      infoError = typeof e === "string" ? e : (e?.message ?? $t("study.telegram.drawer.err_info"));
     } finally {
       infoLoading = false;
     }
@@ -108,7 +109,7 @@
       participants = page.users;
       participantsCount = page.count;
     } catch (e: any) {
-      participantsError = typeof e === "string" ? e : (e?.message ?? "Failed to load members");
+      participantsError = typeof e === "string" ? e : (e?.message ?? $t("study.telegram.drawer.err_members"));
     } finally {
       participantsLoading = false;
     }
@@ -147,9 +148,9 @@
         muteUntil: next ? 0 : -1,
       });
       muted = next;
-      showToast("info", next ? "Silenciado" : "Reativado");
+      showToast("info", next ? $t("study.telegram.drawer.toast_muted") : $t("study.telegram.drawer.toast_unmuted"));
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? $t("study.common.error")));
     }
   }
 
@@ -159,9 +160,9 @@
     try {
       await telegramTogglePin({ chatId: chat.id, chatType, pinned: next });
       pinned = next;
-      showToast("info", next ? "Fixado" : "Desfixado");
+      showToast("info", next ? $t("study.telegram.drawer.toast_pinned") : $t("study.telegram.drawer.toast_unpinned"));
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? $t("study.common.error")));
     }
   }
 
@@ -171,9 +172,9 @@
     try {
       await telegramSetArchived({ chatId: chat.id, chatType, archived: next });
       archived = next;
-      showToast("info", next ? "Arquivado" : "Desarquivado");
+      showToast("info", next ? $t("study.telegram.drawer.toast_archived") : $t("study.telegram.drawer.toast_unarchived"));
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     }
   }
 
@@ -183,9 +184,9 @@
     try {
       await telegramSetBlocked({ chatId: chat.id, chatType, blocked: next });
       blocked = next;
-      showToast("info", next ? "Bloqueado" : "Desbloqueado");
+      showToast("info", next ? $t("study.telegram.drawer.toast_blocked") : $t("study.telegram.drawer.toast_unblocked"));
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     }
   }
 
@@ -196,20 +197,20 @@
     try {
       if (confirm.kind === "leave") {
         await telegramLeaveChannel({ chatId: id, chatType });
-        showToast("info", "You left the channel");
+        showToast("info", $t("study.telegram.drawer.left_channel"));
         confirm.kind = null;
         open = false;
         onChatRemoved?.(id);
       } else if (confirm.kind === "delete-channel") {
         await telegramDeleteChannel(id);
-        showToast("info", "Canal deletado");
+        showToast("info", $t("study.telegram.drawer.channel_deleted"));
         confirm.kind = null;
         open = false;
         onChatRemoved?.(id);
       } else if (confirm.kind === "clear-history") {
         if (clearMode === "leave") {
           await telegramLeaveChannel({ chatId: id, chatType });
-          showToast("info", "You left the chat");
+          showToast("info", $t("study.telegram.drawer.left_chat"));
           onChatRemoved?.(id);
           open = false;
         } else {
@@ -219,7 +220,7 @@
             justClear: true,
             revoke: clearMode === "delete-all",
           });
-          showToast("info", clearMode === "delete-all" ? "History deleted for everyone" : "History cleared");
+          showToast("info", clearMode === "delete-all" ? $t("study.telegram.drawer.history_deleted_all") : $t("study.telegram.drawer.history_cleared"));
         }
         confirm.kind = null;
       } else if (confirm.kind === "report") {
@@ -230,12 +231,12 @@
           option: [0],
           message: reportMessage.trim(),
         });
-        showToast("info", "Report sent");
+        showToast("info", $t("study.telegram.drawer.report_sent"));
         reportMessage = "";
         confirm.kind = null;
       }
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     } finally {
       confirm.busy = false;
     }
@@ -249,12 +250,12 @@
 
   function roleLabel(role: string): string {
     switch (role) {
-      case "creator": return "Criador";
-      case "admin": return "Admin";
-      case "member": return "Membro";
-      case "banned": return "Banido";
-      case "left": return "Saiu";
-      case "self": return "You";
+      case "creator": return $t("study.telegram.drawer.role_creator");
+      case "admin": return $t("study.telegram.drawer.role_admin");
+      case "member": return $t("study.telegram.drawer.role_member");
+      case "banned": return $t("study.telegram.drawer.role_banned");
+      case "left": return $t("study.telegram.drawer.role_left");
+      case "self": return $t("study.telegram.drawer.role_self");
       default: return role;
     }
   }
@@ -263,7 +264,7 @@
     const name = `${u.first_name} ${u.last_name}`.trim();
     if (name) return name;
     if (u.username) return `@${u.username}`;
-    return `User ${u.user_id}`;
+    return $t("study.telegram.drawer.user_fallback", { id: u.user_id });
   }
 </script>
 
@@ -274,16 +275,16 @@
     onclick={(e) => { if (e.target === e.currentTarget) close(); }}
     onkeydown={(e) => { if (e.key === "Escape") close(); }}
   >
-    <aside class="drawer" role="dialog" aria-modal="true" aria-label="Canal: {chat.title}">
+    <aside class="drawer" role="dialog" aria-modal="true" aria-label={$t("study.telegram.drawer.aria_drawer", { title: chat.title })}>
       <header class="drawer-header">
         <div class="header-info">
           <div class="header-avatar">{chat.title.charAt(0).toUpperCase()}</div>
           <div class="header-text">
             <h2>{chat.title}</h2>
             <span class="header-meta">
-              {isChannel ? "Canal" : isGroup ? "Grupo" : "Privado"}
+              {$t(isChannel ? "study.telegram.drawer.kind_channel" : isGroup ? "study.telegram.drawer.kind_group" : "study.telegram.drawer.kind_private")}
               {#if info?.participants_count}
-                · {info.participants_count.toLocaleString()} members
+                · {$t("study.telegram.drawer.members_count", { count: info.participants_count.toLocaleString() })}
               {/if}
               {#if info?.username}
                 · @{info.username}
@@ -291,7 +292,7 @@
             </span>
           </div>
         </div>
-        <button type="button" class="icon-btn close-btn" onclick={close} aria-label="Close">
+        <button type="button" class="icon-btn close-btn" onclick={close} aria-label={$t("study.common.close")}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M18 6L6 18" />
             <path d="M6 6l12 12" />
@@ -309,7 +310,7 @@
             aria-selected={tab === "info"}
             onclick={() => selectTab("info")}
           >
-            Info
+            {$t("study.telegram.drawer.tab_info")}
           </button>
           <button
             type="button"
@@ -319,7 +320,7 @@
             aria-selected={tab === "members"}
             onclick={() => selectTab("members")}
           >
-            Membros
+            {$t("study.telegram.drawer.tab_members")}
           </button>
         </nav>
       {/if}
@@ -331,12 +332,12 @@
           {:else if infoError}
             <div class="error-section">
               <p class="error-msg">{infoError}</p>
-              <button type="button" class="button" onclick={loadInfo}>Try again</button>
+              <button type="button" class="button" onclick={loadInfo}>{$t("study.telegram.drawer.retry")}</button>
             </div>
           {:else if info}
             {#if info.about}
               <section class="info-block">
-                <span class="info-label">About</span>
+                <span class="info-label">{$t("study.telegram.drawer.about")}</span>
                 <p class="info-text">{info.about}</p>
               </section>
             {/if}
@@ -344,33 +345,33 @@
             <section class="actions-grid">
               <button type="button" class="action-row" onclick={toggleMute}>
                 <span class="action-icon">{muted ? "🔔" : "🔕"}</span>
-                <span class="action-label">{muted ? "Re-enable notifications" : "Silenciar"}</span>
+                <span class="action-label">{muted ? $t("study.telegram.drawer.unmute") : $t("study.telegram.drawer.mute")}</span>
               </button>
               <button type="button" class="action-row" onclick={togglePin}>
                 <span class="action-icon">{pinned ? "📌" : "📍"}</span>
-                <span class="action-label">{pinned ? "Desfixar" : "Fixar no topo"}</span>
+                <span class="action-label">{pinned ? $t("study.telegram.drawer.unpin") : $t("study.telegram.drawer.pin_top")}</span>
               </button>
               <button type="button" class="action-row" onclick={toggleArchive}>
                 <span class="action-icon">{archived ? "📂" : "📁"}</span>
-                <span class="action-label">{archived ? "Desarquivar" : "Arquivar"}</span>
+                <span class="action-label">{archived ? $t("study.telegram.drawer.unarchive") : $t("study.telegram.drawer.archive")}</span>
               </button>
               {#if isPrivate}
                 <button type="button" class="action-row" onclick={toggleBlock}>
                   <span class="action-icon">{blocked ? "✓" : "🚫"}</span>
-                  <span class="action-label">{blocked ? "Desbloquear" : "Bloquear"}</span>
+                  <span class="action-label">{blocked ? $t("study.telegram.drawer.unblock") : $t("study.telegram.drawer.block")}</span>
                 </button>
               {/if}
             </section>
 
             <section class="danger-zone">
-              <span class="info-label">Actions</span>
+              <span class="info-label">{$t("study.telegram.drawer.actions")}</span>
               <button
                 type="button"
                 class="action-row danger"
                 onclick={() => { clearMode = "clear-me"; confirm.kind = "clear-history"; }}
               >
                 <span class="action-icon">🧹</span>
-                <span class="action-label">Clear history</span>
+                <span class="action-label">{$t("study.telegram.drawer.clear_history")}</span>
               </button>
               <button
                 type="button"
@@ -378,7 +379,7 @@
                 onclick={() => { confirm.kind = "report"; }}
               >
                 <span class="action-icon">⚠️</span>
-                <span class="action-label">Denunciar</span>
+                <span class="action-label">{$t("study.telegram.drawer.report_action")}</span>
               </button>
               {#if !isPrivate}
                 <button
@@ -387,7 +388,7 @@
                   onclick={() => { confirm.kind = "leave"; }}
                 >
                   <span class="action-icon">🚪</span>
-                  <span class="action-label">Leave {isChannel ? "channel" : "group"}</span>
+                  <span class="action-label">{$t(isChannel ? "study.telegram.drawer.leave_channel" : "study.telegram.drawer.leave_group")}</span>
                 </button>
                 <button
                   type="button"
@@ -395,7 +396,7 @@
                   onclick={() => { confirm.kind = "delete-channel"; }}
                 >
                   <span class="action-icon">🗑️</span>
-                  <span class="action-label">Deletar {isChannel ? "canal" : "grupo"} (apenas dono)</span>
+                  <span class="action-label">{$t("study.telegram.drawer.delete_owner_action", { kind: $t(isChannel ? "study.telegram.drawer.kind_channel" : "study.telegram.drawer.kind_group") })}</span>
                 </button>
               {/if}
             </section>
@@ -404,10 +405,10 @@
           <section class="members-section">
             <div class="members-filters">
               {#each [
-                { key: "recent", label: "Todos" },
-                { key: "admins", label: "Admins" },
-                { key: "bots", label: "Bots" },
-                { key: "banned", label: "Banidos" },
+                { key: "recent", label: $t("study.telegram.drawer.filter_all") },
+                { key: "admins", label: $t("study.telegram.drawer.filter_admins") },
+                { key: "bots", label: $t("study.telegram.drawer.filter_bots") },
+                { key: "banned", label: $t("study.telegram.drawer.filter_banned") },
               ] as f}
                 <button
                   type="button"
@@ -422,7 +423,7 @@
             <input
               type="text"
               class="input"
-              placeholder="Search member..."
+              placeholder={$t("study.telegram.drawer.search_member")}
               bind:value={participantsSearch}
               oninput={onSearchInput}
             />
@@ -431,13 +432,13 @@
             {:else if participantsError}
               <div class="error-section">
                 <p class="error-msg">{participantsError}</p>
-                <button type="button" class="button" onclick={loadParticipants}>Try again</button>
+                <button type="button" class="button" onclick={loadParticipants}>{$t("study.telegram.drawer.retry")}</button>
               </div>
             {:else if participants.length === 0}
-              <p class="empty-text">No members found.</p>
+              <p class="empty-text">{$t("study.telegram.drawer.no_members")}</p>
             {:else}
               <div class="members-meta">
-                {participantsCount.toLocaleString()} total
+                {$t("study.telegram.drawer.total_count", { count: participantsCount.toLocaleString() })}
               </div>
               <ul class="members-list">
                 {#each participants as p (p.user_id)}
@@ -469,12 +470,12 @@
 {#if confirm.kind === "leave"}
   <div class="dialog-overlay" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !confirm.busy) confirm.kind = null; }} onkeydown={() => {}}>
     <div class="dialog" role="dialog" aria-modal="true">
-      <h3>Leave {isChannel ? "channel" : "group"}?</h3>
-      <p>You will no longer receive messages from <strong>{chat?.title}</strong>.</p>
+      <h3>{$t(isChannel ? "study.telegram.drawer.leave_channel_confirm" : "study.telegram.drawer.leave_group_confirm")}</h3>
+      <p>{$t("study.telegram.drawer.leave_no_more", { title: chat?.title })}</p>
       <div class="dialog-actions">
-        <button type="button" class="button" onclick={() => (confirm.kind = null)} disabled={confirm.busy}>Cancel</button>
+        <button type="button" class="button" onclick={() => (confirm.kind = null)} disabled={confirm.busy}>{$t("study.common.cancel")}</button>
         <button type="button" class="button danger-btn" onclick={commitConfirm} disabled={confirm.busy}>
-          {confirm.busy ? "Leaving..." : "Leave"}
+          {confirm.busy ? $t("study.telegram.drawer.leaving") : $t("study.telegram.drawer.leave")}
         </button>
       </div>
     </div>
@@ -484,13 +485,13 @@
 {#if confirm.kind === "delete-channel"}
   <div class="dialog-overlay" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !confirm.busy) confirm.kind = null; }} onkeydown={() => {}}>
     <div class="dialog" role="dialog" aria-modal="true">
-      <h3>Delete {isChannel ? "channel" : "group"}?</h3>
-      <p class="warn">⚠️ Irreversible. All members lose access to the content.</p>
-      <p>Confirm by deleting <strong>{chat?.title}</strong>.</p>
+      <h3>{$t("study.telegram.drawer.delete_confirm_title", { kind: $t(isChannel ? "study.telegram.drawer.kind_channel" : "study.telegram.drawer.kind_group") })}</h3>
+      <p class="warn">{$t("study.telegram.drawer.delete_warn")}</p>
+      <p>{$t("study.telegram.drawer.delete_type_prefix")} <strong>{chat?.title}</strong></p>
       <div class="dialog-actions">
-        <button type="button" class="button" onclick={() => (confirm.kind = null)} disabled={confirm.busy}>Cancel</button>
+        <button type="button" class="button" onclick={() => (confirm.kind = null)} disabled={confirm.busy}>{$t("study.common.cancel")}</button>
         <button type="button" class="button danger-btn" onclick={commitConfirm} disabled={confirm.busy}>
-          {confirm.busy ? "Deleting..." : "Delete"}
+          {confirm.busy ? $t("study.telegram.drawer.deleting") : $t("study.telegram.drawer.delete")}
         </button>
       </div>
     </div>
@@ -500,22 +501,22 @@
 {#if confirm.kind === "clear-history"}
   <div class="dialog-overlay" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !confirm.busy) confirm.kind = null; }} onkeydown={() => {}}>
     <div class="dialog" role="dialog" aria-modal="true">
-      <h3>Clear conversation</h3>
-      <p>How do you want to clear <strong>{chat?.title}</strong>?</p>
+      <h3>{$t("study.telegram.drawer.clear_chat_title")}</h3>
+      <p>{$t("study.telegram.drawer.clear_how", { title: chat?.title })}</p>
       <div class="radio-group">
         <label class="radio-row">
           <input type="radio" bind:group={clearMode} value="clear-me" />
           <div>
-            <span class="radio-title">Clear for me</span>
-            <span class="radio-desc">Disappears on your side. Others keep seeing it.</span>
+            <span class="radio-title">{$t("study.telegram.drawer.clear_for_me")}</span>
+            <span class="radio-desc">{$t("study.telegram.drawer.clear_me_desc")}</span>
           </div>
         </label>
         {#if isPrivate || isGroup}
           <label class="radio-row">
             <input type="radio" bind:group={clearMode} value="delete-all" />
             <div>
-              <span class="radio-title">Delete for everyone</span>
-              <span class="radio-desc">Removes the conversation for all participants.</span>
+              <span class="radio-title">{$t("study.telegram.drawer.delete_for_all")}</span>
+              <span class="radio-desc">{$t("study.telegram.drawer.delete_all_desc")}</span>
             </div>
           </label>
         {/if}
@@ -523,16 +524,16 @@
           <label class="radio-row">
             <input type="radio" bind:group={clearMode} value="leave" />
             <div>
-              <span class="radio-title">Leave {isChannel ? "channel" : "group"}</span>
-              <span class="radio-desc">Leaves the {isChannel ? "channel" : "group"} and removes it from the list.</span>
+              <span class="radio-title">{$t(isChannel ? "study.telegram.drawer.leave_channel" : "study.telegram.drawer.leave_group")}</span>
+              <span class="radio-desc">{$t("study.telegram.drawer.leave_desc", { kind: $t(isChannel ? "study.telegram.drawer.kind_channel" : "study.telegram.drawer.kind_group") })}</span>
             </div>
           </label>
         {/if}
       </div>
       <div class="dialog-actions">
-        <button type="button" class="button" onclick={() => (confirm.kind = null)} disabled={confirm.busy}>Cancel</button>
+        <button type="button" class="button" onclick={() => (confirm.kind = null)} disabled={confirm.busy}>{$t("study.common.cancel")}</button>
         <button type="button" class="button danger-btn" onclick={commitConfirm} disabled={confirm.busy}>
-          {confirm.busy ? "Applying..." : "Confirm"}
+          {confirm.busy ? $t("study.telegram.drawer.applying") : $t("study.telegram.drawer.confirm")}
         </button>
       </div>
     </div>
@@ -542,18 +543,18 @@
 {#if confirm.kind === "report"}
   <div class="dialog-overlay" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !confirm.busy) confirm.kind = null; }} onkeydown={() => {}}>
     <div class="dialog" role="dialog" aria-modal="true">
-      <h3>Denunciar {chat?.title}</h3>
-      <p>Telegram will review the report.</p>
+      <h3>{$t("study.telegram.drawer.report_title", { title: chat?.title })}</h3>
+      <p>{$t("study.telegram.drawer.report_review")}</p>
       <textarea
         class="input textarea"
-        placeholder="Details (optional)"
+        placeholder={$t("study.telegram.drawer.report_placeholder")}
         bind:value={reportMessage}
         rows="3"
       ></textarea>
       <div class="dialog-actions">
-        <button type="button" class="button" onclick={() => (confirm.kind = null)} disabled={confirm.busy}>Cancel</button>
+        <button type="button" class="button" onclick={() => (confirm.kind = null)} disabled={confirm.busy}>{$t("study.common.cancel")}</button>
         <button type="button" class="button danger-btn" onclick={commitConfirm} disabled={confirm.busy}>
-          {confirm.busy ? "Sending..." : "Send report"}
+          {confirm.busy ? $t("study.telegram.drawer.sending") : $t("study.telegram.drawer.send_report")}
         </button>
       </div>
     </div>

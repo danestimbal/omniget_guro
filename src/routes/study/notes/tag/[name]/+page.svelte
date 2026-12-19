@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page as routePage } from "$app/stores";
+  import { t } from "$lib/i18n";
   import {
     notesPagesListByTag,
     notesPagesGetByName,
@@ -112,7 +113,7 @@
   </header>
 
   {#if loading}
-    <p class="state">Loading…</p>
+    <p class="state">Carregando…</p>
   {:else if error}
     <p class="state err">{error}</p>
   {:else}
@@ -123,10 +124,10 @@
           <a
             class="btn ghost sm"
             href={`/study/notes?page=${encodeURIComponent(descriptionPage.name)}`}
-          >Edit →</a>
+          >Editar →</a>
         </header>
         {#if descriptionBlocks.length === 0}
-          <p class="muted">A description page exists but is empty.</p>
+          <p class="muted">{$t("study.notes.tag.desc_empty")}</p>
         {:else}
           <ul class="snippet-list">
             {#each flattenFirst(descriptionBlocks, 5) as n (n.id)}
@@ -139,8 +140,7 @@
       <section class="description description-empty">
         <h2>Sobre esta tag</h2>
         <p class="muted">
-          Não há página descritiva para <code>#{tagName}</code>. Crie uma para
-          documentar o conceito da tag.
+          {$t("study.notes.tag.no_desc_a")} <code>#{tagName}</code>{$t("study.notes.tag.no_desc_b")}
         </p>
         <button
           type="button"
@@ -148,14 +148,14 @@
           onclick={createDescription}
           disabled={creatingDescription}
         >
-          {creatingDescription ? "Creating…" : `Create page #${tagName}`}
+          {creatingDescription ? $t("study.notes.creating") : $t("study.notes.create_tagged_page", { tag: tagName })}
         </button>
       </section>
     {/if}
 
     {#if pages.length > 0}
       <section class="pages">
-        <h2>Pages with this tag</h2>
+        <h2>{$t("study.notes.tag.pages_with")}</h2>
         <ul>
           {#each pages as p (p.id)}
             <li>
@@ -163,7 +163,7 @@
                 <span class="title">{p.title ?? p.name}</span>
                 <span class="path">{p.name}</span>
                 <span class="meta-line">
-                  {p.block_count} block{p.block_count === 1 ? "" : "s"} · updated {fmtDay(p.updated_at)}
+                  {p.block_count} bloco{p.block_count === 1 ? "" : "s"} · atualizado {fmtDay(p.updated_at)}
                 </span>
               </a>
             </li>
@@ -192,7 +192,7 @@
     {/if}
 
     {#if pages.length === 0 && blocksTagged.length === 0}
-      <p class="state">No pages or blocks tagged <code>#{tagName}</code>.</p>
+      <p class="state">{$t("study.notes.tag.none_a")} <code>#{tagName}</code>.</p>
     {/if}
   {/if}
 </div>

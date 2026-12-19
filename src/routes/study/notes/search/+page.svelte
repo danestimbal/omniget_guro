@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import { goto } from "$app/navigation";
   import { page as routePage } from "$app/stores";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
 
   type SearchHit = {
@@ -84,7 +85,7 @@
         "study",
         "study:notes:search:rebuild",
       );
-      showToast("ok", `Index reconstruída — ${r.indexed} blocos`);
+      showToast("ok", $t("study.notes.index_rebuilt", { count: r.indexed }));
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
     }
@@ -112,9 +113,9 @@
 <section class="search-page">
   <header class="head">
     <a href="/study/notes" class="back">← Notas</a>
-    <h1>Search notes</h1>
+    <h1>{$t("study.notes.search.title")}</h1>
     <p class="hint">
-      Busca FTS5 (full-text) sobre conteúdo dos blocos. Suporta operadores
+      {$t("study.notes.search.fts_intro")}
       <code>palavra*</code>, <code>"frase exata"</code>,
       <code>palavra1 OR palavra2</code>.
     </p>
@@ -123,7 +124,7 @@
   <div class="search-bar">
     <input
       type="search"
-      placeholder="Type to search… (accents ignored)"
+      placeholder="Digite para buscar… (acentos ignorados)"
       bind:this={inputRef}
       bind:value={query}
     />
@@ -132,7 +133,7 @@
     {:else if query}
       <button class="btn ghost sm" onclick={() => (query = "")}>×</button>
     {/if}
-    <button class="btn ghost sm" onclick={rebuildIndex} title="Rebuild the FTS index">
+    <button class="btn ghost sm" onclick={rebuildIndex} title={$t("study.notes.rebuild_fts")}>
       ⟳
     </button>
   </div>
@@ -147,8 +148,8 @@
     <div class="empty-state">
       <h2>Comece a digitar</h2>
       <p>
-        Pesquise por blocos e páginas. Use <code>*</code> para wildcards e
-        <code>"frase"</code> para busca exata.
+        {$t("study.notes.search.start_a")} <code>*</code> {$t("study.notes.search.start_b")}
+        <code>"frase"</code> {$t("study.notes.search.start_c")}
       </p>
     </div>
   {:else}
@@ -156,7 +157,7 @@
       {#if pageHits.length > 0}
         <section>
           <h2>
-            Páginas
+            {$t("study.notes.search.pages")}
             <span class="count">{pageHits.length}</span>
           </h2>
           <ul>
@@ -197,7 +198,7 @@
 
       {#if !searching && pageHits.length === 0 && blockHits.length === 0}
         <div class="empty-state">
-          <p>No results for "<strong>{query}</strong>".</p>
+          <p>Nenhum resultado para "<strong>{query}</strong>".</p>
         </div>
       {/if}
     </div>

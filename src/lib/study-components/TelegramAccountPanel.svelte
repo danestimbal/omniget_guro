@@ -1,5 +1,6 @@
 <script lang="ts">
   import { showToast } from "$lib/stores/toast-store.svelte";
+  import { t } from "$lib/i18n";
   import {
     telegramGetSelf,
     telegramAccountsList,
@@ -50,7 +51,7 @@
       profiles = list;
       backups = bks;
     } catch (e: any) {
-      error = typeof e === "string" ? e : (e?.message ?? "Error");
+      error = typeof e === "string" ? e : (e?.message ?? "Erro");
     } finally {
       loading = false;
     }
@@ -80,7 +81,7 @@
       saveLabel = "";
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     } finally {
       saveBusy = false;
     }
@@ -100,7 +101,7 @@
       renameLabel = "";
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     } finally {
       renameBusy = false;
     }
@@ -113,12 +114,12 @@
       await telegramAccountsRestore({ id: confirmRestoreId });
       showToast(
         "info",
-        "Session activated. Restart the app to sign into this account.",
+        $t("study.telegram.account.session_activated"),
       );
       confirmRestoreId = null;
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     } finally {
       actionBusy = false;
     }
@@ -129,11 +130,11 @@
     actionBusy = true;
     try {
       await telegramAccountsRemove({ id: confirmDeleteId });
-      showToast("info", "Profile removed");
+      showToast("info", $t("study.telegram.account.profile_removed"));
       confirmDeleteId = null;
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     } finally {
       actionBusy = false;
     }
@@ -143,10 +144,10 @@
     actionBusy = true;
     try {
       const r = await telegramAccountsBackupNow();
-      showToast("info", `Backup created: ${r.name}`);
+      showToast("info", `Backup criado: ${r.name}`);
       await load();
     } catch (e: any) {
-      showToast("error", typeof e === "string" ? e : (e?.message ?? "Error"));
+      showToast("error", typeof e === "string" ? e : (e?.message ?? "Erro"));
     } finally {
       actionBusy = false;
     }
@@ -177,13 +178,13 @@
     onclick={(e) => { if (e.target === e.currentTarget) close(); }}
     onkeydown={(e) => { if (e.key === "Escape") close(); }}
   >
-    <aside class="panel" role="dialog" aria-modal="true" aria-label="Manage accounts">
+    <aside class="panel" role="dialog" aria-modal="true" aria-label={$t("study.telegram.account.manage_aria")}>
       <header class="panel-header">
         <div>
-          <h2>Telegram accounts</h2>
-          <p class="subtitle">Save and switch between multiple sessions.</p>
+          <h2>{$t("study.telegram.account.title")}</h2>
+          <p class="subtitle">{$t("study.telegram.account.subtitle")}</p>
         </div>
-        <button type="button" class="icon-btn" onclick={close} aria-label="Close">
+        <button type="button" class="icon-btn" onclick={close} aria-label={$t("study.telegram.account.close")}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M18 6L6 18" />
             <path d="M6 6l12 12" />
@@ -198,7 +199,7 @@
           <div class="status status-error">{error}</div>
         {:else}
           <section class="active-card">
-            <span class="section-label">Conta ativa</span>
+            <span class="section-label">{$t("study.telegram.account.active_account")}</span>
             <div class="active-row">
               <div class="active-avatar">
                 {me ? initials(`${me.first_name} ${me.last_name ?? ""}`.trim() || sessionPhone) : "?"}
@@ -208,7 +209,7 @@
                   {#if me}
                     {me.first_name}{me.last_name ? " " + me.last_name : ""}
                   {:else}
-                    {sessionPhone || "Local session"}
+                    {sessionPhone || $t("study.telegram.account.local_session")}
                   {/if}
                 </span>
                 <span class="active-meta">
@@ -216,7 +217,7 @@
                   {#if me?.username}<span class="dot">·</span>@{me.username}{/if}
                 </span>
               </div>
-              <span class="active-badge">Ativa</span>
+              <span class="active-badge">{$t("study.telegram.account.active_badge")}</span>
             </div>
             <button
               type="button"
@@ -228,20 +229,20 @@
                 <path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z" />
                 <path d="M17 21v-8H7v8M7 3v5h8" />
               </svg>
-              Save as profile
+              Salvar como perfil
             </button>
           </section>
 
           <section>
             <div class="section-row">
-              <span class="section-label">Saved profiles</span>
+              <span class="section-label">{$t("study.telegram.account.saved_profiles")}</span>
               <span class="section-count">{profiles.length}</span>
             </div>
             {#if profiles.length === 0}
               <div class="empty-state">
-                <p class="empty-title">No saved profiles yet.</p>
+                <p class="empty-title">{$t("study.telegram.account.no_profiles")}</p>
                 <p class="empty-desc">
-                  Save your current session before logging out — that way you can come back to it later without signing in again.
+                  {$t("study.telegram.account.logout_hint")}
                 </p>
               </div>
             {:else}
@@ -261,7 +262,7 @@
                           autofocus
                         />
                         <button type="submit" class="ghost-btn" disabled={renameBusy || !renameLabel.trim()}>OK</button>
-                        <button type="button" class="ghost-btn" onclick={() => (renameId = null)} disabled={renameBusy}>Cancel</button>
+                        <button type="button" class="ghost-btn" onclick={() => (renameId = null)} disabled={renameBusy}>{$t("study.common.cancel")}</button>
                       </form>
                     {:else}
                       <div class="profile-row">
@@ -271,16 +272,16 @@
                           <span class="profile-meta">
                             {#if p.phone_redacted}{p.phone_redacted}{:else}—{/if}
                             <span class="dot">·</span>
-                            created {fmtDate(p.created_at)}
+                            criado {fmtDate(p.created_at)}
                           </span>
                         </div>
                       </div>
                       <div class="profile-actions">
-                        <button type="button" class="ghost-btn" onclick={() => startRename(p)}>Rename</button>
+                        <button type="button" class="ghost-btn" onclick={() => startRename(p)}>{$t("study.telegram.account.rename")}</button>
                         <button type="button" class="primary-btn small" onclick={() => (confirmRestoreId = p.id)}>
-                          Activate
+                          Ativar
                         </button>
-                        <button type="button" class="danger-btn small" onclick={() => (confirmDeleteId = p.id)} aria-label="Remove">
+                        <button type="button" class="danger-btn small" onclick={() => (confirmDeleteId = p.id)} aria-label={$t("study.common.delete")}>
                           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <polyline points="3 6 5 6 21 6" />
                             <path d="M19 6l-2 14a2 2 0 01-2 2H9a2 2 0 01-2-2L5 6" />
@@ -296,13 +297,13 @@
 
           <section>
             <div class="section-row">
-              <span class="section-label">Backups</span>
+              <span class="section-label">{$t("study.telegram.account.backups")}</span>
               <button type="button" class="ghost-btn" onclick={backupNow} disabled={actionBusy || (!sessionPhone && !me)}>
-                Create backup now
+                Criar backup agora
               </button>
             </div>
             {#if backups.length === 0}
-              <p class="empty-text">No backup. Make one before important changes to the session.</p>
+              <p class="empty-text">{$t("study.telegram.account.no_backup")}</p>
             {:else}
               <ul class="backup-list">
                 {#each backups as b (b.name)}
@@ -327,22 +328,22 @@
       onkeydown={() => {}}
     >
       <div class="dialog" role="dialog" aria-modal="true">
-        <h3>Save current account as a profile</h3>
-        <p>Create a name to recognize this account later (e.g. "Personal", "Work").</p>
+        <h3>{$t("study.telegram.account.save_current_title")}</h3>
+        <p>{$t("study.telegram.account.save_current_desc")}</p>
         <form onsubmit={(e) => { e.preventDefault(); commitSave(); }}>
           <input
             type="text"
             class="input"
-            placeholder="Profile name"
+            placeholder={$t("study.telegram.account.profile_name_placeholder")}
             bind:value={saveLabel}
             disabled={saveBusy}
             autofocus
             required
           />
           <div class="dialog-actions">
-            <button type="button" class="ghost-btn" onclick={() => (saveOpen = false)} disabled={saveBusy}>Cancel</button>
+            <button type="button" class="ghost-btn" onclick={() => (saveOpen = false)} disabled={saveBusy}>{$t("study.common.cancel")}</button>
             <button type="submit" class="primary-btn" disabled={saveBusy || !saveLabel.trim()}>
-              {saveBusy ? "Saving..." : "Save profile"}
+              {saveBusy ? $t("study.common.saving") : $t("study.telegram.account.save_profile")}
             </button>
           </div>
         </form>
@@ -359,14 +360,14 @@
       onkeydown={() => {}}
     >
       <div class="dialog" role="dialog" aria-modal="true">
-        <h3>Activate profile "{p?.label}"?</h3>
+        <h3>{$t("study.telegram.account.switch_title", { name: p?.label })}</h3>
         <p>
-          Your current session will be preserved as an automatic backup. The app needs to restart to complete the switch.
+          {$t("study.telegram.account.switch_hint")}
         </p>
         <div class="dialog-actions">
-          <button type="button" class="ghost-btn" onclick={() => (confirmRestoreId = null)} disabled={actionBusy}>Cancel</button>
+          <button type="button" class="ghost-btn" onclick={() => (confirmRestoreId = null)} disabled={actionBusy}>{$t("study.common.cancel")}</button>
           <button type="button" class="primary-btn" onclick={commitRestore} disabled={actionBusy}>
-            {actionBusy ? "Activating..." : "Activate and restart"}
+            {actionBusy ? "Ativando..." : "Ativar e reiniciar"}
           </button>
         </div>
       </div>
@@ -382,14 +383,14 @@
       onkeydown={() => {}}
     >
       <div class="dialog" role="dialog" aria-modal="true">
-        <h3>Remove profile "{p?.label}"?</h3>
+        <h3>{$t("study.telegram.account.delete_title", { name: p?.label })}</h3>
         <p class="warn">
-          This profile's session will be permanently deleted. You will need to sign in again to access this account.
+          {$t("study.telegram.account.delete_hint")}
         </p>
         <div class="dialog-actions">
-          <button type="button" class="ghost-btn" onclick={() => (confirmDeleteId = null)} disabled={actionBusy}>Cancel</button>
+          <button type="button" class="ghost-btn" onclick={() => (confirmDeleteId = null)} disabled={actionBusy}>{$t("study.common.cancel")}</button>
           <button type="button" class="danger-btn" onclick={commitDelete} disabled={actionBusy}>
-            {actionBusy ? "Removing..." : "Remove profile"}
+            {actionBusy ? $t("study.telegram.account.removing") : $t("study.telegram.account.remove_profile")}
           </button>
         </div>
       </div>

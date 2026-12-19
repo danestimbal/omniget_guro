@@ -3,6 +3,7 @@
   import SettingsSlider from "./SettingsSlider.svelte";
   import SettingsToggle from "./SettingsToggle.svelte";
   import { pluginInvoke } from "$lib/plugin-invoke";
+  import { t } from "$lib/i18n";
   import type { StudySettings } from "$lib/study-bridge";
 
   type Props = {
@@ -32,7 +33,7 @@
         ms: number;
         new_lessons_notified?: number;
       }>("study", "study:rescan");
-      rescanReport = `${r.courses_found} courses · ${r.lessons_found} lessons · ${r.new_lessons_notified ?? 0} new lessons detected (${r.ms}ms)`;
+      rescanReport = `${r.courses_found} cursos · ${r.lessons_found} aulas · ${r.new_lessons_notified ?? 0} aulas novas detectadas (${r.ms}ms)`;
     } catch (e) {
       rescanReport = e instanceof Error ? e.message : String(e);
     } finally {
@@ -43,8 +44,8 @@
 
 <section class="tab">
   <SettingsField
-    label="Watcher enabled"
-    description="Automatically detects when course files are added or removed"
+    label="Watcher ativado"
+    description={$t("study.settings.library.watch_desc")}
   >
     <SettingsToggle
       value={library.watcher_enabled ?? true}
@@ -54,30 +55,30 @@
   </SettingsField>
 
   <SettingsField
-    label="Include hidden folders"
-    description="Includes folders whose name starts with a dot during the scan"
+    label="Incluir pastas ocultas"
+    description="Inclui pastas com nome iniciado em ponto durante o scan"
   >
     <SettingsToggle
       value={library.scan_hidden ?? false}
       onChange={(v) => setLibrary("scan_hidden", v)}
-      ariaLabel="Hidden folders"
+      ariaLabel="Pastas ocultas"
     />
   </SettingsField>
 
   <SettingsField
-    label="Automatic cleanup"
-    description="Runs a periodic vacuum (removes old seek logs, dismissed notifications, recents outside the top 50)"
+    label={$t("study.settings.library.auto_cleanup")}
+    description={$t("study.settings.library.auto_cleanup_desc")}
   >
     <SettingsToggle
       value={library.auto_vacuum ?? true}
       onChange={(v) => setLibrary("auto_vacuum", v)}
-      ariaLabel="Automatic cleanup"
+      ariaLabel={$t("study.settings.library.auto_cleanup")}
     />
   </SettingsField>
 
   <SettingsField
-    label="Cleanup interval"
-    description="How many days between each vacuum"
+    label="Intervalo de limpeza"
+    description="Quantos dias entre cada vacuum"
     valueDisplay={`${library.auto_vacuum_interval_days ?? 30}d`}
   >
     <SettingsSlider
@@ -91,14 +92,14 @@
 
   <div class="actions">
     <div>
-      <strong>Re-scan library</strong>
-      <p class="hint">Forces detection of new courses/lessons and fires notifications</p>
+      <strong>{$t("study.settings.library.rescan_title")}</strong>
+      <p class="hint">{$t("study.settings.library.rescan_hint")}</p>
       {#if rescanReport}
         <p class="report">{rescanReport}</p>
       {/if}
     </div>
     <button type="button" class="btn" disabled={rescanning} onclick={rescan}>
-      {rescanning ? "Scanning…" : "Re-scan now"}
+      {rescanning ? "Escaneando…" : "Re-scanear agora"}
     </button>
   </div>
 </section>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
   import SettingsField from "./SettingsField.svelte";
   import SettingsSlider from "./SettingsSlider.svelte";
   import SettingsToggle from "./SettingsToggle.svelte";
@@ -22,8 +23,8 @@
 
 <section class="tab">
   <SettingsField
-    label="Auto-play next lesson"
-    description="When you finish a lesson, the next one starts automatically after a countdown"
+    label={$t("study.settings.behavior.autoplay_next")}
+    description={$t("study.settings.behavior.autoplay_next_desc")}
   >
     <SettingsToggle
       value={player.binge_watching ?? true}
@@ -33,8 +34,8 @@
   </SettingsField>
 
   <SettingsField
-    label="Countdown time"
-    description="How many seconds the auto-play notice shows before skipping"
+    label="Tempo do countdown"
+    description="Quantos segundos o aviso de auto-play aparece antes de pular"
     valueDisplay={`${(player.next_video_notification_ms ?? 5000) / 1000}s`}
   >
     <SettingsSlider
@@ -47,13 +48,13 @@
   </SettingsField>
 
   <SettingsField
-    label="Collect seek history"
-    description="Records where you rewind to build a difficulty heatmap. Local only — nothing leaves your machine"
+    label={$t("study.settings.behavior.collect_seeks")}
+    description={$t("study.settings.behavior.collect_seeks_desc")}
   >
     <SettingsToggle
       value={player.collect_seek_logs ?? true}
       onChange={(v) => setPlayer("collect_seek_logs", v)}
-      ariaLabel="Collect history"
+      ariaLabel={$t("study.settings.behavior.collect_seeks_aria")}
     />
   </SettingsField>
 </section>

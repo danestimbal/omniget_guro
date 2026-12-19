@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
   import SettingsField from "./SettingsField.svelte";
   import SettingsToggle from "./SettingsToggle.svelte";
   import type { StudySettings } from "$lib/study-bridge";
@@ -11,14 +12,14 @@
   let { settings, onPatch }: Props = $props();
 
   const ALL_CATEGORIES = [
-    { key: "sponsor", label: "Sponsor" },
-    { key: "selfpromo", label: "Self-promotion" },
+    { key: "sponsor", label: "Patrocinado" },
+    { key: "selfpromo", label: $t("study.settings.music.selfpromo") },
     { key: "intro", label: "Intro" },
-    { key: "outro", label: "Outro" },
-    { key: "interaction", label: "Interaction reminder" },
-    { key: "preview", label: "Preview" },
-    { key: "music_offtopic", label: "Non-music section" },
-    { key: "filler", label: "Filler" },
+    { key: "outro", label: "Encerramento" },
+    { key: "interaction", label: $t("study.settings.music.interaction") },
+    { key: "preview", label: $t("study.settings.music.preview") },
+    { key: "music_offtopic", label: $t("study.settings.music.music_offtopic") },
+    { key: "filler", label: $t("study.settings.music.filler") },
   ];
 
   const music = $derived(((settings as unknown as { music?: Record<string, unknown> }).music ?? {}) as Record<string, unknown>);
@@ -46,7 +47,7 @@
 <section class="tab">
   <SettingsField
     label="SponsorBlock"
-    description="Skips sponsored segments flagged by the community. Requests use a hash prefix of the video ID, preserving privacy."
+    description="Pula trechos patrocinados detectados pela comunidade. A request usa hash-prefix do video ID, preservando privacidade."
   >
     <SettingsToggle
       value={enabled}
@@ -57,19 +58,19 @@
 
   {#if enabled}
     <SettingsField
-      label="Skip automatically"
-      description="When on, segments are skipped without asking for confirmation. Recommended: leave off to respect creators."
+      label="Pular automaticamente"
+      description={$t("study.settings.music.autoskip_desc")}
     >
       <SettingsToggle
         value={autoSkip}
         onChange={(v) => setMusic("sponsorblock_auto_skip", v)}
-        ariaLabel="Skip automatically"
+        ariaLabel="Pular automaticamente"
       />
     </SettingsField>
 
     <SettingsField
-      label="Monitored categories"
-      description="Segment types that show the skip button"
+      label="Categorias monitoradas"
+      description={$t("study.settings.music.segment_types_desc")}
     >
       <div class="categories">
         {#each ALL_CATEGORIES as cat (cat.key)}

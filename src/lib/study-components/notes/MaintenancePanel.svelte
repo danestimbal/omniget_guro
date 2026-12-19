@@ -6,6 +6,7 @@
     notesExportGraphJson,
     notesMarkdownImport,
   } from "$lib/notes-bridge";
+import { t } from "$lib/i18n";
   import OpLogViewer from "./OpLogViewer.svelte";
 
   type Props = {
@@ -23,7 +24,7 @@
     busy = "search";
     try {
       const r = await notesSearchRebuild();
-      onToast("ok", `Search reindexed: ${r.indexed} blocks`);
+      onToast("ok", `Busca reindexada: ${r.indexed} blocos`);
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -35,7 +36,7 @@
     busy = "refs";
     try {
       const r = await notesRefsRebuildAll();
-      onToast("ok", `Backlinks rebuilt: ${r.total_refs} refs`);
+      onToast("ok", $t("study.notes.maintenance.backlinks_done", { count: r.total_refs }));
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -47,7 +48,7 @@
     busy = "qcache";
     try {
       const r = await notesQueryInvalidateCache();
-      onToast("ok", `Cache cleared (${r.size_after} entries remaining)`);
+      onToast("ok", `Cache limpo (${r.size_after} entradas restantes)`);
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -69,7 +70,7 @@
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      onToast("ok", "Graph exported");
+      onToast("ok", "Grafo exportado");
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -112,7 +113,7 @@
         name: importPreview.name,
         markdown: importPreview.markdown,
       });
-      onToast("ok", `Imported: ${r.blocks_created} blocks into "${importPreview.name}"`);
+      onToast("ok", `Importado: ${r.blocks_created} blocos em "${importPreview.name}"`);
       importPreview = null;
     } catch (e) {
       onToast("err", e instanceof Error ? e.message : String(e));
@@ -123,10 +124,9 @@
 </script>
 
 <article class="card">
-  <h3>Maintenance</h3>
+  <h3>{$t("study.notes.maintenance.title")}</h3>
   <p class="hint">
-    Housekeeping tasks. Rebuilding indexes is safe but can take a few seconds
-    on large databases.
+    {$t("study.notes.maintenance.desc")}
   </p>
 
   <div class="actions-grid">
@@ -135,45 +135,45 @@
       class="btn"
       onclick={rebuildSearch}
       disabled={busy !== null}
-      title="Reindexes FTS5 (notes_v2). Use if search is returning stale results."
+      title="Reindexa FTS5 (notes_v2). Use se a busca estiver retornando resultados desatualizados."
     >
-      {busy === "search" ? "Reindexing…" : "Rebuild search"}
+      {busy === "search" ? "Reindexando…" : "Reconstruir busca"}
     </button>
     <button
       type="button"
       class="btn"
       onclick={rebuildRefs}
       disabled={busy !== null}
-      title="Recomputes the refs/backlinks table by scanning all content."
+      title={$t("study.notes.maintenance.recalc_hint")}
     >
-      {busy === "refs" ? "Computing…" : "Rebuild backlinks"}
+      {busy === "refs" ? "Calculando…" : "Reconstruir backlinks"}
     </button>
     <button
       type="button"
       class="btn"
       onclick={clearQueryCache}
       disabled={busy !== null}
-      title="Clears the query cache. Harmless; queries will be recomputed."
+      title={$t("study.notes.maintenance.cache_hint")}
     >
-      {busy === "qcache" ? "Clearing…" : "Clear query cache"}
+      {busy === "qcache" ? $t("study.notes.maintenance.clearing") : $t("study.notes.maintenance.clear_qcache")}
     </button>
     <button
       type="button"
       class="btn"
       onclick={exportGraph}
       disabled={busy !== null}
-      title="Downloads the notes graph (nodes + edges) as JSON for inspection/backup."
+      title={$t("study.notes.maintenance.graph_hint")}
     >
-      {busy === "graph" ? "Exporting…" : "Export graph (JSON)"}
+      {busy === "graph" ? $t("study.notes.maintenance.exporting") : $t("study.notes.maintenance.export_graph")}
     </button>
     <button
       type="button"
       class="btn"
       onclick={pickImport}
       disabled={busy !== null || importing}
-      title="Reads a .md from disk and creates a page with its content."
+      title={$t("study.notes.maintenance.import_tooltip")}
     >
-      Import markdown
+      {$t("study.notes.maintenance.import_btn")}
     </button>
     <input
       type="file"
@@ -195,20 +195,18 @@
       if (e.target === e.currentTarget) cancelImport();
     }}
   >
-    <div class="modal" role="dialog" aria-label="Confirm import" aria-modal="true">
-      <h3>Import markdown?</h3>
+    <div class="modal" role="dialog" aria-label={$t("study.notes.maintenance.import_aria")} aria-modal="true">
+      <h3>{$t("study.notes.maintenance.import_confirm_title")}</h3>
       <p class="meta">
         <strong>{importPreview.name}</strong>
-        <span class="muted">· {importPreview.lines} lines</span>
+        <span class="muted">· {importPreview.lines} linhas</span>
       </p>
       <p class="hint">
-        This will create a page called <code>{importPreview.name}</code> and parse the markdown
-        into hierarchical blocks.
+        {$t("study.notes.maintenance.import_hint", { name: importPreview.name })}
       </p>
 
       <p class="warn-soft">
-        If a page with this name already exists, the backend returns an error and nothing
-        is imported.
+        {$t("study.notes.maintenance.import_exists")}
       </p>
 
       <footer class="foot">
@@ -219,7 +217,7 @@
           onclick={cancelImport}
           disabled={importing}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -227,7 +225,7 @@
           onclick={confirmImport}
           disabled={importing}
         >
-          {importing ? "Importing…" : "Import"}
+          {importing ? "Importando…" : "Importar"}
         </button>
       </footer>
     </div>

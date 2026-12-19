@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tabsStore } from "$lib/study-notes/tabs-store.svelte";
+import { t } from "$lib/i18n";
   import {
     notesPagesList,
     notesPagesEnsure,
@@ -129,11 +130,11 @@
 
   function tabLabel(tab: TabSummary): string {
     if (tab.view_kind === "editor") {
-      return tab.page_title || tab.page_name || "Untitled";
+      return tab.page_title || tab.page_name || "Sem nome";
     }
     switch (tab.view_kind) {
       case "graph": return "Graph";
-      case "search": return "Search";
+      case "search": return "Buscar";
       case "journal": return "Journal";
       case "templates": return "Templates";
       case "settings": return "Settings";
@@ -231,7 +232,7 @@
         <button
           type="button"
           class="close"
-          aria-label="Close tab"
+          aria-label={$t("study.notes.nb.close_tab")}
           onclick={(e) => closeTab(e, tab.id)}
         >
           ×
@@ -244,8 +245,8 @@
     class="add"
     type="button"
     onclick={openPicker}
-    aria-label="New tab"
-    title="New tab (Ctrl+T)"
+    aria-label={$t("study.notes.nb.new_tab")}
+    title={$t("study.notes.nb.new_tab_shortcut")}
   >
     +
   </button>
@@ -263,18 +264,18 @@
     }}
     role="presentation"
   >
-    <div class="picker" role="dialog" aria-label="Open page in a new tab">
+    <div class="picker" role="dialog" aria-label={$t("study.notes.nb.open_new_tab")}>
       <input
         bind:this={pickerInputEl}
         bind:value={pickerQuery}
         onkeydown={onPickerKey}
         type="text"
-        placeholder="Search or create a page…"
+        placeholder={$t("study.notes.nb.search_or_create")}
         class="picker-input"
       />
       <div class="picker-list">
         {#if pickerLoading}
-          <div class="picker-empty">Loading…</div>
+          <div class="picker-empty">Carregando…</div>
         {:else if filteredPages.length === 0}
           <button
             class="picker-item create"
@@ -282,7 +283,7 @@
             onclick={createNewPage}
             disabled={!pickerQuery.trim()}
           >
-            <span class="prefix">+ Create:</span>
+            <span class="prefix">+ Criar:</span>
             <span class="value">{pickerQuery || "(digite um nome)"}</span>
           </button>
         {:else}
@@ -302,7 +303,7 @@
               type="button"
               onclick={createNewPage}
             >
-              <span class="prefix">+ Create:</span>
+              <span class="prefix">+ Criar:</span>
               <span class="value">{pickerQuery}</span>
             </button>
           {/if}

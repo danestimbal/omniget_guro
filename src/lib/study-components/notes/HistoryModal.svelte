@@ -6,6 +6,7 @@
     notesBlocksGet,
     type ContentSnapshot,
   } from "$lib/notes-bridge";
+import { t } from "$lib/i18n";
   import DiffView from "./DiffView.svelte";
 
   type Props = {
@@ -113,26 +114,25 @@
       if (e.target === e.currentTarget) onClose();
     }}
   >
-    <div class="modal" role="dialog" aria-label="Block history" aria-modal="true">
+    <div class="modal" role="dialog" aria-label={$t("study.notes.history_modal.block_aria")} aria-modal="true">
       <header class="head">
-        <h3>Block history</h3>
+        <h3>{$t("study.notes.history_modal.title")}</h3>
         <button type="button" class="btn ghost sm" onclick={onClose}>×</button>
       </header>
 
       {#if loading}
-        <div class="state muted">Loading…</div>
+        <div class="state muted">Carregando…</div>
       {:else if blockId === null}
-        <div class="state muted">Select a block to see its history.</div>
+        <div class="state muted">{$t("study.notes.history_modal.select")}</div>
       {:else if error}
         <div class="state err">{error}</div>
       {:else if snapshots.length === 0}
         <div class="state muted">
-          No snapshots yet. The backend records snapshots automatically
-          on edits; open this page in different sessions to build up versions.
+          {$t("study.notes.history_modal.none_yet")}
         </div>
       {:else}
         <div class="layout">
-          <ul class="list" role="listbox" aria-label="Versions">
+          <ul class="list" role="listbox" aria-label={$t("study.notes.history_modal.versions_aria")}>
             {#each snapshots as s, i (s.id)}
               <li>
                 <button
@@ -158,7 +158,7 @@
               </div>
               <DiffView oldText={selected.content} newText={currentContent} />
             {:else}
-              <div class="state muted">Choose a version.</div>
+              <div class="state muted">{$t("study.notes.history_modal.choose")}</div>
             {/if}
           </div>
         </div>
@@ -172,12 +172,12 @@
             onclick={() => (confirmClearOpen = true)}
             disabled={restoring}
           >
-            Limpar histórico ({snapshots.length})
+            {$t("study.notes.history_modal.clear_count", { count: snapshots.length })}
           </button>
         {/if}
         <span class="spacer"></span>
         <button type="button" class="btn ghost" onclick={onClose} disabled={restoring}>
-          Close
+          Fechar
         </button>
         <button
           type="button"
@@ -185,7 +185,7 @@
           onclick={restoreSelected}
           disabled={!selected || restoring || blockId === null}
         >
-          {restoring ? "Restaurando…" : "Restore this version"}
+          {restoring ? $t("study.notes.history_modal.restoring") : $t("study.notes.history_modal.restore_this")}
         </button>
       </footer>
     </div>
@@ -200,12 +200,12 @@
       if (e.target === e.currentTarget) confirmClearOpen = false;
     }}
   >
-    <div class="modal small" role="dialog" aria-label="Clear history" aria-modal="true">
-      <h3>Clear history?</h3>
+    <div class="modal small" role="dialog" aria-label={$t("study.notes.history_modal.clear_aria")} aria-modal="true">
+      <h3>{$t("study.notes.history_modal.clear_question")}</h3>
       <p class="warn">
         {snapshots.length === 1
-          ? "This deletes the snapshot of this block. It can't be undone."
-          : `Isso apaga ${snapshots.length} snapshots deste bloco. Não dá pra desfazer.`}
+          ? $t("study.notes.history_modal.clear_warn")
+          : $t("study.notes.history_modal.clear_warn_multi", { count: snapshots.length })}
       </p>
       <footer class="foot">
         <span class="spacer"></span>
@@ -215,7 +215,7 @@
           onclick={() => (confirmClearOpen = false)}
           disabled={clearing}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+import { t } from "$lib/i18n";
 
   type Props = {
     source: string;
@@ -60,8 +61,8 @@
       fill: surface,
       "line-width": 2,
       "font-size": 14,
-      "yes-text": "yes",
-      "no-text": "no",
+      "yes-text": "sim",
+      "no-text": $t("study.notes.nb.flow_no"),
     };
   }
 
@@ -154,7 +155,7 @@
       type="button"
       class="flowchart-toggle"
       onclick={toggleMode}
-      title={mode === "render" ? "Edit source" : "Back to diagram"}
+      title={mode === "render" ? $t("study.notes.nb.edit_source") : $t("study.notes.nb.back_to_diagram")}
     >
       {mode === "render" ? "‹/›" : "▶"}
     </button>
@@ -171,14 +172,14 @@
       aria-label="Source do diagrama flowchart"
     ></textarea>
   {:else if renderState.kind === "idle"}
-    <p class="flowchart-state">No source. Click ‹/› to edit.</p>
+    <p class="flowchart-state">Sem source. Clique em ‹/› para editar.</p>
   {:else if renderState.kind === "loading"}
     <p class="flowchart-state">renderizando…</p>
   {:else if renderState.kind === "error"}
     <div class="flowchart-error">
       <p class="flowchart-error-msg">erro: {renderState.message}</p>
       <button type="button" class="flowchart-edit-btn" onclick={toggleMode}
-        >Edit source</button>
+        >{$t("study.notes.nb.edit_source")}</button>
     </div>
   {/if}
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
   import ConfirmDialog from "$lib/study-components/ConfirmDialog.svelte";
@@ -113,19 +114,19 @@
 
   let searchTimer: number | null = null;
 
-  const presetQueries = [
-    { label: "Due", q: "is:due" },
-    { label: "New", q: "is:new" },
-    { label: "Learning", q: "is:learning" },
-    { label: "Suspended", q: "is:suspended" },
-    { label: "Flagged (any)", q: "-flag:0" },
-    { label: "Lapses today", q: "rated:1:1" },
-  ];
+  const presetQueries = $derived([
+    { label: $t("study.anki.browse.p_due"), q: "is:due" },
+    { label: $t("study.anki.browse.p_new"), q: "is:new" },
+    { label: $t("study.anki.browse.p_learning"), q: "is:learning" },
+    { label: $t("study.anki.browse.p_suspended"), q: "is:suspended" },
+    { label: $t("study.anki.browse.p_flagged"), q: "-flag:0" },
+    { label: $t("study.anki.browse.p_lapsed_today"), q: "rated:1:1" },
+  ]);
 
   function fmtDate(ms: number | null): string {
     if (!ms) return "—";
     const d = new Date(ms);
-    return d.toLocaleDateString(undefined, {
+    return d.toLocaleDateString("pt-BR", {
       day: "2-digit",
       month: "short",
       year: "2-digit",
@@ -135,7 +136,7 @@
   function fmtRelativeSecs(secs: number): string {
     const now = Math.floor(Date.now() / 1000);
     const diff = now - secs;
-    if (diff < 60) return "now";
+    if (diff < 60) return "agora";
     if (diff < 3600) return `${Math.floor(diff / 60)}min`;
     if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
     if (diff < 86400 * 7) return `${Math.floor(diff / 86400)}d`;
@@ -173,15 +174,15 @@
   function queueLabel(q: string): string {
     switch (q) {
       case "new":
-        return "New";
+        return $t("study.anki.browse.state_new");
       case "learning":
-        return "Learn";
+        return $t("study.anki.browse.state_learning");
       case "review":
-        return "Review";
+        return $t("study.anki.browse.state_review");
       case "day_learn_relearn":
         return "Relearn";
       case "suspended":
-        return "Suspended";
+        return $t("study.anki.browse.state_suspended");
       case "user_buried":
         return "Buried";
       case "sched_buried":
@@ -549,17 +550,17 @@
 </script>
 
 <section class="study-page">
-  <PageHero title="Search" />
+  <PageHero title={$t("study.anki.sidebar.browse")} />
 
   <div class="search-row">
     <input
       type="search"
       class="search-input"
       bind:value={query}
-      placeholder="deck:English is:due tag:vocab"
+      placeholder={$t("study.anki.browse.search_placeholder")}
       aria-label="Search query"
     />
-    <span class="total">{total} {total === 1 ? "card" : "cards"}</span>
+    <span class="total">{$t("study.anki.browse.cards_total", { count: total })}</span>
   </div>
 
   <div class="presets">
@@ -571,26 +572,26 @@
   </div>
 
   {#if selected.size > 0}
-    <div class="bulk-bar" role="toolbar" aria-label="Bulk actions">
-      <span class="bulk-count">{selected.size} selected</span>
+    <div class="bulk-bar" role="toolbar" aria-label={$t("study.anki.browse.bulk_aria")}>
+      <span class="bulk-count">{$t("study.anki.browse.n_selected", { count: selected.size })}</span>
       <button type="button" class="bulk-btn" onclick={bulkSuspend} disabled={busy}>
-        Suspend
+        {$t("study.anki.browse.suspend")}
       </button>
       <button type="button" class="bulk-btn" onclick={bulkUnsuspend} disabled={busy}>
-        Unsuspend
+        {$t("study.anki.browse.unsuspend")}
       </button>
       <button type="button" class="bulk-btn" onclick={bulkBury} disabled={busy}>
-        Bury
+        {$t("study.anki.browse.bury")}
       </button>
       <details class="flag-menu">
-        <summary class="bulk-btn">Flag</summary>
+        <summary class="bulk-btn">{$t("study.anki.browse.flag")}</summary>
         <div class="flag-grid">
           {#each [
-            ["No flag", 0, "transparent"],
-            ["Red", 1, "var(--error)"],
-            ["Orange", 2, "var(--warning, var(--accent))"],
-            ["Green", 3, "var(--success, var(--accent))"],
-            ["Blue", 4, "var(--accent)"],
+            [$t("study.anki.browse.flag_none"), 0, "transparent"],
+            [$t("study.anki.browse.flag_red"), 1, "var(--error)"],
+            [$t("study.anki.browse.flag_orange"), 2, "var(--warning, var(--accent))"],
+            [$t("study.anki.browse.flag_green"), 3, "var(--success, var(--accent))"],
+            [$t("study.anki.browse.flag_blue"), 4, "var(--accent)"],
           ] as [label, n, color] (n)}
             <button
               type="button"
@@ -610,7 +611,7 @@
         onclick={() => (bulkDeckPickerOpen = true)}
         disabled={busy}
       >
-        Move deck
+        {$t("study.anki.decks.move")}
       </button>
       <button
         type="button"
@@ -618,7 +619,7 @@
         onclick={() => { bulkTagMode = "add"; bulkTagOpen = true; }}
         disabled={busy}
       >
-        Add tag
+        {$t("study.anki.browse.add_tag")}
       </button>
       <button
         type="button"
@@ -626,7 +627,7 @@
         onclick={() => { bulkTagMode = "remove"; bulkTagOpen = true; }}
         disabled={busy}
       >
-        Remove tag
+        {$t("study.anki.browse.remove_tag")}
       </button>
       <button
         type="button"
@@ -634,10 +635,10 @@
         onclick={askDelete}
         disabled={busy}
       >
-        Delete
+        {$t("study.common.delete")}
       </button>
       <button type="button" class="bulk-btn ghost" onclick={clearSelection}>
-        Clear
+        {$t("study.common.clear")}
       </button>
     </div>
   {/if}
@@ -648,18 +649,18 @@
       class="util-btn"
       onclick={() => { unburyDeckTarget = null; unburyDeckPickerOpen = true; }}
       disabled={busy}
-      title="Unbury buried cards from an entire deck"
+      title={$t("study.anki.browse.unbury_deck_hint")}
     >
-      Unbury buried…
+      {$t("study.anki.browse.unbury_deck")}
     </button>
   </div>
 
   {#if loading}
-    <p class="muted">Searching…</p>
+    <p class="muted">{$t("study.anki.revlog.searching")}</p>
   {:else if error}
     <p class="error">{error}</p>
   {:else if items.length === 0}
-    <p class="muted center">No cards found.</p>
+    <p class="muted center">{$t("study.anki.browse.no_cards")}</p>
   {:else}
     <div class="table-wrap">
       <table class="card-table">
@@ -668,7 +669,7 @@
             <th class="cb-col">
               <input
                 type="checkbox"
-                aria-label="Select all visible"
+                aria-label={$t("study.anki.media.select_visible")}
                 checked={items.every((c) => selected.has(c.id))}
                 onchange={(e) => {
                   if ((e.target as HTMLInputElement).checked) selectAllVisible();
@@ -677,13 +678,13 @@
               />
             </th>
             <th class="flag-col"></th>
-            <th>Front</th>
-            <th class="deck-col">Deck</th>
-            <th class="state-col">Estado</th>
+            <th>{$t("study.anki.browse.th_front")}</th>
+            <th class="deck-col">{$t("study.anki.sidebar.decks")}</th>
+            <th class="state-col">{$t("study.anki.browse.th_state")}</th>
             <th class="num">Ivl</th>
             <th class="num">Reps</th>
-            <th class="num">Lapsos</th>
-            <th class="date-col">Modificado</th>
+            <th class="num">{$t("study.anki.settings.leech_hint").split(" ")[0] === "lapsos" ? "Lapsos" : "Lapses"}</th>
+            <th class="date-col">{$t("study.anki.browse.th_modified")}</th>
           </tr>
         </thead>
         <tbody>
@@ -739,7 +740,7 @@
         onclick={nextPage}
         disabled={offset + limit >= total || loading}
       >
-        Próxima →
+        {$t("study.anki.browse.next_page")} →
       </button>
     </div>
   {/if}
@@ -747,9 +748,9 @@
 
 <ConfirmDialog
   bind:open={confirmOpen}
-  title="Delete cards"
-  message="{selected.size} cards will be deleted permanently. This action cannot be undone."
-  confirmLabel="Delete"
+  title={$t("study.anki.browse.delete_cards_title")}
+  message={$t("study.anki.browse.delete_cards_confirm", { count: selected.size })}
+  confirmLabel={$t("study.common.delete")}
   variant="danger"
   onConfirm={confirmAndDo}
 />
@@ -763,9 +764,9 @@
     }}
   >
     <div class="modal" role="dialog" aria-modal="true">
-      <h3>Move {selected.size} cards</h3>
+      <h3>Mover {selected.size} cards</h3>
       <label>
-        <span>New deck</span>
+        <span>{$t("study.anki.decks.new_deck")}</span>
         <select bind:value={bulkDeckTarget}>
           {#each allDecks.filter((d) => !d.filtered) as d (d.id)}
             <option value={d.id}>{d.name}</option>
@@ -778,7 +779,7 @@
           class="btn-secondary"
           onclick={() => (bulkDeckPickerOpen = false)}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -786,7 +787,7 @@
           onclick={bulkSetDeck}
           disabled={busy || bulkDeckTarget == null}
         >
-          Move
+          Mover
         </button>
       </div>
     </div>
@@ -801,16 +802,16 @@
   >
     <div class="modal" role="dialog" aria-modal="true">
       <h3>
-        {bulkTagMode === "add" ? "Add tag" : "Remove tag"}
+        {bulkTagMode === "add" ? $t("study.anki.browse.add_tag") : $t("study.anki.browse.remove_tag")}
         em {selectedNoteIds().length}
-        {selectedNoteIds().length === 1 ? "note" : "notes"}
+        {$t("study.anki.browse.notes_count", { count: selectedNoteIds().length })}
       </h3>
       <label>
-        <span>Tags (space-separated; use <code>::</code> for hierarchy)</span>
+        <span>{$t("study.anki.browse.tags_input_hint")}</span>
         <input
           type="text"
           bind:value={bulkTagInput}
-          placeholder="e.g. book::ch1"
+          placeholder="exemplo livro::cap1"
           onkeydown={(e) => { if (e.key === "Enter") bulkApplyTags(); }}
         />
       </label>
@@ -821,7 +822,7 @@
           onclick={() => (bulkTagOpen = false)}
           disabled={busy}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -829,7 +830,7 @@
           onclick={bulkApplyTags}
           disabled={busy || bulkTagInput.trim() === ""}
         >
-          {bulkTagMode === "add" ? "Add" : "Remove"}
+          {bulkTagMode === "add" ? "Adicionar" : "Remover"}
         </button>
       </div>
     </div>
@@ -843,15 +844,14 @@
     onclick={(e) => { if (e.target === e.currentTarget) unburyDeckPickerOpen = false; }}
   >
     <div class="modal" role="dialog" aria-modal="true">
-      <h3>Unbury buried cards</h3>
+      <h3>Reativar cards enterrados</h3>
       <p class="modal-hint">
-        Reverts the buried state of cards in the selected deck, returning them
-        to the normal queues.
+        {$t("study.anki.browse.bury_hint")}
       </p>
       <label>
         <span>Deck</span>
         <select bind:value={unburyDeckTarget}>
-          <option value={null}>Select…</option>
+          <option value={null}>Selecione…</option>
           {#each allDecks as d (d.id)}
             <option value={d.id}>{d.name}</option>
           {/each}
@@ -863,7 +863,7 @@
           class="btn-secondary"
           onclick={() => (unburyDeckPickerOpen = false)}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -871,7 +871,7 @@
           onclick={unburyDeckAction}
           disabled={busy || unburyDeckTarget == null}
         >
-          Unbury
+          Reativar
         </button>
       </div>
     </div>
@@ -885,16 +885,16 @@
     onclick={(e) => { if (e.target === e.currentTarget) editNoteOpen = false; }}
   >
     <div class="modal modal-wide" role="dialog" aria-modal="true">
-      <h3>Edit note #{editNoteTarget.id}</h3>
+      <h3>Editar nota #{editNoteTarget.id}</h3>
       <div class="edit-fields">
         {#each editNoteFields as _field, idx (idx)}
           <label class="edit-field">
-            <span>Field {idx + 1}</span>
+            <span>Campo {idx + 1}</span>
             <textarea bind:value={editNoteFields[idx]} rows="2"></textarea>
           </label>
         {/each}
         <label class="edit-field">
-          <span>Tags (space-separated)</span>
+          <span>{$t("study.anki.browse.tags_separator")}</span>
           <input type="text" bind:value={editNoteTags} />
         </label>
       </div>
@@ -905,7 +905,7 @@
           onclick={() => (editNoteOpen = false)}
           disabled={editNoteBusy}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -913,7 +913,7 @@
           onclick={saveEditedNote}
           disabled={editNoteBusy}
         >
-          {editNoteBusy ? "Saving…" : "Save"}
+          {editNoteBusy ? $t("study.common.saving") : $t("study.common.save")}
         </button>
       </div>
     </div>
@@ -922,9 +922,9 @@
 
 <ConfirmDialog
   bind:open={confirmDeleteNoteOpen}
-  title="Delete note"
-  message="The note and all its associated cards will be removed. This can't be undone."
-  confirmLabel="Delete note"
+  title={$t("study.anki.browse.delete_note_title")}
+  message={$t("study.anki.browse.delete_note_confirm")}
+  confirmLabel={$t("study.anki.browse.delete_note_confirm_label")}
   variant="danger"
   onConfirm={confirmDeleteNote}
 />
@@ -940,16 +940,16 @@
     <div class="drawer" role="dialog" aria-modal="true">
       <header class="drawer-head">
         <h3>Card #{drawerCardId}</h3>
-        <button type="button" class="close-btn" onclick={closeDrawer} aria-label="Close">×</button>
+        <button type="button" class="close-btn" onclick={closeDrawer} aria-label="Fechar">×</button>
       </header>
       {#if drawerError}
         <p class="error">{drawerError}</p>
       {:else if !drawerStats}
-        <p class="muted">Loading…</p>
+        <p class="muted">Carregando…</p>
       {:else}
         <section class="drawer-section">
           <div class="drawer-section-head">
-            <h4>Content</h4>
+            <h4>{$t("study.anki.browse.content")}</h4>
             {#if drawerNote}
               <div class="drawer-section-actions">
                 <button
@@ -957,14 +957,14 @@
                   class="btn-link"
                   onclick={() => drawerNote && startEditNote(drawerNote)}
                 >
-                  Edit
+                  Editar
                 </button>
                 <button
                   type="button"
                   class="btn-link danger"
                   onclick={() => drawerNote && askDeleteNote(drawerNote.id)}
                 >
-                  Delete note
+                  Excluir nota
                 </button>
               </div>
             {/if}
@@ -989,11 +989,11 @@
         </section>
 
         <section class="drawer-section">
-          <h4>Other cards for this note</h4>
+          <h4>Outras cards desta nota</h4>
           {#if siblingsLoading}
-            <p class="muted small">Loading…</p>
+            <p class="muted small">{$t("study.common.loading")}</p>
           {:else if siblingCards.length <= 1}
-            <p class="muted small">This note has only this card.</p>
+            <p class="muted small">{$t("study.anki.browse.only_card")}</p>
           {:else}
             <ul class="sibling-list">
               {#each siblingCards as sib (sib.id)}
@@ -1025,9 +1025,9 @@
             <dd class="mono">{drawerStats.reviews_count}</dd>
             <dt>Lapsos</dt>
             <dd class="mono">{drawerStats.lapses_count}</dd>
-            <dt>Average time</dt>
+            <dt>{$t("study.anki.browse.avg_time")}</dt>
             <dd class="mono">{drawerStats.avg_seconds.toFixed(1)}s</dd>
-            <dt>Primeiro review</dt>
+            <dt>{$t("study.anki.browse.first_review")}</dt>
             <dd class="mono">{fmtDate(drawerStats.first_review_ms)}</dd>
             <dt>Último review</dt>
             <dd class="mono">{fmtDate(drawerStats.latest_review_ms)}</dd>
@@ -1052,7 +1052,7 @@
 
         {#if drawerStats.revlog.length > 0}
           <section class="drawer-section">
-            <h4>History ({drawerStats.revlog.length})</h4>
+            <h4>{$t("study.anki.browse.history", { count: drawerStats.revlog.length })}</h4>
             <ul class="revlog-list">
               {#each [...drawerStats.revlog].reverse().slice(0, 30) as r (r.id)}
                 <li>

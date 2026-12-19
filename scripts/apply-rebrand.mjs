@@ -28,7 +28,8 @@ const swap = (s) =>
   s
     .replaceAll("OmniGet", "GuroHub")
     .replaceAll("Omniget", "GuroHub")
-    .replaceAll("omniget", "gurohub")
+    // Leave real identifiers alone: URLs, package names, the deep-link scheme, CLI commands.
+    .replace(/(?<![\/.@`-])omniget(?![-\/:.]\S| claude)/g, "gurohub")
     .replaceAll("OMNIGET", "GUROHUB");
 
 function walk(node) {

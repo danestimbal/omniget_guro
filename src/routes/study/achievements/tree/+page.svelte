@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
 
@@ -26,35 +27,35 @@
     requires?: string;
   };
 
-  const TREE_NODES: TreeNode[] = [
-    { code: "xp:100", label: "100 XP", description: "Reach 100 XP", family: "xp", tier: "bronze", threshold: 100, icon: "✨" },
-    { code: "xp:500", label: "500 XP", description: "Reach 500 XP", family: "xp", tier: "bronze", threshold: 500, icon: "⭐", requires: "xp:100" },
-    { code: "xp:1000", label: "1k XP", description: "One thousand XP", family: "xp", tier: "silver", threshold: 1000, icon: "🌟", requires: "xp:500" },
-    { code: "xp:5000", label: "5k XP", description: "Five thousand XP", family: "xp", tier: "silver", threshold: 5000, icon: "💫", requires: "xp:1000" },
-    { code: "xp:10000", label: "10k XP", description: "Ten thousand XP", family: "xp", tier: "gold", threshold: 10000, icon: "🏆", requires: "xp:5000" },
+  const TREE_NODES = $derived.by((): TreeNode[] => [
+    { code: "xp:100", label: $t("study.achv.tree.xp_100_label"), description: $t("study.achv.tree.xp_100_desc"), family: "xp", tier: "bronze", threshold: 100, icon: "✨" },
+    { code: "xp:500", label: $t("study.achv.tree.xp_500_label"), description: $t("study.achv.tree.xp_500_desc"), family: "xp", tier: "bronze", threshold: 500, icon: "⭐", requires: "xp:100" },
+    { code: "xp:1000", label: $t("study.achv.tree.xp_1000_label"), description: $t("study.achv.tree.xp_1000_desc"), family: "xp", tier: "silver", threshold: 1000, icon: "🌟", requires: "xp:500" },
+    { code: "xp:5000", label: $t("study.achv.tree.xp_5000_label"), description: $t("study.achv.tree.xp_5000_desc"), family: "xp", tier: "silver", threshold: 5000, icon: "💫", requires: "xp:1000" },
+    { code: "xp:10000", label: $t("study.achv.tree.xp_10000_label"), description: $t("study.achv.tree.xp_10000_desc"), family: "xp", tier: "gold", threshold: 10000, icon: "🏆", requires: "xp:5000" },
 
-    { code: "lessons:1", label: "First lesson", description: "Complete a lesson", family: "lessons", tier: "bronze", threshold: 1, counterKey: "lessons_completed", icon: "🎓" },
-    { code: "lessons:10", label: "10 lessons", description: "10 lessons completed", family: "lessons", tier: "bronze", threshold: 10, counterKey: "lessons_completed", icon: "📚", requires: "lessons:1" },
-    { code: "lessons:50", label: "50 lessons", description: "Half a century", family: "lessons", tier: "silver", threshold: 50, counterKey: "lessons_completed", icon: "📖", requires: "lessons:10" },
-    { code: "lessons:100", label: "100 lessons", description: "One hundred lessons", family: "lessons", tier: "gold", threshold: 100, counterKey: "lessons_completed", icon: "🥇", requires: "lessons:50" },
+    { code: "lessons:1", label: $t("study.achv.tree.lessons_1_label"), description: $t("study.achv.tree.lessons_1_desc"), family: "lessons", tier: "bronze", threshold: 1, counterKey: "lessons_completed", icon: "🎓" },
+    { code: "lessons:10", label: $t("study.achv.tree.lessons_10_label"), description: $t("study.achv.tree.lessons_10_desc"), family: "lessons", tier: "bronze", threshold: 10, counterKey: "lessons_completed", icon: "📚", requires: "lessons:1" },
+    { code: "lessons:50", label: $t("study.achv.tree.lessons_50_label"), description: $t("study.achv.tree.lessons_50_desc"), family: "lessons", tier: "silver", threshold: 50, counterKey: "lessons_completed", icon: "📖", requires: "lessons:10" },
+    { code: "lessons:100", label: $t("study.achv.tree.lessons_100_label"), description: $t("study.achv.tree.lessons_100_desc"), family: "lessons", tier: "gold", threshold: 100, counterKey: "lessons_completed", icon: "🥇", requires: "lessons:50" },
 
-    { code: "focus:60", label: "1h focused", description: "1h of focus", family: "focus", tier: "bronze", threshold: 60, counterKey: "focus_minutes", icon: "🧘" },
-    { code: "focus:600", label: "10h focused", description: "10h of focus", family: "focus", tier: "silver", threshold: 600, counterKey: "focus_minutes", icon: "🎯", requires: "focus:60" },
-    { code: "focus:6000", label: "100h focused", description: "100h of focus", family: "focus", tier: "gold", threshold: 6000, counterKey: "focus_minutes", icon: "🔥", requires: "focus:600" },
+    { code: "focus:60", label: $t("study.achv.tree.focus_60_label"), description: $t("study.achv.tree.focus_60_desc"), family: "focus", tier: "bronze", threshold: 60, counterKey: "focus_minutes", icon: "🧘" },
+    { code: "focus:600", label: $t("study.achv.tree.focus_600_label"), description: $t("study.achv.tree.focus_600_desc"), family: "focus", tier: "silver", threshold: 600, counterKey: "focus_minutes", icon: "🎯", requires: "focus:60" },
+    { code: "focus:6000", label: $t("study.achv.tree.focus_6000_label"), description: $t("study.achv.tree.focus_6000_desc"), family: "focus", tier: "gold", threshold: 6000, counterKey: "focus_minutes", icon: "🔥", requires: "focus:600" },
 
-    { code: "streak:3", label: "3 days", description: "3-day streak", family: "streak", tier: "bronze", threshold: 3, icon: "🔥" },
-    { code: "streak:7", label: "7 days", description: "1 week streak", family: "streak", tier: "bronze", threshold: 7, icon: "🔥🔥", requires: "streak:3" },
-    { code: "streak:30", label: "30 days", description: "A whole month", family: "streak", tier: "silver", threshold: 30, icon: "🔥🔥🔥", requires: "streak:7" },
-    { code: "streak:100", label: "100 days", description: "Steel habit", family: "streak", tier: "gold", threshold: 100, icon: "🏅", requires: "streak:30" },
-  ];
+    { code: "streak:3", label: $t("study.achv.tree.streak_3_label"), description: $t("study.achv.tree.streak_3_desc"), family: "streak", tier: "bronze", threshold: 3, icon: "🔥" },
+    { code: "streak:7", label: $t("study.achv.tree.streak_7_label"), description: $t("study.achv.tree.streak_7_desc"), family: "streak", tier: "bronze", threshold: 7, icon: "🔥🔥", requires: "streak:3" },
+    { code: "streak:30", label: $t("study.achv.tree.streak_30_label"), description: $t("study.achv.tree.streak_30_desc"), family: "streak", tier: "silver", threshold: 30, icon: "🔥🔥🔥", requires: "streak:7" },
+    { code: "streak:100", label: $t("study.achv.tree.streak_100_label"), description: $t("study.achv.tree.streak_100_desc"), family: "streak", tier: "gold", threshold: 100, icon: "🏅", requires: "streak:30" },
+  ]);
 
   type Family = "xp" | "lessons" | "focus" | "streak";
-  const FAMILIES: { key: Family; title: string; emoji: string; counterKey?: string }[] = [
+  const FAMILIES = $derived([
     { key: "xp", title: "XP", emoji: "✨" },
-    { key: "lessons", title: "Lessons", emoji: "📚", counterKey: "lessons_completed" },
-    { key: "focus", title: "Focus", emoji: "🧘", counterKey: "focus_minutes" },
+    { key: "lessons", title: $t("study.achv.tree.fam_lessons"), emoji: "📚", counterKey: "lessons_completed" },
+    { key: "focus", title: $t("study.achv.tree.fam_focus"), emoji: "🧘", counterKey: "focus_minutes" },
     { key: "streak", title: "Streak", emoji: "🔥" },
-  ];
+  ]);
 
   let loading = $state(true);
   let error = $state("");
@@ -143,33 +144,33 @@
 
   function fmtRel(secs: number): string {
     const days = Math.floor((Date.now() / 1000 - secs) / 86400);
-    if (days <= 0) return "today";
-    if (days === 1) return "yesterday";
-    if (days < 30) return `${days}d ago`;
-    if (days < 365) return `${Math.floor(days / 30)}mo ago`;
-    return `${Math.floor(days / 365)}y ago`;
+    if (days <= 0) return "hoje";
+    if (days === 1) return "ontem";
+    if (days < 30) return $t("study.achv.tree.d_ago", { count: days });
+    if (days < 365) return $t("study.achv.tree.mo_ago", { count: Math.floor(days / 30) });
+    return $t("study.achv.tree.y_ago", { count: Math.floor(days / 365) });
   }
 
   onMount(load);
 </script>
 
 <section class="tree-page">
-  <PageHero title="Skill tree" subtitle="Visual prerequisites by family" />
+  <PageHero title="Skill tree" subtitle={$t("study.achv.tree.subtitle")} />
 
   <header class="actions">
-    <a class="link" href="/study/achievements">← Back to dashboard</a>
-    <a class="link" href="/study/achievements/charts">Progression charts →</a>
+    <a class="link" href="/study/achievements">← Voltar pra dashboard</a>
+    <a class="link" href="/study/achievements/charts">{$t("study.achv.charts.link")} →</a>
   </header>
 
   {#if loading}
-    <div class="state">Loading…</div>
+    <div class="state">{$t("study.common.loading")}</div>
   {:else if error}
     <div class="state err">{error}</div>
   {:else}
     <div class="legend">
-      <span class="leg unlocked"><span class="dot"></span>unlocked</span>
-      <span class="leg available"><span class="dot"></span>available</span>
-      <span class="leg locked"><span class="dot"></span>locked</span>
+      <span class="leg unlocked"><span class="dot"></span>{$t("study.achv.tree.unlocked")}</span>
+      <span class="leg available"><span class="dot"></span>{$t("study.achv.tree.available")}</span>
+      <span class="leg locked"><span class="dot"></span>{$t("study.achv.tree.locked")}</span>
     </div>
 
     <div class="trees">
@@ -241,24 +242,24 @@
             type="button"
             class="detail-close"
             onclick={() => (selectedCode = null)}
-            aria-label="Close"
+            aria-label="Fechar"
           >×</button>
         </header>
         <p>{detail.description}</p>
         {#if dState === "unlocked"}
           <p class="detail-status ok">
-            ✓ Unlocked{dUnlock ? ` ${fmtRel(dUnlock.unlocked_at)}` : ""}
+            ✓ Desbloqueado{dUnlock ? ` ${fmtRel(dUnlock.unlocked_at)}` : ""}
           </p>
         {:else}
           {#if detail.requires}
             {@const reqState = unlockedSet.has(detail.requires) ? "ok" : "locked"}
             <p class="detail-status">
-              <span class="muted">Prerequisite:</span>
+              <span class="muted">{$t("study.achv.tree.prereq")}</span>
               <code>{detail.requires}</code>
               {#if reqState === "ok"}
                 <span class="ok">✓</span>
               {:else}
-                <span class="warn">pending</span>
+                <span class="warn">pendente</span>
               {/if}
             </p>
           {/if}

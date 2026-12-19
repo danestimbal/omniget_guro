@@ -1,5 +1,6 @@
 <script lang="ts">
   import { pluginInvoke } from "$lib/plugin-invoke";
+import { t } from "$lib/i18n";
   import {
     studySubjectsListForCourse,
     studySubjectsSetForCourse,
@@ -88,32 +89,32 @@
     class="backdrop"
     role="dialog"
     aria-modal="true"
-    aria-label="Edit subjects"
+    aria-label={$t("study.course.subjects_edit_aria")}
     tabindex="-1"
     onkeydown={onBackdropKey}
   >
     <button
       type="button"
       class="backdrop-btn"
-      aria-label="Close"
+      aria-label="Fechar"
       onclick={onClose}
     ></button>
     <div class="modal" role="document">
       <header class="head">
-        <h2>Course subjects</h2>
-        <button type="button" class="close" onclick={onClose} aria-label="Close">×</button>
+        <h2>{$t("study.course.subjects_edit_title")}</h2>
+        <button type="button" class="close" onclick={onClose} aria-label={$t("study.common.close")}>×</button>
       </header>
       <div class="body">
         {#if loading}
-          <p class="muted">Loading…</p>
+          <p class="muted">{$t("study.common.loading")}</p>
         {:else if error}
           <p class="error">{error}</p>
         {:else if allSubjects.length === 0}
           <p class="muted">
-            No subjects created yet. Go to the Focus tab and create one first.
+            {$t("study.course.subjects_empty")}
           </p>
         {:else}
-          <ul class="list" aria-label="List of subjects">
+          <ul class="list" aria-label={$t("study.course.subjects_list_aria")}>
             {#each allSubjects as s (s.id)}
               {@const isSelected = selected.has(s.id)}
               <li>
@@ -134,14 +135,14 @@
         {/if}
       </div>
       <footer class="foot">
-        <button type="button" class="btn ghost" onclick={onClose}>Cancel</button>
+        <button type="button" class="btn ghost" onclick={onClose}>Cancelar</button>
         <button
           type="button"
           class="btn primary"
           disabled={!dirty || saving}
           onclick={save}
         >
-          {saving ? "Saving…" : "Save"}
+          {saving ? "Salvando…" : "Salvar"}
         </button>
       </footer>
     </div>

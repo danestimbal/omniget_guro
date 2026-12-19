@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
   import ConfirmDialog from "$lib/study-components/ConfirmDialog.svelte";
@@ -105,7 +106,7 @@
         "study:anki:deckconfig:create",
         { name },
       );
-      showToast("ok", `Preset "${name}" created`);
+      showToast("ok", `Preset "${name}" criado`);
       createName = "";
       await load();
     } catch (e) {
@@ -154,7 +155,7 @@
       await pluginInvoke("study", "study:anki:deckconfig:update", {
         config: updated,
       });
-      showToast("ok", "Preset updated");
+      showToast("ok", $t("study.anki.preset_updated"));
       editing = null;
       editForm = null;
       await load();
@@ -178,7 +179,7 @@
       await pluginInvoke("study", "study:anki:deckconfig:delete", {
         id: deleteTarget.id,
       });
-      showToast("ok", `Preset "${deleteTarget.name}" removed`);
+      showToast("ok", `Preset "${deleteTarget.name}" removido`);
       confirmDeleteOpen = false;
       deleteTarget = null;
       await load();
@@ -199,8 +200,8 @@
 
 <section class="study-page">
   <PageHero
-    title="Deck presets"
-    subtitle="Reusable settings (limits, FSRS, learning steps)"
+    title="Presets de deck"
+    subtitle={$t("study.anki.presets.subtitle")}
   />
 
   {#if toast}
@@ -210,14 +211,14 @@
   {/if}
 
   <div class="toolbar">
-    <a class="back-link" href="/study/anki/decks">← Back to Decks</a>
+    <a class="back-link" href="/study/anki/decks">← Voltar pra Decks</a>
   </div>
 
   <div class="create-row">
     <input
       type="text"
       class="name-input"
-      placeholder="New preset name…"
+      placeholder="Nome do novo preset…"
       bind:value={createName}
       onkeydown={(e) => { if (e.key === "Enter") create(); }}
     />
@@ -227,17 +228,17 @@
       onclick={create}
       disabled={creating || !createName.trim()}
     >
-      {creating ? "Creating…" : "Create preset"}
+      {creating ? $t("study.anki.presets.creating") : $t("study.anki.presets.create")}
     </button>
   </div>
 
   {#if loading}
-    <div class="state">Loading…</div>
+    <div class="state">{$t("study.common.loading")}</div>
   {:else if error}
     <div class="state err">{error}</div>
   {:else if summaries.length === 0}
     <div class="empty">
-      <p>No presets yet.</p>
+      <p>{$t("study.anki.presets.none_yet")}</p>
     </div>
   {:else}
     <ul class="preset-list">
@@ -247,12 +248,12 @@
             <div class="preset-name">
               {p.name}
               {#if p.id === DEFAULT_PRESET_ID}
-                <span class="badge">default</span>
+                <span class="badge">{$t("study.anki.presets.default_badge")}</span>
               {/if}
             </div>
             <div class="preset-meta">
-              {p.use_count === 1 ? "1 deck uses it" : `${p.use_count} decks use it`}
-              · updated {fmtTime(p.mtime_secs)}
+              {p.use_count === 1 ? "1 deck usa" : `${p.use_count} decks usam`}
+              · atualizado {fmtTime(p.mtime_secs)}
             </div>
           </div>
           <div class="preset-actions">
@@ -261,7 +262,7 @@
               class="btn ghost sm"
               onclick={() => startEdit(p)}
             >
-              Edit
+              Editar
             </button>
             <button
               type="button"
@@ -269,12 +270,12 @@
               onclick={() => askDelete(p)}
               disabled={p.id === DEFAULT_PRESET_ID || p.use_count > 0}
               title={p.id === DEFAULT_PRESET_ID
-                ? "The default preset can't be deleted"
+                ? $t("study.anki.presets.default_undeletable")
                 : p.use_count > 0
-                  ? "Move decks to another preset before deleting"
+                  ? "Mover decks pra outro preset antes de apagar"
                   : ""}
             >
-              Delete
+              Apagar
             </button>
           </div>
         </li>
@@ -290,11 +291,11 @@
     onclick={(e) => { if (e.target === e.currentTarget) editing = null; }}
   >
     <div class="modal modal-wide" role="dialog" aria-modal="true">
-      <h3>Edit preset · {editing.name}</h3>
+      <h3>{$t("study.anki.presets.edit_title", { name: editing.name })}</h3>
 
       <div class="form-grid">
         <label class="field">
-          <span>New cards / day</span>
+          <span>Novos cards / dia</span>
           <input
             type="number"
             min="0"
@@ -302,7 +303,7 @@
           />
         </label>
         <label class="field">
-          <span>Reviews / day</span>
+          <span>Reviews / dia</span>
           <input
             type="number"
             min="0"
@@ -310,7 +311,7 @@
           />
         </label>
         <label class="field">
-          <span>Desired retention (FSRS)</span>
+          <span>{$t("study.anki.presets.retention")}</span>
           <input
             type="number"
             step="0.01"
@@ -320,7 +321,7 @@
           />
         </label>
         <label class="field">
-          <span>Leech threshold</span>
+          <span>Limite de leech</span>
           <input
             type="number"
             min="1"
@@ -346,18 +347,18 @@
       </div>
 
       <fieldset class="check-group">
-        <legend>Behavior</legend>
+        <legend>Comportamento</legend>
         <label class="check">
           <input type="checkbox" bind:checked={editForm.bury_new} />
-          <span>Bury related new cards</span>
+          <span>Enterrar novos cards relacionados</span>
         </label>
         <label class="check">
           <input type="checkbox" bind:checked={editForm.bury_reviews} />
-          <span>Bury related reviews</span>
+          <span>Enterrar reviews relacionados</span>
         </label>
         <label class="check">
           <input type="checkbox" bind:checked={editForm.disable_autoplay} />
-          <span>Disable media autoplay</span>
+          <span>{$t("study.anki.presets.disable_media_autoplay")}</span>
         </label>
         <label class="check">
           <input type="checkbox" bind:checked={editForm.show_timer} />
@@ -372,7 +373,7 @@
           onclick={() => { editing = null; editForm = null; }}
           disabled={editBusy}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -380,7 +381,7 @@
           onclick={saveEdit}
           disabled={editBusy}
         >
-          {editBusy ? "Saving…" : "Save"}
+          {editBusy ? "Salvando…" : "Salvar"}
         </button>
       </div>
     </div>
@@ -389,11 +390,11 @@
 
 <ConfirmDialog
   bind:open={confirmDeleteOpen}
-  title="Delete preset"
+  title={$t("study.anki.presets.delete_title")}
   message={deleteTarget
-    ? `Delete the preset "${deleteTarget.name}"? Decks using it move to the default preset.`
+    ? $t("study.anki.presets.delete_confirm", { name: deleteTarget.name })
     : ""}
-  confirmLabel="Delete"
+  confirmLabel={$t("study.common.delete")}
   variant="danger"
   onConfirm={confirmDelete}
 />

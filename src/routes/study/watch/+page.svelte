@@ -623,7 +623,7 @@
                     {
                       path: currentSubtitle,
                       lang: "default",
-                      label: "Default",
+                      label: $t("study.player.quality_default"),
                       format: "vtt",
                       default: true,
                     },
@@ -647,6 +647,7 @@
               onSkipGap={() => {}}
               onTheaterToggle={() => {}}
               onClose={back}
+              onError={onVideoError}
             />
           {/key}
         </div>

@@ -1,3 +1,5 @@
+import { get } from "svelte/store";
+import { t } from "$lib/i18n";
 import { pluginInvoke } from "$lib/plugin-invoke";
 import { musicPlayer, type MusicTrack } from "./player-store.svelte";
 
@@ -242,7 +244,7 @@ class SoundCloudStore {
     }>("open_auth_webview", {
       request: {
         url: "https://soundcloud.com/signin",
-        title: "Sign in with SoundCloud",
+        title: "Entrar com SoundCloud",
         cookieDomains: [".soundcloud.com", "soundcloud.com"],
         successUrlContains: null,
         waitForCookie: "oauth_token",
@@ -250,7 +252,7 @@ class SoundCloudStore {
       },
     });
     if (!result?.cookies || result.cookies.length === 0) {
-      throw new Error("Didn't capture your sign-in. Try again.");
+      throw new Error(get(t)("study.music.store.login_not_captured"));
     }
     const cookiesJson = JSON.stringify(result.cookies);
     await pluginInvoke("study", "study:soundcloud:auth:set_cookies", {
@@ -439,7 +441,7 @@ async function resolveSoundcloudStream(
   track: MusicTrack,
 ): Promise<{ url: string; is_hls: boolean }> {
   const scId = (track as any).soundcloud_id as number | undefined;
-  if (!scId) throw new Error("Track has no soundcloud_id");
+  if (!scId) throw new Error("Track sem soundcloud_id");
   const res = await pluginInvoke<{ url: string; is_hls: boolean }>(
     "study",
     "study:soundcloud:stream:resolve",

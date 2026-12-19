@@ -3,6 +3,7 @@
     notesCoverSetExternal,
     notesCoverRemove,
   } from "$lib/notes-bridge";
+import { t } from "$lib/i18n";
 
   type Props = {
     open: boolean;
@@ -30,7 +31,7 @@
     const url = urlDraft.trim();
     if (!url) return;
     if (!/^https?:\/\//i.test(url)) {
-      error = "URL precisa começar com http:// ou https://";
+      error = $t("study.notes.nb.cover_url_error");
       return;
     }
     busy = true;
@@ -71,10 +72,10 @@
     }}
   >
     <div class="modal" role="dialog" aria-label="Cover image">
-      <h3>Page cover</h3>
+      <h3>{$t("study.notes.cover.title")}</h3>
 
       <p class="hint">
-        Cole uma URL externa (https://...). Upload local de arquivo entra em sessão futura.
+        {$t("study.notes.cover.hint")}
       </p>
 
       <label class="field">
@@ -113,12 +114,12 @@
             onclick={removeCover}
             disabled={busy}
           >
-            Remove cover
+            Remover capa
           </button>
         {/if}
         <span class="footer-spacer"></span>
         <button type="button" class="btn ghost" onclick={onClose} disabled={busy}>
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -126,7 +127,7 @@
           onclick={saveExternal}
           disabled={busy || !urlDraft.trim()}
         >
-          {busy ? "Saving…" : "Save"}
+          {busy ? "Salvando…" : "Salvar"}
         </button>
       </footer>
     </div>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import PageHero from "$lib/study-components/PageHero.svelte";
 
   let isMac = $state(false);
@@ -15,88 +16,88 @@
   type Row = { keys: string[]; desc: string };
   type Section = { title: string; rows: Row[] };
 
-  const SECTIONS = $derived<Section[]>([
+  const SECTIONS = $derived([
     {
-      title: "Structural editing",
+      title: $t("study.notes.shortcuts.sec_structure"),
       rows: [
-        { keys: ["Tab"], desc: "Indent (becomes a child of the previous block)" },
-        { keys: ["Shift+Tab"], desc: "Outdent (moves up one level)" },
-        { keys: ["Alt+↑"], desc: "Move block up" },
-        { keys: ["Alt+↓"], desc: "Move block down" },
-        { keys: [`${meta}+Shift+K`], desc: "Delete block (with confirmation)" },
-        { keys: [`${meta}+/`], desc: "Collapse/expand block" },
-        { keys: [`${meta}+D`], desc: "Duplicate block (with its whole subtree)" },
+        { keys: ["Tab"], desc: $t("study.notes.shortcuts.indent") },
+        { keys: ["Shift+Tab"], desc: $t("study.notes.shortcuts.outdent") },
+        { keys: ["Alt+↑"], desc: $t("study.notes.shortcuts.move_up") },
+        { keys: ["Alt+↓"], desc: $t("study.notes.shortcuts.move_down") },
+        { keys: [`${meta}+Shift+K`], desc: $t("study.notes.shortcuts.delete_block") },
+        { keys: [`${meta}+/`], desc: $t("study.notes.shortcuts.collapse") },
+        { keys: [`${meta}+D`], desc: $t("study.notes.shortcuts.duplicate") },
       ],
     },
     {
-      title: "Status TODO",
+      title: $t("study.notes.shortcuts.sec_todo"),
       rows: [
-        { keys: [`${meta}+Enter`], desc: "Cycle status (TODO → DOING → DONE → empty)" },
+        { keys: [`${meta}+Enter`], desc: $t("study.notes.shortcuts.cycle_status") },
       ],
     },
     {
-      title: "Inline formatting",
+      title: $t("study.notes.shortcuts.sec_inline"),
       rows: [
-        { keys: [`${meta}+B`], desc: "Bold (`**text**`)" },
-        { keys: [`${meta}+I`], desc: "Italic (`_text_`)" },
-        { keys: [`${meta}+Shift+S`], desc: "Strikethrough (`~~text~~`)" },
-        { keys: [`${meta}+Shift+C`], desc: "Code inline (`` `text` ``)" },
-        { keys: [`${meta}+Shift+.`], desc: "Blockquote (`> ` on the line)" },
+        { keys: [`${meta}+B`], desc: $t("study.notes.shortcuts.bold") },
+        { keys: [`${meta}+I`], desc: $t("study.notes.shortcuts.italic") },
+        { keys: [`${meta}+Shift+S`], desc: $t("study.notes.shortcuts.strike") },
+        { keys: [`${meta}+Shift+C`], desc: $t("study.notes.shortcuts.code_inline") },
+        { keys: [`${meta}+Shift+.`], desc: $t("study.notes.shortcuts.blockquote") },
       ],
     },
     {
-      title: "Insert via slash menu",
+      title: $t("study.notes.shortcuts.sec_slash"),
       rows: [
-        { keys: ["/"], desc: "Opens the slash menu (15 commands)" },
-        { keys: ["/todo /doing /done /later /now /waiting /canceled"], desc: "Sets the block status" },
-        { keys: ["/today"], desc: "Inserts today's ISO date" },
-        { keys: ["/date"], desc: "Inserts a [[YYYY-MM-DD]] link to today's journal" },
-        { keys: ["/page /tag /block"], desc: "Starts [[, # or ((" },
-        { keys: ["/code"], desc: "Inserts a code block ``` ```" },
-        { keys: ["/query"], desc: "Inserts a {{query (and (todo TODO))}} skeleton" },
-        { keys: ["/embed page", "/embed block"], desc: "Inserts {{embed [[…]]}} or {{embed ((…))}}" },
+        { keys: ["/"], desc: $t("study.notes.shortcuts.slash_open") },
+        { keys: ["/todo /doing /done /later /now /waiting /canceled"], desc: $t("study.notes.shortcuts.slash_status") },
+        { keys: ["/today"], desc: $t("study.notes.shortcuts.slash_today") },
+        { keys: ["/date"], desc: $t("study.notes.shortcuts.slash_date") },
+        { keys: ["/page /tag /block"], desc: $t("study.notes.shortcuts.slash_page_tag_block") },
+        { keys: ["/code"], desc: $t("study.notes.shortcuts.slash_code") },
+        { keys: ["/query"], desc: $t("study.notes.shortcuts.slash_query", { skeleton: "{{query (and (todo TODO))}}" }) },
+        { keys: ["/embed page", "/embed block"], desc: $t("study.notes.shortcuts.slash_embed", { first: "{{embed [[…]]}}", second: "{{embed ((…))}}" }) },
       ],
     },
     {
-      title: "Autocomplete inline",
+      title: $t("study.notes.shortcuts.sec_autocomplete"),
       rows: [
-        { keys: ["[["], desc: "Autocomplete of existing pages" },
-        { keys: ["#"], desc: "Autocomplete of tags" },
-        { keys: ["(("], desc: "Autocomplete of recent blocks (uuid)" },
+        { keys: ["[["], desc: $t("study.notes.shortcuts.ac_pages") },
+        { keys: ["#"], desc: $t("study.notes.shortcuts.ac_tags") },
+        { keys: ["(("], desc: $t("study.notes.shortcuts.ac_blocks") },
       ],
     },
     {
-      title: "History",
+      title: $t("study.notes.shortcuts.sec_history"),
       rows: [
-        { keys: [`${meta}+Z`], desc: "Undo the last block-content edit" },
-        { keys: [`${meta}+Alt+Z`], desc: "Undo the last structural operation (move/delete/insert)" },
-        { keys: [`${meta}+Shift+Z`, `${meta}+Y`], desc: "Redo the last structural operation" },
+        { keys: [`${meta}+Z`], desc: $t("study.notes.shortcuts.undo_content") },
+        { keys: [`${meta}+Alt+Z`], desc: $t("study.notes.shortcuts.undo_structural") },
+        { keys: [`${meta}+Shift+Z`, `${meta}+Y`], desc: $t("study.notes.shortcuts.redo_structural") },
       ],
     },
     {
-      title: "Exit",
+      title: $t("study.notes.shortcuts.sec_exit"),
       rows: [
-        { keys: ["Esc"], desc: "Close autocomplete / cancel selection" },
+        { keys: ["Esc"], desc: $t("study.notes.shortcuts.esc") },
       ],
     },
     {
-      title: "Markdown syntax recognized in the preview",
+      title: $t("study.notes.shortcuts.sec_md_preview"),
       rows: [
-        { keys: ["`> [!note]` `[!warn]` `[!info]` `[!success]` `[!tip]`"], desc: "Colored callout below the block" },
-        { keys: ["` ```lang `\\n`code`\\n` ``` `"], desc: "Code block syntax-highlighted (preview)" },
-        { keys: ["`$math$` or `$$display$$`"], desc: "LaTeX rendered via KaTeX (preview)" },
-        { keys: ["`| col1 | col2 |`\\n`|---|---|`\\n`|...|...|`"], desc: "Markdown table rendered below" },
-        { keys: ["`{{query (...)}}` `:sort X :limit N :offset M`"], desc: "Inline query with a live table + pagination" },
+        { keys: ["`> [!note]` `[!warn]` `[!info]` `[!success]` `[!tip]`"], desc: $t("study.notes.shortcuts.callout") },
+        { keys: ["` ```lang `\\n`code`\\n` ``` "], desc: $t("study.notes.shortcuts.code_block") },
+        { keys: [$t("study.notes.shortcuts.latex_sample")], desc: $t("study.notes.shortcuts.latex") },
+        { keys: ["`| col1 | col2 |`\\n`|---|---|`\\n`|...|...|`"], desc: $t("study.notes.shortcuts.table") },
+        { keys: ["`{{query (...)}}` `:sort X :limit N :offset M`"], desc: $t("study.notes.shortcuts.query_inline") },
       ],
     },
     {
-      title: "Search syntax",
+      title: $t("study.notes.shortcuts.sec_search"),
       rows: [
-        { keys: ["`tag:project`"], desc: "Filters blocks linking [[project]] or #project" },
-        { keys: ["`page:Daily`"], desc: "Filters blocks on the Daily page" },
-        { keys: ["`status:DOING`"], desc: "Filters by the status property" },
-        { keys: ["`before:2026-05-01`", "`after:2026-04-01`"], desc: "updated_at window" },
-        { keys: ["`tag:\"two words\"`"], desc: "Quotes for a value with a space" },
+        { keys: ["`tag:project`"], desc: $t("study.notes.shortcuts.search_tag") },
+        { keys: ["`page:Daily`"], desc: $t("study.notes.shortcuts.search_page") },
+        { keys: ["`status:DOING`"], desc: $t("study.notes.shortcuts.search_status") },
+        { keys: ["`before:2026-05-01`", "`after:2026-04-01`"], desc: $t("study.notes.shortcuts.search_date") },
+        { keys: ["`tag:\"two words\"`"], desc: $t("study.notes.shortcuts.search_quotes") },
       ],
     },
   ]);
@@ -104,13 +105,15 @@
 
 <section class="shortcuts-page">
   <PageHero
-    title="Notes editor shortcuts"
-    subtitle="Detected: {isMac ? 'Mac' : 'Windows/Linux'} ({meta} = {meta})"
+    title={$t("study.notes.shortcuts.page_title")}
+    subtitle={$t("study.notes.shortcuts.detected", {
+      platform: isMac ? "Mac" : "Windows/Linux",
+      meta,
+    })}
   />
 
   <p class="muted small">
-    This page is static — every shortcut listed is wired into the editor
-    at <code>/study/notes</code>. If something doesn't work, it's a bug.
+    {$t("study.notes.shortcuts.intro")}
   </p>
 
   {#each SECTIONS as section (section.title)}
@@ -122,7 +125,7 @@
             <tr>
               <td class="keys-cell">
                 {#each row.keys as k, i (i)}
-                  {#if i > 0} or {/if}
+                  {#if i > 0} {$t("study.notes.shortcuts.or")} {/if}
                   {#each k.split("+") as part, j (j)}
                     {#if j > 0}<span class="plus">+</span>{/if}
                     <kbd>{part}</kbd>

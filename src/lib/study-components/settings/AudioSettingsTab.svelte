@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n";
   import SettingsField from "./SettingsField.svelte";
   import SettingsSelect from "./SettingsSelect.svelte";
   import type { StudySettings } from "$lib/study-bridge";
@@ -20,8 +21,8 @@
 
 <section class="tab">
   <SettingsField
-    label="Default audio language"
-    description="Track auto-selected when a lesson has audio in multiple languages (video sidecars + .lang.m4a)"
+    label={$t("study.settings.audio.default_audio_lang")}
+    description={$t("study.settings.audio.default_audio_lang_desc")}
   >
     <SettingsSelect
       value={player.audio_default_lang ?? "pt-BR"}
@@ -31,8 +32,7 @@
   </SettingsField>
 
   <SettingsField
-    label="Secondary language"
-    description="Fallback when the default language is not available in the lesson"
+    label={$t("study.settings.subtitle.secondary_lang")} description={$t("study.settings.subtitle.secondary_lang_desc")}
   >
     <SettingsSelect
       value={player.audio_secondary_lang ?? "en"}

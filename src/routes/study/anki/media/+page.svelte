@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import PageHero from "$lib/study-components/PageHero.svelte";
 
@@ -86,7 +87,7 @@
         "study:anki:media:check",
       );
       report = r;
-      showToast("ok", "Check complete");
+      showToast("ok", $t("study.anki.media.check_done"));
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
     } finally {
@@ -103,7 +104,7 @@
         multiple: false,
         filters: [
           {
-            name: "Media",
+            name: $t("study.anki.media.dialog_media"),
             extensions: [
               "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp",
               "mp3", "wav", "ogg", "m4a", "flac",
@@ -118,7 +119,7 @@
         "study:anki:media:add",
         { sourcePath: picked },
       );
-      showToast("ok", `Adicionado: ${r.fname}`);
+      showToast("ok", $t("study.anki.media.added", { name: r.fname }));
       await load();
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
@@ -156,7 +157,7 @@
       );
       showToast(
         "ok",
-        r.moved === 1 ? "1 file moved to trash" : `${r.moved} files moved to trash`,
+        r.moved === 1 ? $t("study.anki.media.trashed_one") : $t("study.anki.media.trashed_many", { count: r.moved }),
       );
       if (r.moved > 0) {
         recentTrash = [
@@ -186,7 +187,7 @@
       );
       showToast(
         "ok",
-        r.moved === 1 ? "1 unused file moved to trash" : `${r.moved} unused files moved to trash`,
+        r.moved === 1 ? $t("study.anki.media.unused_trashed_one") : $t("study.anki.media.unused_trashed_many", { count: r.moved }),
       );
       if (r.moved > 0) {
         recentTrash = [
@@ -214,7 +215,7 @@
       );
       showToast(
         "ok",
-        r.restored === 1 ? "1 file restored" : `${r.restored} files restored`,
+        r.restored === 1 ? $t("study.anki.media.restored_one") : $t("study.anki.media.restored_many", { count: r.restored }),
       );
       recentTrash = recentTrash.filter((g) => g.id !== group.id);
       await load();
@@ -236,9 +237,9 @@
       );
       showToast(
         "ok",
-        r.removed === 0 ? "Trash was already empty" :
-        r.removed === 1 ? "1 file deleted permanently" :
-        `${r.removed} files deleted permanently`,
+        r.removed === 0 ? $t("study.anki.media.trash_was_empty") :
+        r.removed === 1 ? $t("study.anki.media.deleted_forever_one") :
+        $t("study.anki.media.deleted_forever_many", { count: r.removed }),
       );
       recentTrash = [];
     } catch (e) {
@@ -268,10 +269,10 @@
   function fmtRelative(ms: number): string {
     const diff = Date.now() - ms;
     const min = Math.floor(diff / 60000);
-    if (min < 1) return "just now";
-    if (min < 60) return `${min}m ago`;
+    if (min < 1) return $t("study.anki.media.relative_now");
+    if (min < 60) return $t("study.anki.media.relative_min", { count: min });
     const h = Math.floor(min / 60);
-    if (h < 24) return `${h}h ago`;
+    if (h < 24) return $t("study.anki.media.relative_h", { count: h });
     return new Date(ms).toLocaleDateString();
   }
 
@@ -280,14 +281,14 @@
 
 <section class="study-page">
   <PageHero
-    title="Media"
+    title={$t("study.anki.media.title")}
     subtitle={loading
-      ? "Loading…"
+      ? $t("study.anki.media.loading")
       : entries.length === 0
-        ? "Images, audio and video in the collection"
+        ? $t("study.anki.media.subtitle_empty")
         : entries.length === 1
-          ? "1 file"
-          : `${entries.length} files`}
+          ? $t("study.anki.media.one_file")
+          : $t("study.anki.media.n_files", { count: entries.length })}
   />
 
   {#if toast}
@@ -297,7 +298,7 @@
   {/if}
 
   <div class="toolbar">
-    <div class="tabs" role="tablist" aria-label="Media filter">
+    <div class="tabs" role="tablist" aria-label={$t("study.anki.media.filter_aria")}>
       <button
         type="button"
         class="tab"
@@ -306,7 +307,7 @@
         aria-selected={view === "all"}
         onclick={() => (view = "all")}
       >
-        All
+        {$t("study.anki.media.tab_all")}
         <span class="count">{entries.length}</span>
       </button>
       <button
@@ -318,9 +319,9 @@
         aria-selected={view === "unused"}
         onclick={() => (view = "unused")}
         disabled={!report}
-        title={report ? "" : "Run \"Check\" first"}
+        title={report ? "" : $t("study.anki.media.run_check_first")}
       >
-        Unused
+        {$t("study.anki.media.tab_unused")}
         <span class="count">{report?.unused.length ?? "—"}</span>
       </button>
       <button
@@ -332,9 +333,9 @@
         aria-selected={view === "missing"}
         onclick={() => (view = "missing")}
         disabled={!report}
-        title={report ? "" : "Run \"Check\" first"}
+        title={report ? "" : "Rode \"Verificar\" primeiro"}
       >
-        Missing
+        {$t("study.anki.media.tab_missing")}
         <span class="count">{report?.missing.length ?? "—"}</span>
       </button>
     </div>
@@ -346,7 +347,7 @@
         onclick={runCheck}
         disabled={checking}
       >
-        {checking ? "Checking…" : "Check"}
+        {checking ? $t("study.anki.media.verifying") : $t("study.anki.media.verify")}
       </button>
       <button
         type="button"
@@ -354,21 +355,21 @@
         onclick={pickAndAdd}
         disabled={adding}
       >
-        {adding ? "Adding…" : "Add file"}
+        {adding ? $t("study.anki.media.adding") : $t("study.anki.media.add_file")}
       </button>
     </div>
   </div>
 
   {#if report && view === "unused" && report.unused.length > 0}
     <div class="unused-banner">
-      <span>{report.unused.length} {report.unused.length === 1 ? "file is" : "files are"} not being used</span>
+      <span>{report.unused.length === 1 ? $t("study.anki.media.unused_banner_one", { count: 1 }) : $t("study.anki.media.unused_banner_many", { count: report.unused.length })}</span>
       <button
         type="button"
         class="btn ghost sm"
         onclick={trashUnused}
         disabled={trashing}
       >
-        {trashing ? "Moving…" : "Move all to trash"}
+        {trashing ? $t("study.anki.media.moving") : $t("study.anki.media.trash_all")}
       </button>
     </div>
   {/if}
@@ -378,19 +379,19 @@
       <input
         type="search"
         class="search"
-        placeholder="Filter files…"
+        placeholder={$t("study.anki.media.filter_files")}
         bind:value={filter}
       />
       {#if selected.size > 0}
         <span class="sel-count">
-          {selected.size} selected
+          {$t("study.anki.media.selected_count", { count: selected.size })}
         </span>
         <button
           type="button"
           class="btn ghost sm"
           onclick={clearSelection}
         >
-          Clear
+          {$t("study.common.clear")}
         </button>
         <button
           type="button"
@@ -398,7 +399,7 @@
           onclick={trashSelected}
           disabled={trashing}
         >
-          {trashing ? "Moving…" : "Move to trash"}
+          {trashing ? $t("study.anki.media.moving") : $t("study.anki.media.trash_selected")}
         </button>
       {:else if visible.length > 0}
         <button
@@ -406,34 +407,34 @@
           class="btn ghost sm"
           onclick={selectAllVisible}
         >
-          Select visible
+          {$t("study.anki.media.select_visible")}
         </button>
       {/if}
     </div>
   {/if}
 
   {#if loading}
-    <div class="state">Loading files…</div>
+    <div class="state">{$t("study.anki.media.loading_files")}</div>
   {:else if error}
     <div class="state err">{error}</div>
-    <button class="btn ghost" onclick={load}>Try again</button>
+    <button class="btn ghost" onclick={load}>{$t("study.anki.settings.try_again")}</button>
   {:else if visible.length === 0}
     <div class="empty">
       {#if view === "missing"}
-        <p>No missing files.</p>
+        <p>{$t("study.anki.media.no_missing")}</p>
         {#if !report}
-          <p class="hint">Run "Check" to get started.</p>
+          <p class="hint">{$t("study.anki.media.run_check_to_start")}</p>
         {/if}
       {:else if view === "unused"}
         {#if !report}
-          <p>Check not run yet.</p>
-          <p class="hint">Click "Check" to find unused files.</p>
+          <p>{$t("study.anki.media.not_ran_yet")}</p>
+          <p class="hint">{$t("study.anki.media.check_to_find_unused")}</p>
         {:else}
-          <p>Nothing unused — the collection is clean.</p>
+          <p>{$t("study.anki.media.nothing_unused")}</p>
         {/if}
       {:else}
-        <p>No media files yet.</p>
-        <p class="hint">Add files with the button above or via import.</p>
+        <p>{$t("study.anki.media.no_media")}</p>
+        <p class="hint">{$t("study.anki.media.add_hint")}</p>
       {/if}
     </div>
   {:else if view === "missing"}
@@ -444,7 +445,7 @@
             <path d="M12 3l10 18H2z M12 10v5 M12 18v.5" />
           </svg>
           <span class="fname">{fname}</span>
-          <span class="muted">in DB but not on disk</span>
+          <span class="muted">{$t("study.anki.media.in_db_not_disk")}</span>
         </li>
       {/each}
     </ul>
@@ -458,7 +459,7 @@
             class="row-check"
             checked={selected.has(fname)}
             onchange={() => toggleSelect(fname)}
-            aria-label="Select {fname}"
+            aria-label={$t("study.anki.media.select_one", { name: fname })}
           />
           <span class="fname">{fname}</span>
           {#if entry}
@@ -475,18 +476,18 @@
   {#if recentTrash.length > 0}
     <section class="trash-section">
       <header class="trash-head">
-        <h3>Trash (current session)</h3>
+        <h3>{$t("study.anki.media.trash_session")}</h3>
         <button
           type="button"
           class="btn ghost sm danger"
           onclick={() => (confirmEmpty = true)}
           disabled={emptying}
         >
-          {emptying ? "Emptying…" : "Empty trash"}
+          {emptying ? $t("study.anki.media.emptying") : $t("study.anki.media.empty_trash")}
         </button>
       </header>
       <p class="trash-lede">
-        Restore moves the file back. Empty deletes it permanently.
+        {$t("study.anki.media.trash_lede")}
       </p>
       <ul class="trash-list">
         {#each recentTrash as group (group.id)}
@@ -494,18 +495,18 @@
             <div class="trash-info">
               <span class="trash-count">
                 {group.fnames.length === 1
-                  ? "1 file"
-                  : `${group.fnames.length} files`}
+                  ? $t("study.anki.media.one_file")
+                  : $t("study.anki.media.n_files", { count: group.fnames.length })}
               </span>
               <span class="trash-when">{fmtRelative(group.timestamp)}</span>
               <details class="trash-detail">
-                <summary>View list</summary>
+                <summary>{$t("study.anki.media.view_list")}</summary>
                 <ul class="trash-fnames">
                   {#each group.fnames.slice(0, 20) as f (f)}
                     <li>{f}</li>
                   {/each}
                   {#if group.fnames.length > 20}
-                    <li class="muted">… {group.fnames.length - 20} more</li>
+                    <li class="muted">{$t("study.anki.media.more_n", { count: group.fnames.length - 20 })}</li>
                   {/if}
                 </ul>
               </details>
@@ -516,7 +517,7 @@
               onclick={() => restoreGroup(group)}
               disabled={restoring !== null}
             >
-              {restoring === group.id ? "Restoring…" : "Restore"}
+              {restoring === group.id ? $t("study.anki.media.restoring") : $t("study.anki.settings.restore")}
             </button>
           </li>
         {/each}
@@ -541,9 +542,9 @@
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); confirmEmpty = false; } }}
     >
-      <h3 id="empty-title">Empty trash?</h3>
+      <h3 id="empty-title">{$t("study.anki.media.empty_confirm_title")}</h3>
       <p class="modal-body">
-        The files will be deleted from disk permanently. This can't be undone.
+        {$t("study.anki.media.empty_confirm_body")}
       </p>
       <footer class="modal-foot">
         <button
@@ -551,14 +552,14 @@
           class="btn ghost"
           onclick={() => (confirmEmpty = false)}
         >
-          Cancel
+          {$t("study.common.cancel")}
         </button>
         <button
           type="button"
           class="btn primary danger"
           onclick={emptyTrash}
         >
-          Empty
+          {$t("study.anki.media.empty")}
         </button>
       </footer>
     </div>

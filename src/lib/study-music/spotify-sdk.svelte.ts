@@ -1,3 +1,5 @@
+import { get } from "svelte/store";
+import { t } from "$lib/i18n";
 import { pluginInvoke } from "$lib/plugin-invoke";
 
 declare global {
@@ -60,7 +62,7 @@ export type SpotifySdkState = {
 };
 
 const SDK_SCRIPT = "https://sdk.scdn.co/spotify-player.js";
-const DEVICE_NAME = "GuroHub";
+const DEVICE_NAME = "OmniGet";
 
 class SpotifySdkController {
   ready = $state(false);
@@ -121,17 +123,17 @@ class SpotifySdkController {
         const widevine = await this.checkWidevine();
         if (!widevine) {
           this.unavailableReason =
-            "Widevine DRM is not available on this system. Native Spotify playback won't work — use Phase 1 (transfer to another device).";
+            get(t)("study.music.sdk.widevine_unavailable");
           this.loading = false;
-          reject(new Error(this.unavailableReason));
+          reject(new Error(this.unavailableReason ?? ""));
           return;
         }
 
         const onSdkReady = () => {
           if (!window.Spotify) {
-            this.unavailableReason = "The Spotify SDK loaded but the global Spotify object was not exposed";
+            this.unavailableReason = get(t)("study.music.sdk.sdk_no_global");
             this.loading = false;
-            reject(new Error(this.unavailableReason));
+            reject(new Error(this.unavailableReason ?? ""));
             return;
           }
 
@@ -177,7 +179,7 @@ class SpotifySdkController {
           player.addListener(
             "account_error",
             ({ message }: { message: string }) => {
-              this.unavailableReason = `Spotify Premium is required (${message})`;
+              this.unavailableReason = get(t)("study.music.spotify.premium_required", { msg: message });
             },
           );
           player.addListener(
@@ -214,9 +216,9 @@ class SpotifySdkController {
           script.src = SDK_SCRIPT;
           script.async = true;
           script.onerror = () => {
-            this.unavailableReason = "Falha ao carregar SDK do Spotify (offline?)";
+            this.unavailableReason = get(t)("study.music.sdk.load_failed");
             this.loading = false;
-            reject(new Error(this.unavailableReason));
+            reject(new Error(this.unavailableReason ?? ""));
           };
           document.head.appendChild(script);
         }

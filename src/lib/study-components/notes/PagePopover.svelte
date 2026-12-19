@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+import { t } from "$lib/i18n";
   import {
     notesPagesGetByName,
     notesBlocksPageTree,
@@ -52,7 +53,7 @@
         const p = await notesPagesGetByName(pageName);
         if (cancelled) return;
         if (!p) {
-          error = "page not found";
+          error = $t("study.notes.nb.page_not_found");
           loading = false;
           return;
         }
@@ -83,10 +84,10 @@
   style:left={`${position.x}px`}
   style:top={`${position.y}px`}
   role="dialog"
-  aria-label="Preview of page {pageName}"
+  aria-label={$t("study.notes.nb.preview_aria", { name: pageName })}
 >
   {#if loading}
-    <div class="state">loading…</div>
+    <div class="state">carregando…</div>
   {:else if error}
     <div class="state err">{error}</div>
   {:else if page}
@@ -104,7 +105,7 @@
       </button>
     </header>
     {#if snippets.length === 0}
-      <p class="empty">Empty page</p>
+      <p class="empty">{$t("study.notes.pagepopover.empty")}</p>
     {:else}
       <ul class="blocks">
         {#each snippets as s, i (i)}

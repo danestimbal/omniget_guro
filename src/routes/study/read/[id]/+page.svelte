@@ -698,7 +698,7 @@
 
   async function createOrphanNote() {
     if (!textRects) return;
-    const note = window.prompt("Page note:", "");
+    const note = window.prompt($t("study.read.page_note_prompt"), "");
     if (note === null) return;
     const trimmed = note.trim();
     if (trimmed === "") return;
@@ -1038,7 +1038,7 @@
         book_id: book.id,
         annot_id: editingHighlight.id,
       });
-      flashcardToast = "Flashcard created in Anki";
+      flashcardToast = "Flashcard criado no Anki";
       setTimeout(() => (flashcardToast = ""), 2800);
       closeHighlightEditor();
     } catch (e) {
@@ -1425,10 +1425,10 @@
       format === "json" ? "json" : format === "pdf_burn_in" ? "pdf" : "md";
     const suffix =
       format === "md_v2"
-        ? " — annotations.v2"
+        ? $t("study.read.annotations_v2")
         : format === "pdf_burn_in"
-          ? " — annotated"
-          : " — annotations";
+          ? " — anotado"
+          : $t("study.read.annotations");
     const filterName =
       format === "json"
         ? "JSON"
@@ -1592,8 +1592,8 @@
     const total = meta.page_count;
     const author = book.author?.trim();
     const stateText = author
-      ? `${author} · pág. ${currentPage}/${total}`
-      : `pág. ${currentPage}/${total}`;
+      ? $t("study.read.page_of_author", { author, cur: currentPage, total })
+      : $t("study.read.page_of", { cur: currentPage, total });
     void rpcSetSource({
       source: "reading",
       details: book.title ?? "Lendo",
@@ -1755,7 +1755,7 @@
       <button
         type="button"
         class="title-btn"
-        title="Edit metadata"
+        title="Editar metadados"
         onclick={openMetadataEditor}
       >
         <h1 class="title">{book.title ?? book.file_path.split(/[\\/]/).pop()}</h1>
@@ -1826,7 +1826,7 @@
                 title={c.key}
               ></button>
             {/each}
-            <label class="ink-stroke" title="Thickness">
+            <label class="ink-stroke" title="Espessura">
               <input
                 type="range"
                 min={INK_STROKE_MIN}
@@ -1845,7 +1845,7 @@
               class="tool-btn"
               class:active={inkEraser}
               onclick={() => (inkEraser = !inkEraser)}
-              title="Eraser"
+              title="Borracha"
               aria-pressed={inkEraser}
             >
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2056,8 +2056,7 @@
           {:else if sidebarTab === "notes"}
             {#if annotationsWithNotes.length === 0}
               <p class="muted small">
-                No notes yet. Select a passage and press N to attach
-                a note, or press N with no selection to create a standalone note.
+                {$t("study.read.no_notes_hint")}
               </p>
             {:else}
               <ul class="outline-tree">
@@ -2112,7 +2111,7 @@
                 <p class="muted small">{$t("study.read.search_no_hits")}</p>
               {:else}
                 <p class="muted small">
-                  {$t("study.read.search_hits_count", { n: epubSearchHits.length })}
+                  {$t("study.read.search_hits_count", { count: epubSearchHits.length })}
                   {#if searchTruncated}+{/if}
                 </p>
                 <ul class="hits-list">
@@ -2134,7 +2133,7 @@
               <p class="muted small">{$t("study.read.search_no_hits")}</p>
             {:else}
               <p class="muted small">
-                {$t("study.read.search_hits_count", { n: searchHits.length })}
+                {$t("study.read.search_hits_count", { count: searchHits.length })}
                 {#if searchTruncated}+{/if}
               </p>
               <ul class="hits-list">
@@ -2213,7 +2212,7 @@
                       data-drawer={h.drawer ?? "lighten"}
                       style:left="{s.left}px" style:top="{s.top}px" style:width="{s.width}px" style:height="{s.height}px" style:--hl-color="{colorCss(h.color)}"
                       onclick={(e) => openHighlightEditor(h, e)}
-                      title={h.note ? `note: ${h.note}` : "edit"}
+                      title={h.note ? `nota: ${h.note}` : "editar"}
                     >
                       {#if h.note}
                         <span class="hl-note-pin" aria-hidden="true">●</span>
@@ -2299,7 +2298,7 @@
                 class="hl-edit-popup"
                 role="dialog"
                 tabindex="-1"
-                aria-label="Edit highlight"
+                aria-label="Editar highlight"
                 style:left="{editPopupPos.x}px" style:top="{editPopupPos.y}px"
                 onmousedown={(e) => e.stopPropagation()}
                 onkeydown={onEditorKey}
@@ -2310,7 +2309,7 @@
                     type="button"
                     class="ep-close"
                     onclick={closeHighlightEditor}
-                    aria-label="Close"
+                    aria-label="Fechar"
                   >×</button>
                 </header>
 
@@ -2355,7 +2354,7 @@
                   <textarea
                     id="ep-note"
                     class="ep-note"
-                    placeholder="add a note…"
+                    placeholder="adicionar nota…"
                     bind:value={editingNote}
                     onblur={saveNote}
                   ></textarea>
@@ -2371,7 +2370,7 @@
                     onclick={sendHighlightToNotes}
                     disabled={sendingToNotes}
                   >
-                    {sendingToNotes ? "Sending…" : "→ Notas"}
+                    {sendingToNotes ? "Enviando…" : "→ Notas"}
                   </button>
                   <button
                     type="button"
@@ -2379,14 +2378,14 @@
                     onclick={createFlashcardFromHighlight}
                     disabled={creatingFlashcard}
                   >
-                    {creatingFlashcard ? "Creating…" : "→ Flashcard"}
+                    {creatingFlashcard ? "Criando…" : "→ Flashcard"}
                   </button>
                   <button
                     type="button"
                     class="ep-btn danger"
                     onclick={deleteFromEditor}
                   >
-                    Delete
+                    Excluir
                   </button>
                 </footer>
               </div>
@@ -2419,19 +2418,18 @@
     }}
   >
     <div class="meta-modal" role="dialog" aria-modal="true" aria-labelledby="meta-title">
-      <h3 id="meta-title">Edit metadata</h3>
+      <h3 id="meta-title">{$t("study.read.meta_title")}</h3>
       <p class="meta-hint">
-        Updates only the local library record. The file on disk
-        is not modified.
+        {$t("study.read.meta_hint")}
       </p>
 
       <label class="meta-field">
-        <span>Title</span>
+        <span>{$t("study.read.meta_title_label")}</span>
         <input
           type="text"
           bind:value={metadataDraft.title}
           disabled={savingMetadata}
-          placeholder="(untitled)"
+          placeholder={$t("study.read.untitled_placeholder")}
         />
       </label>
 
@@ -2441,7 +2439,7 @@
           type="text"
           bind:value={metadataDraft.author}
           disabled={savingMetadata}
-          placeholder="(unknown)"
+          placeholder="(desconhecido)"
         />
       </label>
 
@@ -2461,7 +2459,7 @@
           type="text"
           bind:value={metadataDraft.language}
           disabled={savingMetadata}
-          placeholder="e.g. pt, en, fr"
+          placeholder="ex.: pt, en, fr"
         />
       </label>
 
@@ -2476,7 +2474,7 @@
           onclick={() => (metadataOpen = false)}
           disabled={savingMetadata}
         >
-          Cancel
+          Cancelar
         </button>
         <button
           type="button"
@@ -2484,7 +2482,7 @@
           onclick={saveMetadata}
           disabled={savingMetadata}
         >
-          {savingMetadata ? "Saving…" : "Save"}
+          {savingMetadata ? "Salvando…" : "Salvar"}
         </button>
       </footer>
     </div>

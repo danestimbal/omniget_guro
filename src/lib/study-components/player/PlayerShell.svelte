@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { isLinux } from "$lib/platform";
+  import { t } from "$lib/i18n";
   import { convertFileSrc } from "@tauri-apps/api/core";
   import SkipGapsButton from "./SkipGapsButton.svelte";
   import SponsorBlockOverlay from "./SponsorBlockOverlay.svelte";
@@ -47,6 +49,8 @@
     onTheaterToggle: () => void;
     onClose: () => void;
     onVideoEl?: (el: HTMLVideoElement | null) => void;
+    /** Fired when the media element fails to load (missing file, CORS, decode). */
+    onError?: () => void;
   };
 
   let {
@@ -81,6 +85,7 @@
     onTheaterToggle,
     onClose,
     onVideoEl,
+    onError,
   }: Props = $props();
 
   $effect(() => {
@@ -99,6 +104,7 @@
   let volumePopoverOpen = $state(false);
   let isFullscreen = $state(false);
   let isLoading = $state(true);
+  let loadFailed = $state(false);
   let lastSeekFromMs = 0;
   let controlsVisible = $state(true);
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -268,6 +274,18 @@
     isLoading = false;
   }
 
+  function onErrorInternal() {
+    isLoading = false;
+    loadFailed = true;
+    onError?.();
+  }
+
+  $effect(() => {
+    void videoSrc;
+    isLoading = true;
+    loadFailed = false;
+  });
+
   $effect(() => {
     if (!videoEl) return;
     videoEl.playbackRate = initialPlaybackSpeed;
@@ -362,14 +380,14 @@
   onmousemove={onMouseMove}
   onmouseleave={onMouseLeaveShell}
   role="region"
-  aria-label="Video player"
+  aria-label={$t("study.player.shell.aria")}
 >
   {#key videoSrc}
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
       bind:this={videoEl}
       src={videoSrc}
-      crossorigin="anonymous"
+      crossorigin={isLinux() ? undefined : "anonymous"}
       playsinline
       preload="metadata"
       disablepictureinpicture
@@ -383,6 +401,7 @@
       onloadedmetadata={onLoadedMetadataInternal}
       onwaiting={onWaiting}
       onplaying={onPlaying}
+      onerror={onErrorInternal}
       onclick={togglePlay}
       ondblclick={toggleFullscreen}
     >
@@ -398,14 +417,14 @@
     </video>
   {/key}
 
-  {#if isLoading}
+  {#if isLoading && !loadFailed}
     <div class="spinner" aria-hidden="true">
       <div class="ring"></div>
     </div>
   {/if}
 
   {#if paused && !isLoading}
-    <button type="button" class="big-play" onclick={togglePlay} aria-label="Play">
+    <button type="button" class="big-play" onclick={togglePlay} aria-label="Reproduzir">
       <svg viewBox="0 0 24 24" width="32" height="32" fill="currentColor" aria-hidden="true">
         <polygon points="6,4 20,12 6,20" />
       </svg>
@@ -429,10 +448,10 @@
   />
 
   {#if chapters.length > 0 && chaptersOpen}
-    <aside class="chapters-drawer" aria-label="Chapters">
+    <aside class="chapters-drawer" aria-label={$t("study.player.shell.chapters")}>
       <header class="chapters-drawer__header">
-        <span>Chapters</span>
-        <button type="button" class="icon-btn" onclick={() => (chaptersOpen = false)} aria-label="Close chapters">
+        <span>{$t("study.player.shell.chapters")}</span>
+        <button type="button" class="icon-btn" onclick={() => (chaptersOpen = false)} aria-label={$t("study.player.shell.close_chapters")}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
@@ -452,7 +471,7 @@
   {/if}
 
   <header class="top-bar">
-    <a class="back" href={backHref} aria-label="Back">
+    <a class="back" href={backHref} aria-label="Voltar">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <line x1="19" y1="12" x2="5" y2="12" />
         <polyline points="12 19 5 12 12 5" />
@@ -462,7 +481,7 @@
       <span class="course-title">{courseTitle}</span>
       <span class="lesson-title">{title}</span>
     </div>
-    <button type="button" class="icon-btn" onclick={onClose} aria-label="Close">
+    <button type="button" class="icon-btn" onclick={onClose} aria-label="Fechar">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <line x1="18" y1="6" x2="6" y2="18" />
         <line x1="6" y1="6" x2="18" y2="18" />
@@ -503,7 +522,7 @@
             class="gap-marker outro"
             style:left="{outroMarker.startPct}%"
             style:width="{outroMarker.widthPct}%"
-            title="Credits"
+            title={$t("study.player.shell.credits")}
           ></div>
         {/if}
         <div class="progress-fill" style:width="{progressPct}%"></div>
@@ -520,7 +539,7 @@
 
     <div class="controls">
       <div class="left-group">
-        <button type="button" class="icon-btn primary" onclick={togglePlay} aria-label={paused ? "Play" : "Pause"}>
+        <button type="button" class="icon-btn primary" onclick={togglePlay} aria-label={paused ? "Reproduzir" : "Pausar"}>
           {#if paused}
             <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
               <polygon points="6,4 20,12 6,20" />
@@ -532,13 +551,13 @@
             </svg>
           {/if}
         </button>
-        <button type="button" class="icon-btn" onclick={() => skipBy(-10)} aria-label="Back 10s">
+        <button type="button" class="icon-btn" onclick={() => skipBy(-10)} aria-label="Voltar 10s">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="11 17 6 12 11 7" />
             <path d="M6 12h12a3 3 0 0 1 0 6h-3" />
           </svg>
         </button>
-        <button type="button" class="icon-btn" onclick={() => skipBy(10)} aria-label="Forward 10s">
+        <button type="button" class="icon-btn" onclick={() => skipBy(10)} aria-label={$t("study.player.keys.fwd_10")}>
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="13 17 18 12 13 7" />
             <path d="M18 12H6a3 3 0 0 0 0 6h3" />
@@ -596,7 +615,7 @@
             class="icon-btn"
             class:active={toolbarPickerOpen === "subs"}
             onclick={(e) => { e.stopPropagation(); pickerToggle("subs"); }}
-            aria-label="Subtitles"
+            aria-label="Legendas"
           >
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="5" width="18" height="14" rx="2" />
@@ -610,7 +629,7 @@
             class="icon-btn"
             class:active={toolbarPickerOpen === "audio"}
             onclick={(e) => { e.stopPropagation(); pickerToggle("audio"); }}
-            aria-label="Audio"
+            aria-label={$t("study.player.shell.audio")}
           >
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M11 5L6 9H2v6h4l5 4z" />
@@ -623,7 +642,7 @@
             class="icon-btn"
             class:active={chaptersOpen}
             onclick={(e) => { e.stopPropagation(); chaptersOpen = !chaptersOpen; }}
-            aria-label="Chapters"
+            aria-label={$t("study.player.shell.chapters")}
           >
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <line x1="8" y1="6" x2="21" y2="6" />
@@ -640,7 +659,7 @@
           class="icon-btn speed-trigger"
           class:active={toolbarPickerOpen === "speed"}
           onclick={(e) => { e.stopPropagation(); pickerToggle("speed"); }}
-          aria-label="Speed ({initialPlaybackSpeed}×)"
+          aria-label="Velocidade ({initialPlaybackSpeed}×)"
         >
           <span class="speed-label">{fmtSpeed(initialPlaybackSpeed)}</span>
         </button>
@@ -649,13 +668,13 @@
           class="icon-btn"
           class:active={theaterMode}
           onclick={onTheaterToggle}
-          aria-label="Theater mode"
+          aria-label="Modo cinema"
         >
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <rect x="3" y="6" width="18" height="12" rx="1" />
           </svg>
         </button>
-        <button type="button" class="icon-btn" onclick={toggleFullscreen} aria-label="Fullscreen">
+        <button type="button" class="icon-btn" onclick={toggleFullscreen} aria-label="Tela cheia">
           {#if isFullscreen}
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
@@ -671,7 +690,7 @@
   </footer>
 
   {#if toolbarPickerOpen === "subs"}
-    <div class="picker-pop subs-pop" role="listbox" aria-label="Subtitles">
+    <div class="picker-pop subs-pop" role="listbox" aria-label="Legendas">
       <button
         type="button"
         role="option"
@@ -702,7 +721,7 @@
     </div>
   {/if}
   {#if toolbarPickerOpen === "audio"}
-    <div class="picker-pop audio-pop" role="listbox" aria-label="Audio">
+    <div class="picker-pop audio-pop" role="listbox" aria-label={$t("study.player.shell.audio")}>
       {#each audioTracks as t (t.lang + t.path)}
         {@const sel = t.lang === selectedAudioLang}
         <button
@@ -721,7 +740,7 @@
     </div>
   {/if}
   {#if toolbarPickerOpen === "speed"}
-    <div class="picker-pop speed-pop" role="listbox" aria-label="Speed">
+    <div class="picker-pop speed-pop" role="listbox" aria-label="Velocidade">
       {#each SPEED_OPTIONS as o (o)}
         {@const sel = Math.abs(o - initialPlaybackSpeed) < 0.001}
         <button

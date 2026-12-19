@@ -1,5 +1,6 @@
 <script lang="ts">
   import { notesUndoListOps, notesUndoLastOp, type OpSummary } from "$lib/notes-bridge";
+import { t } from "$lib/i18n";
 
   type Props = {
     onToast: (kind: "ok" | "err", msg: string) => void;
@@ -54,22 +55,22 @@
 
 <details class="op-log" ontoggle={onToggle}>
   <summary>
-    <span>Operation history (op-log)</span>
+    <span>{$t("study.notes.oplog.title")}</span>
     <span class="caret" aria-hidden="true">▸</span>
   </summary>
 
   <div class="body">
     <div class="actions">
       <button type="button" class="btn ghost sm" onclick={refresh} disabled={loading}>
-        {loading ? "Loading…" : "Refresh"}
+        {loading ? "Carregando…" : "Atualizar"}
       </button>
-      <span class="hint">Last 50 operations. You can undo old ops, not just the last one.</span>
+      <span class="hint">{$t("study.notes.oplog.hint")}</span>
     </div>
 
     {#if !loaded && !loading}
-      <p class="muted">Expand to load.</p>
+      <p class="muted">Expanda para carregar.</p>
     {:else if ops.length === 0}
-      <p class="muted">No operations recorded yet.</p>
+      <p class="muted">{$t("study.notes.oplog.empty")}</p>
     {:else}
       <ul class="list">
         {#each ops as op (op.op_id)}
@@ -78,16 +79,16 @@
             <span class="when">{fmtTime(op.created_at)}</span>
             <span class="rows-count">{op.row_count} {op.row_count === 1 ? "row" : "rows"}</span>
             {#if op.undone}
-              <span class="badge undone">undone</span>
+              <span class="badge undone">desfeito</span>
             {/if}
             <button
               type="button"
               class="btn ghost sm"
               onclick={() => undoOp(op.op_id)}
               disabled={op.undone || busy === op.op_id}
-              title={op.undone ? "Already undone" : "Undo this operation"}
+              title={op.undone ? $t("study.notes.nb.already_undone") : $t("study.notes.nb.undo_op")}
             >
-              {busy === op.op_id ? "…" : "Undo"}
+              {busy === op.op_id ? "…" : "Desfazer"}
             </button>
           </li>
         {/each}

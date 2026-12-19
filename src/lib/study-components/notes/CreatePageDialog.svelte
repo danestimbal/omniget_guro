@@ -33,7 +33,7 @@
       <h3>{$t("study.library.notes_new_page")}</h3>
       <input
         type="text"
-        placeholder="Page name"
+        placeholder={$t("study.notes.nb.page_name_placeholder")}
         bind:value
         onkeydown={(e) => {
           if (e.key === "Enter") submit();
@@ -42,9 +42,9 @@
       />
       <footer>
         <button class="btn ghost" onclick={onClose}>
-          Cancel
+          Cancelar
         </button>
-        <button class="btn primary" onclick={submit}>Create</button>
+        <button class="btn primary" onclick={submit}>Criar</button>
       </footer>
     </div>
   </div>

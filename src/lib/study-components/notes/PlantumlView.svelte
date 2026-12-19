@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+import { t } from "$lib/i18n";
 
   type Props = {
     source: string;
@@ -116,7 +117,7 @@
       CompressionStream?: new (format: string) => GenericTransformStream;
     };
     if (!G.CompressionStream) {
-      throw new Error("CompressionStream unavailable in this runtime");
+      throw new Error($t("study.notes.nb.compression_unavailable"));
     }
     const ds = new G.CompressionStream("deflate-raw");
     const stream = new Blob([text]).stream().pipeThrough(ds);
@@ -210,7 +211,7 @@
       type="button"
       class="puml-toggle"
       onclick={toggleMode}
-      title={mode === "render" ? "Edit source" : "Back to diagram"}
+      title={mode === "render" ? $t("study.notes.nb.edit_source") : $t("study.notes.nb.back_to_diagram")}
     >
       {mode === "render" ? "‹/›" : "▶"}
     </button>
@@ -227,7 +228,7 @@
       aria-label="Source do diagrama PlantUML"
     ></textarea>
   {:else if renderState.kind === "idle"}
-    <p class="puml-state">No source. Click ‹/› to edit.</p>
+    <p class="puml-state">Sem source. Clique em ‹/› para editar.</p>
   {:else if renderState.kind === "loading"}
     <p class="puml-state">renderizando…</p>
   {:else if renderState.kind === "remote-rendering"}
@@ -239,7 +240,7 @@
         <button
           type="button"
           class="puml-edit-btn"
-          onclick={toggleMode}>Edit source</button>
+          onclick={toggleMode}>{$t("study.notes.nb.edit_source")}</button>
         <button
           type="button"
           class="puml-remote-btn"

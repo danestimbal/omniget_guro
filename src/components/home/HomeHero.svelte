@@ -1,22 +1,16 @@
 <script lang="ts">
-  import Mascot from "$components/mascot/Mascot.svelte";
   import Confetti from "$components/celebrate/Confetti.svelte";
+  import type { HomeArt } from "$lib/home/omnibox-controller";
   import { authUser } from "$lib/firebase";
   import { t } from "$lib/i18n";
 
-  type MascotEmotion = "idle" | "downloading" | "error" | "stalled" | "queue" | "complete" | "amazed";
-
   let {
-    emotion,
-    compact = false,
-    stage = false,
-    bubbleText,
+    art,
+    size = 132,
     celebrate = false,
   }: {
-    emotion: MascotEmotion;
-    compact?: boolean;
-    stage?: boolean;
-    bubbleText?: string;
+    art: HomeArt;
+    size?: number;
     celebrate?: boolean;
   } = $props();
 
@@ -32,7 +26,7 @@
   });
 
   let greeting = $derived.by(() => {
-    if (!firstName) return "";
+    if (!firstName || art !== "idle") return "";
     const h = new Date().getHours();
     if (h < 12) return $t("home.greeting_morning", { name: firstName });
     if (h < 18) return $t("home.greeting_afternoon", { name: firstName });
@@ -40,21 +34,11 @@
   });
 </script>
 
-<div class="home-hero" class:compact class:stage>
-  {#if stage}
-    <Mascot {emotion} stage />
-  {:else}
-    <div class="hero-row">
-      <Mascot {emotion} compact />
-      <div class="hero-text">
-        {#if greeting}
-          <h1 class="hero-greeting">{greeting}</h1>
-        {/if}
-        {#if bubbleText}
-          <p class="hero-sub" role="status" aria-live="polite">{bubbleText}</p>
-        {/if}
-      </div>
-    </div>
+<!-- GuroHub mascot. Decorative: the state is always said in text next to it. -->
+<div class="home-hero" style:--hero-size="{size}px">
+  <img class="hero-art" src="/guro_ai.gif" width={size} height={size} alt="" draggable="false" />
+  {#if greeting}
+    <h2 class="hero-greeting">{greeting}</h2>
     <div class="hero-divider" aria-hidden="true"></div>
   {/if}
   <Confetti active={celebrate} />
@@ -66,30 +50,19 @@
     display: flex;
     flex-direction: column;
     align-items: center;
+    gap: var(--space-3);
     width: 100%;
-    gap: var(--space-3);
-    padding-top: var(--space-2);
   }
 
-  .home-hero.stage {
-    width: auto;
-    gap: 0;
-    padding-top: 0;
-  }
-
-  .hero-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-3);
-  }
-
-  .hero-text {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    min-width: 0;
+  .hero-art {
+    width: var(--hero-size);
+    height: var(--hero-size);
+    border-radius: 50%;
+    object-fit: cover;
+    user-select: none;
+    -webkit-user-drag: none;
+    filter: drop-shadow(0 10px 18px rgba(var(--shadow-ink), var(--elev-alpha-1)));
+    transition: width var(--duration-slow) var(--ease-out), height var(--duration-slow) var(--ease-out);
   }
 
   .hero-greeting {
@@ -98,45 +71,17 @@
     line-height: var(--leading-2xl);
     font-weight: 700;
     color: var(--secondary);
-  }
-
-  .hero-sub {
-    margin: 0;
-    font-size: var(--text-sm);
-    color: var(--tertiary);
+    text-align: center;
   }
 
   .hero-divider {
     width: 100%;
     height: 3px;
     border-radius: 999px;
-    background: linear-gradient(
-      90deg,
-      var(--success),
-      var(--cta),
-      var(--accent),
-      var(--error)
-    );
+    background: linear-gradient(90deg, var(--success), var(--cta), var(--accent), var(--error));
   }
 
-  .home-hero.compact {
-    gap: var(--space-2);
-  }
-
-  .home-hero.compact .hero-greeting {
-    font-size: var(--text-xl);
-    line-height: var(--leading-xl);
-  }
-
-  @media (max-width: 535px) {
-    .hero-row {
-      flex-direction: column;
-      text-align: center;
-    }
-
-    .hero-text {
-      align-items: center;
-      text-align: center;
-    }
+  @media (prefers-reduced-motion: reduce) {
+    .hero-art { transition: none; }
   }
 </style>

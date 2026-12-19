@@ -1459,13 +1459,13 @@
         });
         console.warn("[TG] diag_list_media:", diag);
         if (diag.get_history_error) {
-          mediaError = `Telegram denied access: ${diag.get_history_error}`;
+          mediaError = $t("study.telegram.browser.media_denied", { err: diag.get_history_error });
         } else if (diag.search_errors.length > 0) {
-          mediaError = `Telegram returned filter errors: ${diag.search_errors.join("; ")}. This channel may be protected (saving disabled) or the access_hash may have expired. Try leaving and rejoining the chat via the official Telegram app.`;
+          mediaError = $t("study.telegram.browser.media_filter_errors", { errors: diag.search_errors.join("; ") });
         } else if (diag.get_history_count === 0 && diag.search_photo_count === 0 && diag.search_video_count === 0 && diag.search_document_count === 0) {
-          mediaError = "The channel doesn't seem to have media accessible via the API (protected broadcast or content with no media). Check the official Telegram app to see if the videos are visible there.";
+          mediaError = $t("study.telegram.browser.media_error");
         } else if (diag.get_history_with_media === 0) {
-          mediaError = `Channel has ${diag.get_history_count} messages but none with detectable media. Check whether the messages have attached videos (not just links).`;
+          mediaError = $t("study.telegram.browser.media_none_detectable", { count: diag.get_history_count });
         }
       } catch (e) {
         console.warn("[TG] diag_list_media failed:", e);
@@ -2034,13 +2034,13 @@
       if (deleteRevoke) {
         showToast(
           "info",
-          $t("study.library.telegram.delete_done_revoke", { n: count }),
+          $t("study.library.telegram.delete_done_revoke", { count: count }),
           5000,
         );
       } else {
         showToast(
           "info",
-          $t("study.library.telegram.delete_done_local", { n: count }),
+          $t("study.library.telegram.delete_done_local", { count: count }),
           5000,
         );
       }
@@ -2114,7 +2114,7 @@
     // If already in an INPUT, let browser default Find behavior take over.
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f" && !inEditableField) {
       const sel = selectedChat
-        ? '.tg-browser input.search-input[placeholder*="media" i], .tg-browser input.search-input[placeholder*="media" i]'
+        ? '.tg-browser input.search-input[placeholder*="mídia" i], .tg-browser input.search-input[placeholder*="media" i]'
         : '.tg-browser input.search-input[placeholder*="chat" i]';
       const input = document.querySelector(sel) as HTMLInputElement | null
         ?? document.querySelector(".tg-browser input.search-input") as HTMLInputElement | null;
@@ -3046,7 +3046,7 @@
                 <button
                   type="button"
                   class="album-badge"
-                  title={$t("study.library.telegram.album_indicator", { n: 0 })}
+                  title={$t("study.library.telegram.album_indicator", { count: 0 })}
                   onclick={(ev) => {
                     ev.stopPropagation();
                     if (selectedChat) {
@@ -3206,7 +3206,7 @@
     {#if selectedIds.size > 0}
       <div class="selection-bar" role="region" aria-label="bulk actions">
         <span class="count mono">
-          {$t("study.library.telegram.selected", { n: selectedIds.size })}
+          {$t("study.library.telegram.selected", { count: selectedIds.size })}
         </span>
         <button
           type="button"
@@ -3278,7 +3278,7 @@
       variant="danger"
       title={$t("study.library.telegram.delete_confirm_title")}
       message={$t("study.library.telegram.delete_confirm_body", {
-        n: selectedIds.size,
+        count: selectedIds.size,
       })}
       confirmLabel={$t("study.library.telegram.bulk_delete")}
       onConfirm={() => void bulkDelete()}

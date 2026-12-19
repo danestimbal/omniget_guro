@@ -1,7 +1,7 @@
 <!--
 Palavras-chave de busca (ficam aqui para a busca do GitHub, o Google e os assistentes de IA acharem o projeto):
 OmniGet é um downloader e caixa de ferramentas de mídia, gratuito e open source, para Windows, macOS e Linux.
-baixar curso udemy, baixar curso hotmart, baixar curso kiwify, downloader de cursos, baixar video youtube,
+baixar curso udemy, baixar curso hotmart, downloader de cursos, baixar video youtube,
 yt-dlp gui, baixar instagram, baixar story instagram, baixar reels, baixar video twitter, baixar video x,
 baixar pinterest, backup de board pinterest, baixar tiktok, baixar reddit, baixar vod twitch, baixar bilibili,
 baixar telegram, cliente torrent, magnet, baixar legendas, transcrição whisper, texto para fala, leitor epub,
@@ -9,7 +9,7 @@ leitor pdf, flashcards anki, repetição espaçada, player de música, spicetify
 -->
 
 <p align="center">
-  <img src="assets/readme/hero.svg" alt="OmniGet: cole um link, receba o arquivo. Downloads, ferramentas e biblioteca de estudo em um só app para Windows, macOS e Linux." width="100%" />
+  <img src="assets/readme/hero.png" alt="OmniGet: cole um link, receba o arquivo. Downloads, ferramentas e biblioteca de estudo em um só app para Windows, macOS e Linux." width="100%" />
 </p>
 
 <h1 align="center">OmniGet</h1>
@@ -26,7 +26,7 @@ leitor pdf, flashcards anki, repetição espaçada, player de música, spicetify
 </p>
 
 <p align="center">
-  <b>Baixe cursos da Udemy e da Hotmart, YouTube, Instagram, X, Pinterest, TikTok e mais de 1.800 outros sites.<br/>Depois transcreva, converta, leia e estude o que salvou. Um único app de desktop, gratuito, sem terminal.</b>
+  <b>Uma interface para o yt-dlp, um programa para baixar cursos da Udemy e da Hotmart e vídeos do YouTube, e um app de desktop para agentes de IA.<br/>Gratuito e open source para Windows, macOS e Linux. Sem terminal.</b><br/>Baixe de Instagram, TikTok, X, Pinterest e mais de 1.800 sites, depois transcreva, converta, leia e estude o que salvou.<br/>Rode Claude Code, Codex, Gemini CLI e modelos locais do Ollama como agentes, com permissões, desfazer, jobs e loops.
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ leitor pdf, flashcards anki, repetição espaçada, player de música, spicetify
 
 <p align="center">
   <sub>Gratuito. Open source sob GPL-3.0. Sem conta, sem anúncios, sem telemetria do que você baixa. Seus arquivos ficam no seu computador.</sub><br/>
-  <sub>Mais de 9.500 estrelas no GitHub. O repositório mais estrelado nos tópicos <a href="https://github.com/topics/udemy-downloader">udemy-downloader</a>, <a href="https://github.com/topics/hotmart-downloader">hotmart-downloader</a> e <a href="https://github.com/topics/course-downloader">course-downloader</a>.</sub>
+  <sub>Mais de 13.800 estrelas no GitHub. O repositório mais estrelado nos tópicos <a href="https://github.com/topics/udemy-downloader">udemy-downloader</a>, <a href="https://github.com/topics/hotmart-downloader">hotmart-downloader</a> e <a href="https://github.com/topics/course-downloader">course-downloader</a>.</sub>
 </p>
 
 <p align="center">
@@ -71,7 +71,27 @@ leitor pdf, flashcards anki, repetição espaçada, player de música, spicetify
 - [Perguntas frequentes](#perguntas-frequentes)
 - [Linha de comando](#linha-de-comando)
 - [Compilar do código-fonte](#compilar-do-código-fonte)
+- [Aviso aos donos de plataformas](#aviso-aos-donos-de-plataformas)
 - [Contribuir e traduzir](#contribuir-e-traduzir)
+
+---
+
+## Agentes de IA no seu computador: Claude Code, Codex, Gemini CLI e Ollama
+
+<p align="center">
+  <img src="assets/readme/agents-hero.gif" alt="Loop, o mascote do OmniGet, no meio de uma casa isométrica enquanto três agentes robôs trabalham cada um na sua bancada, com um balão mostrando a tool em uso" width="900" />
+</p>
+
+Novidade da 0.10 e agora o centro do app. Um comando, cerca de 15 segundos, teste verde: é o Claude Code corrigindo um teste que falhava, pelo OmniGet, pedindo permissão com o diff na tela.
+
+- **Agente de código com permissões e desfazer.** Escolha um agente, anexe uma pasta, peça uma mudança. Ele lê, edita e roda comandos só dentro daquela pasta, pergunta antes de escrever, e um clique desfaz o turno inteiro.
+- **Claude Code, Codex e Gemini CLI com interface.** As contas entram em **LLM → Contas** com a cota na tela. Qualquer CLI que fale o Agent Client Protocol (Gemini CLI, goose, opencode) vira agente.
+- **Agentes locais com Ollama, LM Studio ou llama-server**, offline e sem chave. O `qwen3:8b` corrige o bug de demonstração em cerca de 3 minutos.
+- **Jobs, Loops e gatilhos.** O trabalho continua com a janela fechada. Um Loop repete rodadas até o seu comando de checagem (`npm test`) passar. Cron e webhook disparam jobs.
+- **Servidor MCP com 56 tools** para Claude Code, Cursor e VS Code.
+- **O Mundo.** Uma casa isométrica onde cada agente anda até a sua bancada, mostra a tool num balão e acena quando precisa de você. Abra a casa, passe o código e um amigo entra para visitar.
+
+A descrição completa está no [README em inglês](README.md#agents-and-the-world).
 
 ---
 
@@ -82,7 +102,7 @@ Você comprou um curso e quer ele no seu disco antes que a plataforma tire do ar
 O OmniGet coloca tudo isso atrás de uma única caixa de texto. Cole um link, veja a prévia com as opções de qualidade, clique em baixar. A mesma janela depois reproduz o curso, abre o PDF, transcreve o áudio e faz backup do board do Pinterest. O yt-dlp e o FFmpeg se instalam e se atualizam sozinhos, então não há nada para configurar e nenhum terminal para abrir.
 
 <p align="center">
-  <img src="assets/readme/workflow.svg" alt="Como o OmniGet funciona: cole um link ou aperte o atalho, o OmniGet detecta o site e baixa com yt-dlp ou um extrator nativo, o arquivo cai na sua pasta e abre no player, no leitor ou nas ferramentas." width="100%" />
+  <img src="assets/readme/workflow.png" alt="Como o OmniGet funciona: cole um link ou aperte o atalho, o OmniGet detecta o site e baixa com yt-dlp ou um extrator nativo, o arquivo cai na sua pasta e abre no player, no leitor ou nas ferramentas." width="100%" />
 </p>
 
 ### Como se compara
@@ -174,7 +194,7 @@ O OmniGet tem extratores nativos para as plataformas que as pessoas mais usam e 
 
 | Categoria | Sites e formatos |
 |---|---|
-| Cursos online | Hotmart, Udemy, Kiwify, Rocketseat e Meta-Analysis Academy pelo plugin Courses. Todas as aulas, escolha de seções, anexos, continuar de onde parou. |
+| Cursos online | Hotmart, Udemy, Rocketseat e Meta-Analysis Academy pelo plugin Courses. Todas as aulas, escolha de seções, anexos, continuar de onde parou. |
 | Vídeo e áudio | YouTube (vídeos, playlists, canais, live desde o início, capítulos, SponsorBlock), Instagram, TikTok, X/Twitter, Reddit, Twitch (VODs, clipes, ao vivo), Vimeo, Bluesky, Threads, Pinterest, Douyin |
 | Bilibili, logado | 4K, HDR, Dolby Vision, Hi-Res sem perdas e Dolby Atmos conforme sua assinatura. Danmaku em XML, ASS ou JSON, arquivos NFO para Kodi e Jellyfin, modelos de nome, 11 tipos de URL incluindo bangumi, cursos, favoritos, assistir depois e histórico |
 | Galerias de imagens | Galerias e perfis inteiros de mais de 250 sites via gallery-dl (DeviantArt, Pixiv, ArtStation, Flickr, Tumblr, Imgur, Kemono e outros) |
@@ -197,7 +217,7 @@ A extensão faz dois trabalhos. Em sites que ela reconhece (YouTube, Instagram, 
 Escolha o nível que combina com o seu conforto.
 
 <p align="center">
-  <img src="assets/readme/extension.svg" alt="Fluxo de pareamento: instale a extensão no Chrome, clique em Parear extensão nas Configurações do OmniGet, a extensão encontra o app no localhost e conecta. A partir daí, todo download leva seus cookies." width="100%" />
+  <img src="assets/readme/extension.png" alt="Fluxo de pareamento: instale a extensão no Chrome, clique em Parear extensão nas Configurações do OmniGet, a extensão encontra o app no localhost e conecta. A partir daí, todo download leva seus cookies." width="100%" />
 </p>
 
 ### Nível 1: de dentro do app (sem downloads, sem zip)
@@ -420,7 +440,7 @@ Plugins são bibliotecas Rust separadas, carregadas na inicialização. O OmniGe
 
 ### Courses
 
-Entre na **Hotmart**, **Udemy**, **Kiwify**, **Rocketseat** ou **Meta-Analysis Academy** por uma janela de navegador dentro do app, com cookies salvos pela extensão, ou com e-mail e senha onde a plataforma permite. O OmniGet lista suas compras, abre o sumário do curso para você marcar as seções que quer (avisando quantas aulas têm DRM e serão puladas) e baixa todas as aulas e anexos, com numeração contínua se quiser. A Hotmart usa o fluxo de login OIDC atual, então continua funcionando depois da mudança de autenticação de 2026, e cursos gratuitos e cursos entregues fora do Hotmart Club também aparecem na lista. Cursos baixados aparecem no Study automaticamente.
+Entre na **Hotmart**, **Udemy**, **Rocketseat** ou **Meta-Analysis Academy** por uma janela de navegador dentro do app, com cookies salvos pela extensão, ou com e-mail e senha onde a plataforma permite. O OmniGet lista suas compras, abre o sumário do curso para você marcar as seções que quer (avisando quantas aulas têm DRM e serão puladas) e baixa todas as aulas e anexos, com numeração contínua se quiser. A Hotmart usa o fluxo de login OIDC atual, então continua funcionando depois da mudança de autenticação de 2026, e cursos gratuitos e cursos entregues fora do Hotmart Club também aparecem na lista. Cursos baixados aparecem no Study automaticamente.
 
 ### Study
 
@@ -495,7 +515,7 @@ Sim. GPL-3.0, sem plano pago, sem anúncios, sem conta.
 Em parte. O yt-dlp cuida da cauda longa de sites e o OmniGet o embute, verifica e atualiza. Em cima disso ficam extratores nativos para cursos, Instagram, X, Pinterest, Bilibili, Telegram e torrents, uma fila com retomada e repetição, a seção Tools e a biblioteca do Study.
 
 **Dá para baixar um curso da Udemy ou da Hotmart que eu comprei?**
-Sim. Instale o plugin Courses (já vem instalado), entre pelo app, escolha o curso e as seções e baixe. Aulas e anexos caem numa pasta por curso e aparecem no Study. Kiwify, Rocketseat e Meta-Analysis Academy funcionam do mesmo jeito.
+Sim. Instale o plugin Courses (já vem instalado), entre pelo app, escolha o curso e as seções e baixe. Aulas e anexos caem numa pasta por curso e aparecem no Study. Rocketseat e Meta-Analysis Academy funcionam do mesmo jeito.
 
 **Dá para baixar stories, melhores amigos ou destaques do Instagram?**
 Sim, usando a sua própria sessão capturada pela extensão. Stories são baixados sem marcar como vistos.
@@ -577,6 +597,10 @@ Os plugins ficam em repositórios próprios: [omniget-plugin-courses](https://gi
 Stack: Tauri 2, Rust, SvelteKit com Svelte 5, SQLite, yt-dlp, FFmpeg, librqbit para torrents, whisper.cpp, aria2, gallery-dl.
 
 ---
+
+## Aviso aos donos de plataformas
+
+Se você é dono de uma plataforma e quer que o OmniGet deixe de dar suporte a ela, mande um e-mail para **tonhowtf@gmail.com** a partir de um endereço da empresa. O site sai da documentação e do código mantido pelo projeto, e os domínios dele entram numa lista de opt-out que o próprio app aplica. O processo e a lista atual estão em [PLATFORM-OWNERS.md](PLATFORM-OWNERS.md).
 
 ## Contribuir e traduzir
 
