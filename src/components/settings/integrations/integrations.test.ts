@@ -60,7 +60,7 @@ describe("superpowers toggles", () => {
     expect(powerEnabled({ music: { enabled: false } }, "music")).toBe(false);
   });
 
-  it("keeps the other OmniTube fields in the patch", () => {
+  it("keeps the other GuroHub Videos fields in the patch", () => {
     const settings = { tube: { enabled: true, sponsorblock: true } as { enabled: boolean } };
     expect(powerPatch(settings, "tube", false)).toEqual({ tube: { enabled: false, sponsorblock: true } });
     expect(powerPatch(settings, "league", false)).toEqual({ league: { enabled: false } });

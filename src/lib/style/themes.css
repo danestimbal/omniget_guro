@@ -143,7 +143,7 @@
 }
 
 /* ============================================================================
-   1. OMNIGET (Default — Hermes Clean x Warm Orange)
+   1. GUROHUB (Default — Hermes Clean x GuroHub Blue & Amber)
    ============================================================================ */
 :root[data-design="omniget"],
 [data-design="omniget"][data-theme] {
@@ -176,92 +176,94 @@
 [data-design="omniget"][data-theme="light"] {
   color-scheme: light;
   --scheme-overlay: black;
-  --shell-bg: #F1F0EC;
-  --sidebar-bg: #F1F0EC;
-  --primary: #F1F0EC;
+  --shell-bg: #EEF2F7;
+  --sidebar-bg: #EEF2F7;
+  --primary: #EEF2F7;
   --pane: #FFFFFF;
-  --surface-src: #F7F6F3;
-  --surface-hi-src: #EFECE6;
-  --surface-sunken: #E9E7E1;
+  --surface-src: #F6F8FB;
+  --surface-hi-src: #EAEFF6;
+  --surface-sunken: #E2E8F0;
   --popup-bg: #FFFFFF;
-  --dialog-backdrop: rgba(24, 23, 21, 0.34);
+  --dialog-backdrop: rgba(15, 23, 42, 0.34);
 
-  --secondary: #181715;
-  --tertiary: #5C5952;
-  --text-muted-src: #46433D;
-  --sidebar-highlight: rgba(24, 23, 21, 0.06);
-  --content-border: rgba(24, 23, 21, 0.09);
-  --input-border: rgba(24, 23, 21, 0.16);
+  --secondary: #0F172A;
+  --tertiary: #475569;
+  --text-muted-src: #334155;
+  --sidebar-highlight: rgba(15, 23, 42, 0.06);
+  --content-border: rgba(15, 23, 42, 0.09);
+  --input-border: rgba(15, 23, 42, 0.16);
 
-  --accent: #AE4600;
-  --accent-text: #8F3900;
+  --accent: #1C4ED8;
+  --accent-text: #1E40AF;
   --on-accent: #FFFFFF;
-  --cta: #AE4600;
-  --cta-hover: #963C00;
-  --cta-press: #7E3200;
+  --cta: #1C4ED8;
+  --cta-hover: #1E40AF;
+  --cta-press: #1E3A8A;
   --on-cta: #FFFFFF;
-  --focus-color: #005FCC;
+  --focus-color: #B45309;
   --focus-ring: solid 2px var(--focus-color);
 
   --nav-active-bg: #FFFFFF;
-  --nav-active-text: #181715;
-  --nav-active-shadow: 0 1px 2px rgba(24, 23, 21, 0.07), inset 0 0 0 1px rgba(24, 23, 21, 0.08);
+  --nav-active-text: #0F172A;
+  --nav-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.07), inset 0 0 0 1px rgba(15, 23, 42, 0.08);
 
   --blue: #0066CC;
   --success: #1E7A38;
   --error: #C81E1E;
-  --warning: #A34E00;
+  --warning: #B45309;
   --on-warning: #FFFFFF;
   --purple: #7B3FA0;
   --teal: #0B7285;
 
-  --shadow-ink: 24, 23, 21;
+  --shadow-ink: 15, 23, 42;
   --elev-alpha-1: 0.06;
   --elev-alpha-2: 0.1;
   --elev-alpha-3: 0.18;
-  --elev-pane: 0 1px 3px rgba(24, 23, 21, 0.06), inset 0 0 0 1px rgba(24, 23, 21, 0.07);
-  --mascot-shadow: drop-shadow(0 6px 14px rgba(24, 23, 21, 0.12));
+  --elev-pane: 0 1px 3px rgba(15, 23, 42, 0.06), inset 0 0 0 1px rgba(15, 23, 42, 0.07);
+  --mascot-shadow: drop-shadow(0 6px 14px rgba(15, 23, 42, 0.12));
+  /* GuroHub amber, the "Hub" in the wordmark */
+  --brand-amber: #D97706;
 }
 
 :root[data-design="omniget"][data-theme="dark"],
 [data-design="omniget"][data-theme="dark"] {
   color-scheme: dark;
   --scheme-overlay: white;
-  --shell-bg: #141416;
-  --sidebar-bg: #141416;
-  --primary: #141416;
-  --pane: #1C1C1F;
-  --surface-src: #242429;
-  --surface-hi-src: #2F2F36;
-  --surface-sunken: #17171A;
-  --popup-bg: #26262B;
+  --shell-bg: #0E1320;
+  --sidebar-bg: #0E1320;
+  --primary: #0E1320;
+  --pane: #151B2B;
+  --surface-src: #1C2438;
+  --surface-hi-src: #263049;
+  --surface-sunken: #10172A;
+  --popup-bg: #1F2740;
   --dialog-backdrop: rgba(0, 0, 0, 0.56);
 
-  --secondary: #F4F3F1;
-  --tertiary: #9C9993;
-  --text-muted-src: #C5C1BA;
+  --secondary: #F1F5F9;
+  --tertiary: #94A3B8;
+  --text-muted-src: #CBD5E1;
   --sidebar-highlight: rgba(255, 255, 255, 0.08);
   --content-border: rgba(255, 255, 255, 0.09);
   --input-border: rgba(255, 255, 255, 0.16);
 
-  --accent: #FFAE70;
-  --accent-text: #FFC293;
-  --on-accent: #1A0F05;
-  --cta: #FFA057;
-  --cta-hover: #FFB378;
-  --cta-press: #EE8C42;
-  --on-cta: #1A0F05;
-  --focus-color: #FFAE70;
+  --accent: #8AAEFF;
+  --accent-text: #A9C2FF;
+  --on-accent: #0B1530;
+  --cta: #7EA2FF;
+  --cta-hover: #9DB8FF;
+  --cta-press: #6689F2;
+  --on-cta: #0B1530;
+  --focus-color: #FBBF24;
   --focus-ring: solid 2px var(--focus-color);
 
   --nav-active-bg: rgba(255, 255, 255, 0.09);
-  --nav-active-text: #F4F3F1;
+  --nav-active-text: #F1F5F9;
   --nav-active-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
 
   --blue: #58A6FF;
   --success: #3DD68C;
   --error: #FF6B6B;
-  --warning: #FFD466;
+  --warning: #FBBF24;
   --on-warning: #1A1004;
   --purple: #C792EA;
   --teal: #5CE1E6;
@@ -272,6 +274,8 @@
   --elev-alpha-3: 0.6;
   --elev-pane: 0 2px 8px rgba(0, 0, 0, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.07);
   --mascot-shadow: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.36));
+  /* GuroHub amber, the "Hub" in the wordmark */
+  --brand-amber: #FBBF24;
 }
 
 /* ============================================================================

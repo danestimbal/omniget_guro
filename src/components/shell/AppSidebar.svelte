@@ -176,7 +176,7 @@
   <div class="sidebar-brand-row">
     <a href="/" class="sidebar-brand" data-sveltekit-preload-data="hover" aria-label="GuroHub">
       <LoopMascot variant="mark" size={24} />
-      <span class="sidebar-brand-name">GuroHub</span>
+      <span class="sidebar-brand-name">Guro<span class="brand-hub">Hub</span></span>
     </a>
     <button
       type="button"
@@ -294,12 +294,16 @@
     outline-offset: var(--focus-ring-offset);
   }
 
+  .brand-hub {
+    color: var(--brand-amber, #D97706);
+  }
+
   .sidebar-brand-name {
     font-family: var(--font-display);
     font-size: var(--text-md);
     font-weight: var(--display-weight, 700);
     letter-spacing: var(--track-tight);
-    color: var(--text);
+    color: var(--accent-text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

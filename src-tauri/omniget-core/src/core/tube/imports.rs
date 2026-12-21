@@ -559,7 +559,7 @@ fn xml_attr(s: &str) -> String {
 
 pub fn to_opml(subs: &[LocalSub]) -> String {
     let mut out = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"1.1\">\n<head><title>OmniTube subscriptions</title></head>\n<body>\n<outline text=\"YouTube Subscriptions\" title=\"YouTube Subscriptions\">\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"1.1\">\n<head><title>GuroHub Videos subscriptions</title></head>\n<body>\n<outline text=\"YouTube Subscriptions\" title=\"YouTube Subscriptions\">\n",
     );
     for s in subs {
         let name = xml_attr(&s.name);

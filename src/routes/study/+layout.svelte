@@ -7,7 +7,6 @@
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { rpcSetSource, rpcClearSource } from "$lib/study-compat";
   import { t } from "$lib/i18n";
-  import { setToolbar } from "$lib/stores/toolbar-store.svelte";
   import {
     onGamificationToast,
     type GamificationToast,
@@ -15,8 +14,6 @@
   import { emitFocusBreakStart } from "$lib/study-focus-bridge";
   import {
     STUDY_NOTES_ENABLED,
-    STUDY_ANKI_ENABLED,
-    STUDY_FOCUS_ENABLED,
   } from "$lib/study-feature-flags";
   import { beforeNavigate } from "$app/navigation";
   import { musicPlayer, type MusicTrack } from "$lib/study-music/player-store.svelte";
@@ -39,33 +36,6 @@
   import LyricsTranslationPanel from "$lib/study-music-components/LyricsTranslationPanel.svelte";
   import SelectionBar from "$lib/study-music-components/SelectionBar.svelte";
   import ContextMenu, { type ContextMenuItem } from "$lib/study-music-components/ContextMenu.svelte";
-
-  const SUBNAV_FULL: { href: string; labelKey: string; icon: string; match: string }[] = [
-    // The GuroHub teacher dashboard (drawn by TeacherDashboardHost in the root
-    // layout), then the teacher's own desk. Progress and Achievements stay
-    // reachable by link but are left out of the tabs.
-    { href: "/study", labelKey: "teacher.dashboard", icon: "M3 3h8v8H3z M13 3h8v5h-8z M13 10h8v11h-8z M3 13h8v8H3z", match: "exact" },
-    { href: "/study/desk", labelKey: "teacher.desk", icon: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10", match: "exact" },
-    { href: "/study/library", labelKey: "study.hub.library", icon: "M4 6h16M4 12h16M4 18h16", match: "prefix" },
-    { href: "/study/anki", labelKey: "study.hub.anki", icon: "M4 5h16v14H4z M4 9h16", match: "prefix" },
-    { href: "/study/focus", labelKey: "study.hub.focus", icon: "M12 6v6l4 2 M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20z", match: "prefix" },
-    { href: "/study/notes", labelKey: "study.hub.notes", icon: "M4 4h12l4 4v12H4z M14 4v5h5", match: "prefix" },
-    { href: "/study/read", labelKey: "study.hub.read", icon: "M4 4h6a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4z M20 4h-6a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h7z", match: "prefix" },
-    { href: "/study/music", labelKey: "study.hub.music", icon: "M9 18V5l12-2v13 M6 18 a3 3 0 1 0 0 0.01z M18 16 a3 3 0 1 0 0 0.01z", match: "prefix" },
-    { href: "/study/settings", labelKey: "study.hub.settings", icon: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19 12a7 7 0 1 1-14 0 7 7 0 0 1 14 0z", match: "prefix" },
-  ];
-
-  const SUBNAV = SUBNAV_FULL.filter((item) => {
-    if (item.href === "/study/notes" && !STUDY_NOTES_ENABLED) return false;
-    if (item.href === "/study/anki" && !STUDY_ANKI_ENABLED) return false;
-    if (item.href === "/study/focus" && !STUDY_FOCUS_ENABLED) return false;
-    return true;
-  });
-
-  function isActive(item: (typeof SUBNAV)[number], path: string): boolean {
-    if (item.match === "exact") return path === item.href;
-    return path === item.href || path.startsWith(item.href + "/");
-  }
 
   type SearchResult = {
     courses: { id: number; title: string }[];
@@ -747,36 +717,7 @@
     }
   });
 
-  // The study sections live in the window toolbar (segmented control), like
-  // Finder's view switcher. The in-page nav below stays as the narrow-window
-  // fallback and for keyboard users.
-  $effect(() => {
-    const path = page.url.pathname;
-    const active = SUBNAV.find((item) => isActive(item, path));
-    return setToolbar({
-      segments: SUBNAV.map((item) => ({ id: item.href, label: $t(item.labelKey) as string })),
-      activeSegment: active?.href,
-      onSegment: (href) => { void goto(href); },
-    });
-  });
 </script>
-
-<nav class="subnav" aria-label="study sections">
-  {#each SUBNAV as item (item.href)}
-    {@const active = isActive(item, page.url.pathname)}
-    <a
-      href={item.href}
-      class="subnav-tab"
-      class:active
-      aria-current={active ? "page" : undefined}
-    >
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d={item.icon}></path>
-      </svg>
-      <span>{$t(item.labelKey)}</span>
-    </a>
-  {/each}
-</nav>
 
 {@render children()}
 
@@ -1253,55 +1194,6 @@
   }
   .palette-hint {
     font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
-  }
-
-  .subnav {
-    display: none;
-    gap: 2px;
-    padding: var(--space-3) var(--space-4) 0;
-    margin: 0 auto;
-    max-width: 960px;
-    width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
-    border-bottom: none;
-  }
-
-  /* narrow windows: the toolbar hides its centre, so the tabs come back here */
-  @media (max-width: 980px) {
-    .subnav {
-      display: flex;
-    }
-  }
-  .subnav::-webkit-scrollbar {
-    display: none;
-  }
-  .subnav-tab {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.5rem 0.85rem;
-    color: var(--tertiary);
-    text-decoration: none;
-    font-size: 13px;
-    font-weight: 500;
-    border-radius: var(--border-radius);
-    white-space: nowrap;
-    transition:
-      color 150ms ease,
-      background 150ms ease;
-  }
-  .subnav-tab:hover {
-    color: var(--secondary);
-    background: color-mix(in oklab, var(--accent) 6%, transparent);
-  }
-  .subnav-tab.active {
-    color: var(--accent);
-    background: color-mix(in oklab, var(--accent) 10%, transparent);
-  }
-  .subnav-tab svg {
     flex-shrink: 0;
   }
 

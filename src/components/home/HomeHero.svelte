@@ -69,6 +69,10 @@
 
   .hero-greeting {
     margin: var(--space-3) 0;
+    white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: var(--text-2xl);
     line-height: var(--leading-2xl);
     font-weight: 700;
@@ -80,7 +84,7 @@
     width: 100%;
     height: 3px;
     border-radius: 999px;
-    background: linear-gradient(90deg, var(--success), var(--cta), var(--accent), var(--error));
+    background: linear-gradient(90deg, var(--accent), var(--brand-amber, #D97706));
   }
 
   @media (prefers-reduced-motion: reduce) {

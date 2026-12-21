@@ -26,12 +26,12 @@
   --sr-muted: #59616F;
   --sr-border: #D8DDE5;
   --sr-control-border: #7B8493;
-  --sr-accent: #AE4600;
+  --sr-accent: #1C4ED8;
   --sr-on-accent: #FFFFFF;
-  --sr-accent-soft: #FFF0E4;
+  --sr-accent-soft: #E8EEFC;
   --sr-danger: #B3261E;
   --sr-success: #176A3A;
-  --sr-focus: #005FCC;
+  --sr-focus: #B45309;
 }
 
 :root[data-preset="omniget-desktop"][data-theme="dark"],
@@ -43,12 +43,12 @@
   --sr-muted: #B4BBC7;
   --sr-border: #454D5B;
   --sr-control-border: #8792A3;
-  --sr-accent: #FFAE70;
-  --sr-on-accent: #251507;
-  --sr-accent-soft: #3E2A1D;
+  --sr-accent: #8AAEFF;
+  --sr-on-accent: #0B1530;
+  --sr-accent-soft: #1E2A47;
   --sr-danger: #FFAAA3;
   --sr-success: #88D5A8;
-  --sr-focus: #88BBFF;
+  --sr-focus: #FBBF24;
 }
 
 :root[data-preset="omniget-desktop"][data-theme="light"],

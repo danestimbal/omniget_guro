@@ -237,7 +237,7 @@ fn to_extension_cookie(c: crate::commands::auth_webview::AuthCookie) -> Extensio
 pub async fn tube_login(app: AppHandle) -> Result<Account, String> {
     let request = AuthWebviewRequest {
         url: LOGIN_URL.to_string(),
-        title: "OmniTube".to_string(),
+        title: "GuroHub Videos".to_string(),
         cookie_domains: vec![".youtube.com".to_string(), ".google.com".to_string()],
         success_url_contains: Some("www.youtube.com".to_string()),
         wait_for_cookie: Some("SAPISID|__Secure-3PAPISID".to_string()),
@@ -263,7 +263,7 @@ pub async fn tube_login(app: AppHandle) -> Result<Account, String> {
         &cookies,
         crate::cookies::IngestSource {
             source_url: Some("https://www.youtube.com/".to_string()),
-            source_label: "OmniTube".to_string(),
+            source_label: "GuroHub Videos".to_string(),
             alias_hint: None,
         },
     )

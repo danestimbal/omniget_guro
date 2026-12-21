@@ -33,7 +33,7 @@
         width="28"
         height="28"
       />
-      <span class="word">OmniTube{#if face === "music"}<span class="sub"> Music</span>{/if}</span>
+      <span class="word">GuroHub<span class="sub"> {face === "music" ? "Music" : "Videos"}</span></span>
     </button>
     <div class="seg" role="tablist" aria-label={$t("tube.shell.face") as string}>
       <button use:agentActions={["click"]} role="tab" aria-selected={face === "video"} class:on={face === "video"} onclick={() => setFace("video")}>

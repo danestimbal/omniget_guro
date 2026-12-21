@@ -4,6 +4,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { pluginInvoke } from "$lib/plugin-invoke";
   import { t } from "$lib/i18n";
+  import { DESK_SECTIONS } from "$lib/teacher-desk";
 
   type PluginStatus =
     | "checking"
@@ -299,6 +300,23 @@
       </div>
     </header>
 
+    <nav class="desk-sections" aria-label={$t("teacher.desk") as string}>
+      <a class="desk-tile" href="/study">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 3h8v8H3z M13 3h8v5h-8z M13 10h8v11h-8z M3 13h8v8H3z"></path>
+        </svg>
+        <span>{$t("teacher.dashboard")}</span>
+      </a>
+      {#each DESK_SECTIONS as section (section.href)}
+        <a class="desk-tile" href={section.href}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d={section.icon}></path>
+          </svg>
+          <span>{$t(section.labelKey)}</span>
+        </a>
+      {/each}
+    </nav>
+
     {#if !loading}
       <article class="hero" class:continue={hero.kind === "continue"} class:review={hero.kind === "review"} class:focus={hero.kind === "focus"}>
         {#if hero.kind === "continue"}
@@ -405,6 +423,35 @@
 {/if}
 
 <style>
+  .desk-sections {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: 8px;
+  }
+  .desk-tile {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--border-radius);
+    background: var(--button-elevated);
+    color: var(--secondary);
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 500;
+    transition: background 150ms ease, color 150ms ease;
+  }
+  .desk-tile:hover {
+    color: var(--accent);
+    background: color-mix(in oklab, var(--accent) 10%, var(--button-elevated));
+  }
+  .desk-tile:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .desk-tile svg {
+    flex-shrink: 0;
+  }
   .hub {
     display: flex;
     flex-direction: column;
