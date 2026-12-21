@@ -26,6 +26,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
+    width: 100%;
+    box-sizing: border-box;
     max-width: 1080px;
     margin: 0 auto;
     padding: var(--space-5) var(--space-5) var(--space-8);

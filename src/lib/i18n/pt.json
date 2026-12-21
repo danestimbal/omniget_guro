@@ -29,7 +29,23 @@
     "worksheets": "Criador de atividades",
     "worksheets_desc": "Crie caça-palavras, palavras cruzadas, exercícios de ligar, palavras embaralhadas e folhas de caligrafia.",
     "reading_check": "Avaliação de leitura",
-    "reading_check_desc": "Cronometre a leitura oral, marque erros e veja palavras por minuto e o nível Phil-IRI."
+    "reading_check_desc": "Cronometre a leitura oral, marque erros e veja palavras por minuto e o nível Phil-IRI.",
+    "question_bank": "Banco de perguntas",
+    "question_bank_desc": "Escreva conjuntos de perguntas uma vez e use-os nos jogos da turma.",
+    "quiz_board": "Quadro de perguntas",
+    "quiz_board_desc": "As equipes escolhem casas numeradas, respondem perguntas e encontram surpresas.",
+    "category_board": "Quadro de categorias",
+    "category_board_desc": "Escolha uma categoria e um valor, e aposte pontos na rodada final.",
+    "team_race": "Corrida de equipes",
+    "team_race_desc": "Respostas certas levam as equipes à chegada, ou jogue cabo de guerra.",
+    "picture_reveal": "Imagem escondida",
+    "picture_reveal_desc": "Revele uma imagem escondida peça por peça até a turma adivinhar.",
+    "bingo": "Gerador de bingo",
+    "bingo_desc": "Imprima uma cartela de bingo diferente para cada aluno e sorteie no projetor.",
+    "class_points": "Pontos da turma",
+    "class_points_desc": "Dê pontos por participação e bom trabalho, com placar.",
+    "live_quiz": "Quiz ao vivo",
+    "live_quiz_desc": "Os alunos respondem no celular pelo Wi-Fi da sala, sem internet."
   },
   "error": {
     "cause": {
@@ -3777,6 +3793,7 @@
     "cat_all": "Todos",
     "cat_media": "Mídia",
     "cat_teacher": "Sala de aula",
+    "cat_classgames": "Jogos da turma",
     "cat_download": "Baixar",
     "cat_create": "Criar",
     "cat_design": "Design",

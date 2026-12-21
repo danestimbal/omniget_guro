@@ -24,6 +24,14 @@
     if (path.startsWith("/qr")) return $t("teacher_tools.qr");
     if (path.startsWith("/worksheets")) return $t("teacher_tools.worksheets");
     if (path.startsWith("/reading-check")) return $t("teacher_tools.reading_check");
+    if (path.startsWith("/question-bank")) return $t("teacher_tools.question_bank");
+    if (path.startsWith("/quiz-board")) return $t("teacher_tools.quiz_board");
+    if (path.startsWith("/category-board")) return $t("teacher_tools.category_board");
+    if (path.startsWith("/team-race")) return $t("teacher_tools.team_race");
+    if (path.startsWith("/picture-reveal")) return $t("teacher_tools.picture_reveal");
+    if (path.startsWith("/bingo")) return $t("teacher_tools.bingo");
+    if (path.startsWith("/class-points")) return $t("teacher_tools.class_points");
+    if (path.startsWith("/live-quiz")) return $t("teacher_tools.live_quiz");
     if (path.startsWith("/global")) return $t("nav.global");
     if (path.startsWith("/superpowers")) return $t("nav.superpowers");
     if (path.startsWith("/settings")) return $t("nav.settings");

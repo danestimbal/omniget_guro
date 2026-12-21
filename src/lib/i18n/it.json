@@ -29,7 +29,23 @@
     "worksheets": "Creatore di schede",
     "worksheets_desc": "Crea crucipuzzle, cruciverba, esercizi di abbinamento, parole mescolate e schede di ricalco.",
     "reading_check": "Verifica di lettura",
-    "reading_check_desc": "Cronometra la lettura ad alta voce, segna gli errori e ottieni parole al minuto e il livello Phil-IRI."
+    "reading_check_desc": "Cronometra la lettura ad alta voce, segna gli errori e ottieni parole al minuto e il livello Phil-IRI.",
+    "question_bank": "Banca delle domande",
+    "question_bank_desc": "Scrivi le serie di domande una volta e usale nei giochi di classe.",
+    "quiz_board": "Tabellone quiz",
+    "quiz_board_desc": "Le squadre scelgono caselle numerate, rispondono e trovano sorprese.",
+    "category_board": "Tabellone a categorie",
+    "category_board_desc": "Scegli una categoria e un valore, poi scommetti punti nel round finale.",
+    "team_race": "Gara a squadre",
+    "team_race_desc": "Ogni risposta giusta porta la squadra verso il traguardo, o gioca al tiro alla fune.",
+    "picture_reveal": "Immagine nascosta",
+    "picture_reveal_desc": "Scopri un'immagine casella per casella finché la classe la indovina.",
+    "bingo": "Generatore di bingo",
+    "bingo_desc": "Stampa una cartella di bingo diversa per ogni alunno ed estrai sul proiettore.",
+    "class_points": "Punti di classe",
+    "class_points_desc": "Assegna punti per partecipazione e buon lavoro, con una classifica.",
+    "live_quiz": "Quiz dal vivo",
+    "live_quiz_desc": "Gli alunni rispondono dal telefono tramite il Wi-Fi della classe, senza internet."
   },
   "error": {
     "cause": {
@@ -3777,6 +3793,7 @@
     "cat_all": "Tutti",
     "cat_media": "Media",
     "cat_teacher": "Classe",
+    "cat_classgames": "Giochi di classe",
     "cat_download": "Scarica",
     "cat_create": "Crea",
     "cat_design": "Design",

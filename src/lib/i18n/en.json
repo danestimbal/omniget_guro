@@ -29,7 +29,23 @@
     "worksheets": "Worksheet Maker",
     "worksheets_desc": "Make word searches, crosswords, matching types, scrambled words and tracing sheets.",
     "reading_check": "Reading Check",
-    "reading_check_desc": "Time oral reading, mark errors, and get words per minute and the Phil-IRI level."
+    "reading_check_desc": "Time oral reading, mark errors, and get words per minute and the Phil-IRI level.",
+    "question_bank": "Question Bank",
+    "question_bank_desc": "Write question sets once and play them in the class games.",
+    "quiz_board": "Quiz Board",
+    "quiz_board_desc": "Teams pick numbered tiles, answer questions and hit surprise tiles.",
+    "category_board": "Category Board",
+    "category_board_desc": "Pick a category and a value, then bet points in the final round.",
+    "team_race": "Team Race",
+    "team_race_desc": "Right answers move teams to the finish line, or play Tug of War.",
+    "picture_reveal": "Picture Reveal",
+    "picture_reveal_desc": "Uncover a hidden picture tile by tile until the class guesses it.",
+    "bingo": "Bingo Maker",
+    "bingo_desc": "Print a different bingo card for each learner and call on the projector.",
+    "class_points": "Class Points",
+    "class_points_desc": "Give learners points for participation and good work, with a leaderboard.",
+    "live_quiz": "Live Quiz",
+    "live_quiz_desc": "Learners answer on their phones over the classroom Wi-Fi, no internet needed."
   },
   "error": {
     "cause": {
@@ -3777,6 +3793,7 @@
     "cat_all": "All",
     "cat_media": "Media",
     "cat_teacher": "Classroom",
+    "cat_classgames": "Class games",
     "cat_download": "Download",
     "cat_create": "Create",
     "cat_design": "Design",

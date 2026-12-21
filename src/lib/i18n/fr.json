@@ -29,7 +29,23 @@
     "worksheets": "Créateur de fiches",
     "worksheets_desc": "Créez mots mêlés, mots croisés, exercices à relier, mots mélangés et fiches d'écriture.",
     "reading_check": "Test de lecture",
-    "reading_check_desc": "Chronométrez la lecture orale, notez les erreurs et obtenez les mots par minute et le niveau Phil-IRI."
+    "reading_check_desc": "Chronométrez la lecture orale, notez les erreurs et obtenez les mots par minute et le niveau Phil-IRI.",
+    "question_bank": "Banque de questions",
+    "question_bank_desc": "Écrivez vos séries de questions une fois et jouez-les dans les jeux de classe.",
+    "quiz_board": "Plateau de quiz",
+    "quiz_board_desc": "Les équipes choisissent des cases numérotées, répondent et tombent sur des surprises.",
+    "category_board": "Plateau par catégories",
+    "category_board_desc": "Choisissez une catégorie et une valeur, puis misez des points au tour final.",
+    "team_race": "Course d'équipes",
+    "team_race_desc": "Chaque bonne réponse fait avancer une équipe vers l'arrivée, ou jouez au tir à la corde.",
+    "picture_reveal": "Image cachée",
+    "picture_reveal_desc": "Découvrez une image case par case jusqu'à ce que la classe la devine.",
+    "bingo": "Créateur de bingo",
+    "bingo_desc": "Imprimez une carte de bingo différente pour chaque élève et faites le tirage au projecteur.",
+    "class_points": "Points de classe",
+    "class_points_desc": "Donnez des points pour la participation et le bon travail, avec un classement.",
+    "live_quiz": "Quiz en direct",
+    "live_quiz_desc": "Les élèves répondent sur leur téléphone via le Wi-Fi de la classe, sans internet."
   },
   "error": {
     "cause": {
@@ -3777,6 +3793,7 @@
     "cat_all": "Tous",
     "cat_media": "Médias",
     "cat_teacher": "Classe",
+    "cat_classgames": "Jeux de classe",
     "cat_download": "Télécharger",
     "cat_create": "Créer",
     "cat_design": "Design",

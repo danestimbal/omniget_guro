@@ -29,7 +29,23 @@
     "worksheets": "學習單製作",
     "worksheets_desc": "製作找單字、填字遊戲、連連看、字母重組和描寫練習單。",
     "reading_check": "朗讀檢測",
-    "reading_check_desc": "為朗讀計時、標記錯誤，得出每分鐘字數和 Phil-IRI 等級。"
+    "reading_check_desc": "為朗讀計時、標記錯誤，得出每分鐘字數和 Phil-IRI 等級。",
+    "question_bank": "題庫",
+    "question_bank_desc": "題目集只要寫一次，就能在課堂遊戲中重複使用。",
+    "quiz_board": "搶答格子",
+    "quiz_board_desc": "各隊輪流選擇編號格子並回答問題，還有驚喜格子。",
+    "category_board": "分類答題板",
+    "category_board_desc": "選擇類別和分值作答，最後一輪用積分下注。",
+    "team_race": "團隊賽跑",
+    "team_race_desc": "答對就讓隊伍向終點前進，也可以玩拔河。",
+    "picture_reveal": "揭圖猜謎",
+    "picture_reveal_desc": "一格一格揭開隱藏的圖片，直到全班猜出來。",
+    "bingo": "賓果卡產生器",
+    "bingo_desc": "為每位學生列印不同的賓果卡，在投影機上抽號。",
+    "class_points": "課堂積分",
+    "class_points_desc": "為參與和優秀表現加分，並顯示排行榜。",
+    "live_quiz": "現場答題",
+    "live_quiz_desc": "學生透過教室 Wi-Fi 用手機作答，不需要網際網路。"
   },
   "error": {
     "cause": {
@@ -3777,6 +3793,7 @@
     "cat_all": "全部",
     "cat_media": "媒體",
     "cat_teacher": "課堂",
+    "cat_classgames": "課堂遊戲",
     "cat_download": "下載",
     "cat_create": "創作",
     "cat_design": "設計",

@@ -29,7 +29,23 @@
     "worksheets": "ワークシートメーカー",
     "worksheets_desc": "単語探し、クロスワード、線結び、並べ替え、なぞり書きのプリントを作ります。",
     "reading_check": "音読チェック",
-    "reading_check_desc": "音読の時間を計り、誤りを記録して、1分あたりの語数と Phil-IRI のレベルを出します。"
+    "reading_check_desc": "音読の時間を計り、誤りを記録して、1分あたりの語数と Phil-IRI のレベルを出します。",
+    "question_bank": "問題バンク",
+    "question_bank_desc": "問題セットを一度作れば、クラスのゲームで何度でも使えます。",
+    "quiz_board": "クイズボード",
+    "quiz_board_desc": "チームが番号のタイルを選んで問題に答えます。サプライズタイルもあります。",
+    "category_board": "カテゴリーボード",
+    "category_board_desc": "カテゴリーと点数を選んで答え、最終ラウンドでは点数を賭けます。",
+    "team_race": "チームレース",
+    "team_race_desc": "正解するとチームがゴールへ進みます。綱引きモードもあります。",
+    "picture_reveal": "かくし絵",
+    "picture_reveal_desc": "タイルを一枚ずつめくって、隠れた絵をクラスで当てます。",
+    "bingo": "ビンゴメーカー",
+    "bingo_desc": "児童生徒ごとに違うビンゴカードを印刷し、プロジェクターで抽選します。",
+    "class_points": "クラスポイント",
+    "class_points_desc": "参加やよい取り組みにポイントを付け、ランキングを表示します。",
+    "live_quiz": "ライブクイズ",
+    "live_quiz_desc": "教室のWi-Fiで、児童生徒がスマートフォンから回答します。インターネット不要。"
   },
   "error": {
     "cause": {
@@ -3777,6 +3793,7 @@
     "cat_all": "すべて",
     "cat_media": "メディア",
     "cat_teacher": "教室",
+    "cat_classgames": "クラスゲーム",
     "cat_download": "ダウンロード",
     "cat_create": "作成",
     "cat_design": "デザイン",

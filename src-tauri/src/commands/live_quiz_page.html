@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#1d4ed8">
+<title>GuroHub Live Quiz</title>
+<style>
+  :root { --blue: #1d4ed8; --amber: #f59e0b; --ink: #0f172a; --dim: #64748b; --bg: #eef3ff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--ink);
+    display: flex; flex-direction: column; min-height: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  header {
+    background: var(--blue); color: #fff; padding: 12px 16px;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    font-weight: 700;
+  }
+  header .brand span { color: #fde68a; }
+  header .me { font-weight: 500; font-size: 14px; opacity: .9; text-align: right; }
+  main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 20px 16px; gap: 16px; max-width: 560px; width: 100%; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0; text-align: center; }
+  p { margin: 0; text-align: center; color: var(--dim); font-size: 17px; line-height: 1.4; }
+  .big { font-size: 56px; text-align: center; line-height: 1; }
+  input {
+    font: inherit; font-size: 20px; padding: 14px 16px; border-radius: 14px;
+    border: 2px solid #c7d2fe; width: 100%; background: #fff; color: var(--ink);
+  }
+  input:focus { outline: none; border-color: var(--blue); }
+  button { font: inherit; cursor: pointer; border: 0; }
+  .primary {
+    background: var(--amber); color: var(--ink); font-size: 20px; font-weight: 800;
+    padding: 14px; border-radius: 14px; width: 100%;
+  }
+  .primary:disabled { opacity: .5; }
+  .qhead { display: flex; justify-content: space-between; align-items: center; font-weight: 700; color: var(--dim); }
+  .timer { background: var(--ink); color: #fff; border-radius: 999px; min-width: 52px; padding: 6px 12px; text-align: center; font-variant-numeric: tabular-nums; }
+  .qtext { font-size: 21px; font-weight: 700; text-align: center; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
+  .choices { display: grid; gap: 12px; }
+  .choice {
+    display: flex; align-items: center; gap: 14px; text-align: left;
+    padding: 16px; border-radius: 16px; color: #fff; font-size: 19px; font-weight: 700;
+    min-height: 68px; box-shadow: 0 4px 0 rgba(0,0,0,.18);
+  }
+  .choice:active { transform: translateY(2px); box-shadow: 0 2px 0 rgba(0,0,0,.18); }
+  .choice .letter { flex: none; width: 40px; height: 40px; border-radius: 12px; background: rgba(255,255,255,.25); display: grid; place-items: center; font-size: 22px; }
+  .choice .label { word-break: break-word; }
+  .c0 { background: #1d4ed8; } .c1 { background: #d97706; } .c2 { background: #0f766e; } .c3 { background: #be185d; }
+  .choice.dim { opacity: .35; }
+  .choice.right { outline: 5px solid #22c55e; opacity: 1; }
+  .card { background: #fff; border-radius: 20px; padding: 22px 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 6px 24px rgba(15,23,42,.08); }
+  .good { color: #15803d; } .bad { color: #b91c1c; }
+  .score { display: flex; justify-content: center; gap: 24px; font-weight: 700; }
+  .score div { text-align: center; } .score b { display: block; font-size: 28px; color: var(--blue); }
+  .msg { color: #b91c1c; font-size: 15px; min-height: 1.2em; }
+  footer { text-align: center; color: var(--dim); font-size: 12px; padding: 10px; }
+</style>
+</head>
+<body>
+<header><div class="brand">GuroHub <span>Live Quiz</span></div><div class="me" id="me"></div></header>
+<main id="app"><p>Loading…</p></main>
+<footer id="foot"></footer>
+<script>
+(function () {
+  "use strict";
+  var KEY = "gurohub-live-quiz";
+  var app = document.getElementById("app");
+  var meEl = document.getElementById("me");
+  var foot = document.getElementById("foot");
+  var saved = null;
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { saved = null; }
+  var me = saved && saved.id ? saved : null;
+  var view = null;
+  var lastKey = "";
+  var deadline = 0;
+  var sending = false;
+  var offline = 0;
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function clear() { while (app.firstChild) app.removeChild(app.firstChild); }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(me)); } catch (e) {} }
+  function forget() { me = null; try { localStorage.removeItem(KEY); } catch (e) {} }
+  var LETTERS = ["A", "B", "C", "D"];
+  function ordinal(n) {
+    var s = ["th", "st", "nd", "rd"], v = n % 100;
+    return n + (s[(v - 20) % 10] || s[v] || s[0]);
+  }
+
+  function request(method, path, body) {
+    return fetch(path, {
+      method: method,
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      cache: "no-store"
+    });
+  }
+
+  function showJoin(message) {
+    lastKey = "join";
+    clear();
+    meEl.textContent = "";
+    app.appendChild(el("div", "big", "👋"));
+    app.appendChild(el("h1", null, "Join the quiz"));
+    app.appendChild(el("p", null, "Type your name so your teacher knows who you are."));
+    var input = el("input");
+    input.maxLength = 24;
+    input.placeholder = "Your name";
+    input.autocomplete = "off";
+    var btn = el("button", "primary", "Join");
+    var msg = el("div", "msg", message || "");
+    msg.style.textAlign = "center";
+    function go() {
+      var name = input.value.trim();
+      if (!name || sending) { input.focus(); return; }
+      sending = true; btn.disabled = true; msg.textContent = "";
+      request("POST", "/api/join", { name: name }).then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error(t || "Could not join."); });
+        return r.json();
+      }).then(function (d) {
+        me = { id: d.id, name: d.name, session: "" };
+        save();
+        lastKey = "";
+        poll();
+      }).catch(function (e) {
+        msg.textContent = e.message || "Could not join. Check the Wi-Fi.";
+      }).then(function () { sending = false; btn.disabled = false; });
+    }
+    btn.onclick = go;
+    input.onkeydown = function (e) { if (e.key === "Enter") go(); };
+    app.appendChild(input);
+    app.appendChild(btn);
+    app.appendChild(msg);
+    setTimeout(function () { input.focus(); }, 50);
+  }
+
+  function scoreBox(v) {
+    var box = el("div", "score");
+    var a = el("div"); a.appendChild(el("b", null, String(v.score))); a.appendChild(document.createTextNode("points"));
+    var b = el("div"); b.appendChild(el("b", null, ordinal(v.rank))); b.appendChild(document.createTextNode("of " + v.players));
+    box.appendChild(a); box.appendChild(b);
+    return box;
+  }
+
+  function choiceButtons(v, onPick) {
+    var box = el("div", "choices");
+    v.choices.forEach(function (c, i) {
+      var b = el("button", "choice c" + i);
+      b.appendChild(el("span", "letter", LETTERS[i]));
+      b.appendChild(el("span", "label", c));
+      if (v.phase === "reveal") {
+        if (i === v.correct) b.className += " right"; else b.className += " dim";
+        b.disabled = true;
+      } else if (v.my_choice != null) {
+        if (i !== v.my_choice) b.className += " dim";
+        b.disabled = true;
+      } else if (onPick) {
+        b.onclick = function () { onPick(i); };
+      }
+      box.appendChild(b);
+    });
+    return box;
+  }
+
+  function answer(i) {
+    if (sending || !view) return;
+    sending = true;
+    var v = view;
+    request("POST", "/api/answer", { id: me.id, number: v.number, choice: i }).then(function (r) {
+      if (!r.ok) return r.text().then(function (t) { throw new Error(t); });
+      v.my_choice = i;
+      lastKey = "";
+      render(v);
+    }).catch(function (e) {
+      lastKey = "";
+      render(v, e.message);
+    }).then(function () { sending = false; });
+  }
+
+  function timerText() {
+    var s = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    return String(s);
+  }
+
+  function render(v, message) {
+    var key = [v.phase, v.number, v.my_choice, v.correct, v.score, v.rank, v.players, message || ""].join("|");
+    if (key === lastKey) return;
+    lastKey = key;
+    clear();
+    meEl.textContent = v.name;
+    if (v.phase === "lobby") {
+      app.appendChild(el("div", "big", "✅"));
+      app.appendChild(el("h1", null, "You're in, " + v.name + "!"));
+      app.appendChild(el("p", null, "Look at the board. The quiz starts soon."));
+      app.appendChild(el("p", null, v.players + (v.players === 1 ? " player" : " players") + " so far"));
+      return;
+    }
+    if (v.phase === "ended") {
+      app.appendChild(el("div", "big", v.rank <= 3 ? ["🏆", "🥈", "🥉"][v.rank - 1] : "🎉"));
+      app.appendChild(el("h1", null, "The quiz is over!"));
+      app.appendChild(scoreBox(v));
+      app.appendChild(el("p", null, "Great job, " + v.name + "!"));
+      return;
+    }
+    var head = el("div", "qhead");
+    head.appendChild(el("span", null, "Question " + v.number + (v.total ? " of " + v.total : "")));
+    if (v.phase === "question") {
+      var t = el("span", "timer", timerText());
+      t.id = "timer";
+      head.appendChild(t);
+    }
+    app.appendChild(head);
+    app.appendChild(el("div", "qtext", v.text));
+    if (v.phase === "question") {
+      var late = deadline <= Date.now();
+      app.appendChild(choiceButtons(v, late ? null : answer));
+      if (v.my_choice != null) app.appendChild(el("p", null, "Answer sent! Wait for the others."));
+      else if (late) app.appendChild(el("p", null, "Time's up."));
+      if (message) app.appendChild(el("div", "msg", message));
+      return;
+    }
+    // Reveal
+    var card = el("div", "card");
+    if (v.last_correct === true) {
+      card.appendChild(el("h1", "good", "Correct! +" + v.last_points));
+    } else if (v.last_correct === false) {
+      card.appendChild(el("h1", "bad", "Not this time"));
+      card.appendChild(el("p", null, "The answer is " + LETTERS[v.correct] + "."));
+    } else {
+      card.appendChild(el("h1", null, "No answer"));
+      card.appendChild(el("p", null, "The answer is " + LETTERS[v.correct] + "."));
+    }
+    card.appendChild(scoreBox(v));
+    app.appendChild(card);
+    app.appendChild(choiceButtons(v, null));
+  }
+
+  function poll() {
+    if (!me) { if (lastKey !== "join") showJoin(); return; }
+    request("GET", "/api/state?id=" + encodeURIComponent(me.id)).then(function (r) {
+      if (!r.ok) throw new Error();
+      return r.json();
+    }).then(function (v) {
+      offline = 0;
+      foot.textContent = "";
+      if (!v.known) {
+        var wasKnown = !!me;
+        forget();
+        showJoin(wasKnown ? "Please join again." : "");
+        return;
+      }
+      if (v.phase === "question") {
+        var d = Date.now() + v.remaining_ms;
+        if (!view || view.number !== v.number || view.phase !== "question" || Math.abs(d - deadline) > 1500) deadline = d;
+      }
+      view = v;
+      render(v);
+    }).catch(function () {
+      offline++;
+      if (offline > 2) foot.textContent = "Trying to reach your teacher's laptop… Stay on the same Wi-Fi.";
+    });
+  }
+
+  setInterval(function () {
+    var t = document.getElementById("timer");
+    if (t) {
+      t.textContent = timerText();
+      if (deadline <= Date.now() && view && view.phase === "question" && view.my_choice == null) { lastKey = ""; render(view); }
+    }
+  }, 250);
+  setInterval(poll, 1000);
+  poll();
+})();
+</script>
+</body>
+</html>

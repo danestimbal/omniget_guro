@@ -29,7 +29,23 @@
     "worksheets": "Creador de fichas",
     "worksheets_desc": "Crea sopas de letras, crucigramas, ejercicios de relacionar, palabras desordenadas y fichas de trazos.",
     "reading_check": "Control de lectura",
-    "reading_check_desc": "Cronometra la lectura oral, marca errores y obtén palabras por minuto y el nivel Phil-IRI."
+    "reading_check_desc": "Cronometra la lectura oral, marca errores y obtén palabras por minuto y el nivel Phil-IRI.",
+    "question_bank": "Banco de preguntas",
+    "question_bank_desc": "Escribe conjuntos de preguntas una vez y úsalos en los juegos de clase.",
+    "quiz_board": "Tablero de preguntas",
+    "quiz_board_desc": "Los equipos eligen casillas numeradas, responden preguntas y encuentran sorpresas.",
+    "category_board": "Tablero de categorías",
+    "category_board_desc": "Elige una categoría y un valor, y apuesta puntos en la ronda final.",
+    "team_race": "Carrera de equipos",
+    "team_race_desc": "Las respuestas correctas llevan a los equipos a la meta, o juega a tirar de la cuerda.",
+    "picture_reveal": "Imagen oculta",
+    "picture_reveal_desc": "Descubre una imagen escondida casilla por casilla hasta que la clase la adivine.",
+    "bingo": "Creador de bingo",
+    "bingo_desc": "Imprime un cartón de bingo distinto para cada alumno y canta en el proyector.",
+    "class_points": "Puntos de clase",
+    "class_points_desc": "Da puntos por participar y por el buen trabajo, con tabla de posiciones.",
+    "live_quiz": "Quiz en vivo",
+    "live_quiz_desc": "Los alumnos responden en sus teléfonos por el Wi-Fi del aula, sin internet."
   },
   "error": {
     "cause": {
@@ -3777,6 +3793,7 @@
     "cat_all": "Todos",
     "cat_media": "Multimedia",
     "cat_teacher": "Aula",
+    "cat_classgames": "Juegos de clase",
     "cat_download": "Descargar",
     "cat_create": "Crear",
     "cat_design": "Diseño",

@@ -29,7 +29,23 @@
     "worksheets": "练习纸制作",
     "worksheets_desc": "制作找单词、填字游戏、连线题、字母重组和描红练习纸。",
     "reading_check": "朗读测评",
-    "reading_check_desc": "为朗读计时、标记错误，得出每分钟字数和 Phil-IRI 等级。"
+    "reading_check_desc": "为朗读计时、标记错误，得出每分钟字数和 Phil-IRI 等级。",
+    "question_bank": "题库",
+    "question_bank_desc": "题目集只需写一次，就能在课堂游戏中反复使用。",
+    "quiz_board": "抢答格子",
+    "quiz_board_desc": "各队轮流选择编号格子并回答问题，还有惊喜格子。",
+    "category_board": "分类答题板",
+    "category_board_desc": "选择类别和分值作答，最后一轮用积分下注。",
+    "team_race": "团队赛跑",
+    "team_race_desc": "答对就让队伍向终点前进，也可以玩拔河。",
+    "picture_reveal": "揭图猜谜",
+    "picture_reveal_desc": "一格一格揭开隐藏的图片，直到全班猜出来。",
+    "bingo": "宾果卡生成器",
+    "bingo_desc": "为每位学生打印不同的宾果卡，在投影仪上抽号。",
+    "class_points": "课堂积分",
+    "class_points_desc": "为参与和优秀表现加分，并显示排行榜。",
+    "live_quiz": "现场答题",
+    "live_quiz_desc": "学生通过教室 Wi-Fi 用手机作答，无需互联网。"
   },
   "error": {
     "cause": {
@@ -3777,6 +3793,7 @@
     "cat_all": "全部",
     "cat_media": "媒体",
     "cat_teacher": "课堂",
+    "cat_classgames": "课堂游戏",
     "cat_download": "下载",
     "cat_create": "创作",
     "cat_design": "设计",
