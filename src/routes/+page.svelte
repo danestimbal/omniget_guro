@@ -1487,7 +1487,7 @@
       default: return "idle";
     }
   });
-  let heroSize = $derived(omniState.kind === "idle" && !success ? 120 : 84);
+  let heroSize = $derived(omniState.kind === "idle" && !success ? 64 : 56);
   let busy = $derived(omniState.kind === "detecting" || omniState.kind === "searching" || omniState.kind === "preparing");
   let busyLabel = $derived(
     omniState.kind === "detecting" ? ($t("omnibox.checking") as string)
@@ -2449,8 +2449,8 @@
   .home-art {
     display: flex;
     justify-content: center;
-    align-items: flex-end;
-    height: 120px;
+    align-items: center;
+    min-height: 64px;
     margin-block-end: 4px;
   }
 

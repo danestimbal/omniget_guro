@@ -41,25 +41,47 @@
   });
 </script>
 
-<div class="home-hero" style:--hero-size="{size}px">
-  <LoopMascot
-    variant={art}
-    {size}
-    {celebrate}
-    {interactive}
-    alt={label}
-    {onclick}
-  />
-  <Confetti active={celebrate} />
+<div class="hero-row" class:hero-row--greeting={!!greeting}>
+  <div class="home-hero" style:--hero-size="{size}px">
+    <LoopMascot
+      variant={art}
+      {size}
+      {celebrate}
+      {interactive}
+      alt={label}
+      {onclick}
+    />
+    <Confetti active={celebrate} />
+  </div>
+  {#if greeting}
+    <div class="hero-text">
+      <h2 class="hero-greeting" title={greeting}>{greeting}</h2>
+      <div class="hero-divider" aria-hidden="true"></div>
+    </div>
+  {/if}
 </div>
-{#if greeting}
-  <h2 class="hero-greeting">{greeting}</h2>
-  <div class="hero-divider" aria-hidden="true"></div>
-{/if}
 
 <style>
+  .hero-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-3, 12px);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .hero-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
   .home-hero {
     position: relative;
+    flex-shrink: 0;
     display: grid;
     place-items: center;
     width: var(--hero-size);
@@ -68,7 +90,7 @@
   }
 
   .hero-greeting {
-    margin: var(--space-3) 0;
+    margin: 0;
     white-space: nowrap;
     min-width: 0;
     overflow: hidden;
@@ -77,7 +99,7 @@
     line-height: var(--leading-2xl);
     font-weight: 700;
     color: var(--text);
-    text-align: center;
+    text-align: start;
   }
 
   .hero-divider {
