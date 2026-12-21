@@ -11,6 +11,26 @@
     "offline_hint": "Revisa tu conexión a internet y vuelve a intentarlo.",
     "retry": "Reintentar"
   },
+  "teacher_tools": {
+    "classroom": "Kit de aula",
+    "classroom_desc": "Temporizador, selector de nombres, creador de grupos y medidor de ruido para el proyector.",
+    "wheel": "Ruleta de nombres",
+    "wheel_desc": "Gira una ruleta con los nombres de los alumnos o temas para elegir uno al azar.",
+    "screen_pen": "Lápiz de pantalla",
+    "screen_pen_desc": "Dibuja y resalta sobre diapositivas, vídeos y cualquier aplicación mientras enseñas.",
+    "read_aloud": "Lectura en voz alta",
+    "read_aloud_desc": "Lee en voz alta cuentos y lecciones de archivos de texto, Word o PDF, resaltando cada frase.",
+    "certificates": "Creador de certificados",
+    "certificates_desc": "Crea un certificado para cada alumno y guárdalos todos en un solo PDF.",
+    "seat_plan": "Plano de asientos",
+    "seat_plan_desc": "Organiza los asientos de tus alumnos y guarda el plano como PDF.",
+    "qr": "Creador de QR",
+    "qr_desc": "Convierte enlaces en códigos QR para fichas, hojas de trabajo y el aula.",
+    "worksheets": "Creador de fichas",
+    "worksheets_desc": "Crea sopas de letras, crucigramas, ejercicios de relacionar, palabras desordenadas y fichas de trazos.",
+    "reading_check": "Control de lectura",
+    "reading_check_desc": "Cronometra la lectura oral, marca errores y obtén palabras por minuto y el nivel Phil-IRI."
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube está bloqueando esta descarga ahora mismo.",
@@ -3756,6 +3776,7 @@
     "transfer_desc": "Explora, descarga y sube archivos en servidores FTP, FTPS y SFTP, como un NAS, un alojamiento web o una consola.",
     "cat_all": "Todos",
     "cat_media": "Multimedia",
+    "cat_teacher": "Aula",
     "cat_download": "Descargar",
     "cat_create": "Crear",
     "cat_design": "Diseño",

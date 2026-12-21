@@ -11,6 +11,26 @@
     "offline_hint": "请检查网络连接，然后重试。",
     "retry": "重试"
   },
+  "teacher_tools": {
+    "classroom": "课堂工具箱",
+    "classroom_desc": "适合投影仪使用的计时器、点名器、分组工具和噪音计。",
+    "wheel": "名字转盘",
+    "wheel_desc": "转动写有学生姓名或主题的转盘，随机选出一个。",
+    "screen_pen": "屏幕画笔",
+    "screen_pen_desc": "上课时在幻灯片、视频和任何应用上画线和标注。",
+    "read_aloud": "朗读",
+    "read_aloud_desc": "朗读文本、Word 或 PDF 中的故事和课文，并逐句高亮。",
+    "certificates": "奖状制作",
+    "certificates_desc": "为每位学生制作一张奖状，并全部保存为一个 PDF。",
+    "seat_plan": "座位表",
+    "seat_plan_desc": "安排学生座位，并将座位表保存为 PDF。",
+    "qr": "二维码制作",
+    "qr_desc": "把链接变成二维码，用于讲义、练习纸和教室。",
+    "worksheets": "练习纸制作",
+    "worksheets_desc": "制作找单词、填字游戏、连线题、字母重组和描红练习纸。",
+    "reading_check": "朗读测评",
+    "reading_check_desc": "为朗读计时、标记错误，得出每分钟字数和 Phil-IRI 等级。"
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube 目前正在阻止此下载。",
@@ -3756,6 +3776,7 @@
     "transfer_desc": "浏览、下载和上传 FTP、FTPS 和 SFTP 服务器上的文件，例如 NAS、网站主机或游戏机。",
     "cat_all": "全部",
     "cat_media": "媒体",
+    "cat_teacher": "课堂",
     "cat_download": "下载",
     "cat_create": "创作",
     "cat_design": "设计",

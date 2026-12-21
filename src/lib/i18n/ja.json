@@ -11,6 +11,26 @@
     "offline_hint": "インターネット接続を確認してから、もう一度お試しください。",
     "retry": "再試行"
   },
+  "teacher_tools": {
+    "classroom": "教室キット",
+    "classroom_desc": "プロジェクター向けのタイマー、名前の抽選、グループ分け、騒音メーター。",
+    "wheel": "名前ルーレット",
+    "wheel_desc": "児童の名前やテーマのルーレットを回して、ランダムに1つ選びます。",
+    "screen_pen": "スクリーンペン",
+    "screen_pen_desc": "授業中にスライドや動画、あらゆるアプリの上に描いたり強調したりできます。",
+    "read_aloud": "読み上げ",
+    "read_aloud_desc": "テキスト、Word、PDF のお話や教材を、文ごとに強調しながら読み上げます。",
+    "certificates": "賞状メーカー",
+    "certificates_desc": "児童一人ひとりの賞状を作り、まとめて1つの PDF に保存します。",
+    "seat_plan": "座席表",
+    "seat_plan_desc": "児童の席を並べて、座席表を PDF で保存します。",
+    "qr": "QR メーカー",
+    "qr_desc": "リンクを QR コードにして、配布物やワークシート、教室で使えます。",
+    "worksheets": "ワークシートメーカー",
+    "worksheets_desc": "単語探し、クロスワード、線結び、並べ替え、なぞり書きのプリントを作ります。",
+    "reading_check": "音読チェック",
+    "reading_check_desc": "音読の時間を計り、誤りを記録して、1分あたりの語数と Phil-IRI のレベルを出します。"
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube が現在このダウンロードをブロックしています。",
@@ -3756,6 +3776,7 @@
     "transfer_desc": "NAS、ウェブホスティング、ゲーム機などの FTP・FTPS・SFTP サーバーでファイルを閲覧、ダウンロード、アップロードします。",
     "cat_all": "すべて",
     "cat_media": "メディア",
+    "cat_teacher": "教室",
     "cat_download": "ダウンロード",
     "cat_create": "作成",
     "cat_design": "デザイン",

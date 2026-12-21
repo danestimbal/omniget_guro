@@ -11,6 +11,26 @@
     "offline_hint": "Check your internet connection, then try again.",
     "retry": "Try again"
   },
+  "teacher_tools": {
+    "classroom": "Classroom Kit",
+    "classroom_desc": "Timer, name picker, group maker and noise meter for the projector.",
+    "wheel": "Name Wheel",
+    "wheel_desc": "Spin a wheel of learners' names or topics to pick one at random.",
+    "screen_pen": "Screen Pen",
+    "screen_pen_desc": "Draw and highlight on top of slides, videos and any app while you teach.",
+    "read_aloud": "Read Aloud",
+    "read_aloud_desc": "Reads stories and lessons aloud from text, Word or PDF files, highlighting each sentence.",
+    "certificates": "Certificate Maker",
+    "certificates_desc": "Make a certificate for every learner and save them all as one PDF.",
+    "seat_plan": "Seat Plan",
+    "seat_plan_desc": "Arrange your learners' seats and save the seat plan as a PDF.",
+    "qr": "QR Maker",
+    "qr_desc": "Turn links into QR codes for handouts, worksheets and the classroom.",
+    "worksheets": "Worksheet Maker",
+    "worksheets_desc": "Make word searches, crosswords, matching types, scrambled words and tracing sheets.",
+    "reading_check": "Reading Check",
+    "reading_check_desc": "Time oral reading, mark errors, and get words per minute and the Phil-IRI level."
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube is blocking this download right now.",
@@ -3756,6 +3776,7 @@
     "transfer_desc": "Browse, download and upload files on FTP, FTPS and SFTP servers, like a NAS, a web host or a console.",
     "cat_all": "All",
     "cat_media": "Media",
+    "cat_teacher": "Classroom",
     "cat_download": "Download",
     "cat_create": "Create",
     "cat_design": "Design",

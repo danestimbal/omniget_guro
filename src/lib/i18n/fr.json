@@ -11,6 +11,26 @@
     "offline_hint": "Vérifiez votre connexion Internet, puis réessayez.",
     "retry": "Réessayer"
   },
+  "teacher_tools": {
+    "classroom": "Kit de classe",
+    "classroom_desc": "Minuteur, tirage de noms, création de groupes et sonomètre pour le projecteur.",
+    "wheel": "Roue des noms",
+    "wheel_desc": "Faites tourner une roue de prénoms ou de sujets pour en tirer un au hasard.",
+    "screen_pen": "Stylo d'écran",
+    "screen_pen_desc": "Dessinez et surlignez sur les diapositives, les vidéos et toute application pendant le cours.",
+    "read_aloud": "Lecture à voix haute",
+    "read_aloud_desc": "Lit à voix haute histoires et leçons depuis des fichiers texte, Word ou PDF, en surlignant chaque phrase.",
+    "certificates": "Créateur de diplômes",
+    "certificates_desc": "Créez un diplôme pour chaque élève et enregistrez-les tous dans un seul PDF.",
+    "seat_plan": "Plan de classe",
+    "seat_plan_desc": "Placez vos élèves et enregistrez le plan de classe en PDF.",
+    "qr": "Créateur de QR",
+    "qr_desc": "Transformez des liens en codes QR pour les polycopiés, les fiches et la classe.",
+    "worksheets": "Créateur de fiches",
+    "worksheets_desc": "Créez mots mêlés, mots croisés, exercices à relier, mots mélangés et fiches d'écriture.",
+    "reading_check": "Test de lecture",
+    "reading_check_desc": "Chronométrez la lecture orale, notez les erreurs et obtenez les mots par minute et le niveau Phil-IRI."
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube bloque ce téléchargement pour le moment.",
@@ -3756,6 +3776,7 @@
     "transfer_desc": "Parcourez, téléchargez et envoyez des fichiers sur des serveurs FTP, FTPS et SFTP, comme un NAS, un hébergement web ou une console.",
     "cat_all": "Tous",
     "cat_media": "Médias",
+    "cat_teacher": "Classe",
     "cat_download": "Télécharger",
     "cat_create": "Créer",
     "cat_design": "Design",

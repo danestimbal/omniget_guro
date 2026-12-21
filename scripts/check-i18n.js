@@ -156,8 +156,8 @@ export function runI18nCheck({
       codeProblems++;
       console.warn(`[${rel}] key not in en.json: ${key}`);
     }
-    // Study (kept by GuroHub) and the login screen are plain English on purpose.
-    const plainEnglish = /[\\/]study|LoginScreen\.svelte$/.test(rel.replace(/components[\\/]video[\\/]study/, ""));
+    // Study (kept by GuroHub), the GuroHub teacher tools and the login screen are plain English on purpose.
+    const plainEnglish = /[\\/]study|[\\/]\(teacher\)[\\/]|[\\/]teacher-tools[\\/]|[\\/]pen-overlay[\\/]|LoginScreen\.svelte$/.test(rel.replace(/components[\\/]video[\\/]study/, ""));
     if (file.endsWith(".svelte") && !plainEnglish) {
       for (const text of hardcodedStrings(source)) {
         codeProblems++;

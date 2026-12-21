@@ -15,6 +15,15 @@
     if (path.startsWith("/downloads")) return $t("nav.downloads");
     if (path === "/study") return $t("teacher.title");
     if (path.startsWith("/study")) return $t("study.hub.title");
+    if (path.startsWith("/classroom")) return $t("teacher_tools.classroom");
+    if (path.startsWith("/wheel")) return $t("teacher_tools.wheel");
+    if (path.startsWith("/screen-pen")) return $t("teacher_tools.screen_pen");
+    if (path.startsWith("/read-aloud")) return $t("teacher_tools.read_aloud");
+    if (path.startsWith("/certificates")) return $t("teacher_tools.certificates");
+    if (path.startsWith("/seat-plan")) return $t("teacher_tools.seat_plan");
+    if (path.startsWith("/qr")) return $t("teacher_tools.qr");
+    if (path.startsWith("/worksheets")) return $t("teacher_tools.worksheets");
+    if (path.startsWith("/reading-check")) return $t("teacher_tools.reading_check");
     if (path.startsWith("/global")) return $t("nav.global");
     if (path.startsWith("/superpowers")) return $t("nav.superpowers");
     if (path.startsWith("/settings")) return $t("nav.settings");

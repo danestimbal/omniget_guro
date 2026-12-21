@@ -3,9 +3,18 @@ use tauri::Wry;
 
 const PREVIEW_COMMANDS: &[&str] = &["preview_report", "debug_report"];
 
+/// The Screen Pen overlay only controls itself.
+const PEN_COMMANDS: &[&str] = &[
+    "screen_pen_set_drawing",
+    "screen_pen_close",
+    "screen_pen_state",
+    "debug_report",
+];
+
 pub fn allowed(label: &str, command: &str) -> bool {
     match label {
         "main" | "pet" | "limits-strip" | "usage-panel" | "quick-panel" | "omni" => true,
+        crate::commands::teacher_tools::PEN_LABEL => PEN_COMMANDS.contains(&command),
         l if l.starts_with("preview-") => PREVIEW_COMMANDS.contains(&command),
         l if l.starts_with("portal-") => {
             command == "canvas_portal_report" || command == "debug_report"
@@ -51,6 +60,10 @@ mod tests {
         assert!(!allowed("auth-123", "open_auth_webview"));
         assert!(!allowed("auth-123", "preview_report"));
         assert!(!allowed("somewhere-else", "threads_import_external"));
+        assert!(allowed("screen-pen", "screen_pen_close"));
+        assert!(allowed("screen-pen", "screen_pen_set_drawing"));
+        assert!(!allowed("screen-pen", "teacher_save_file"));
+        assert!(!allowed("screen-pen", "threads_import_external"));
     }
 
     #[test]

@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "screen-pen",
+  "description": "Capability for the Screen Pen overlay (transparent, always on top, covers one screen). It draws on itself, listens on screen-pen://state and controls itself only through the screen_pen_* commands that ipc_guard lets this window call.",
+  "windows": [
+    "screen-pen"
+  ],
+  "permissions": [
+    "core:default",
+    "core:event:default"
+  ]
+}

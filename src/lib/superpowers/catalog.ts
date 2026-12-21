@@ -1,4 +1,4 @@
-export type SuperpowerCategory = "media" | "download" | "create" | "design" | "social" | "dev" | "system" | "games";
+export type SuperpowerCategory = "teacher" | "media" | "download" | "create" | "design" | "social" | "dev" | "system" | "games";
 
 export type SuperpowerTag = "mcp" | "browser" | "local" | "account";
 
@@ -18,6 +18,7 @@ export interface Superpower {
 }
 
 export const CATEGORIES: { id: SuperpowerCategory; labelKey: string }[] = [
+  { id: "teacher", labelKey: "superpowers.cat_teacher" },
   { id: "media", labelKey: "superpowers.cat_media" },
   { id: "download", labelKey: "superpowers.cat_download" },
   { id: "create", labelKey: "superpowers.cat_create" },
@@ -36,6 +37,96 @@ export const TAGS: Record<SuperpowerTag, { labelKey?: string; label?: string }> 
 };
 
 export const SUPERPOWERS: Superpower[] = [
+  {
+    id: "classroom",
+    icon: "classroom",
+    titleKey: "teacher_tools.classroom",
+    descKey: "teacher_tools.classroom_desc",
+    keywords: "timer cronometro stopwatch countdown name picker random names group maker groups grupo noise meter ingay maingay tahimik quiet projector",
+    href: "/classroom",
+    category: "teacher",
+    tags: ["local"],
+  },
+  {
+    id: "wheel",
+    icon: "wheel",
+    titleKey: "teacher_tools.wheel",
+    descKey: "teacher_tools.wheel_desc",
+    keywords: "wheel of names spin random picker roleta ruleta raffle bunutan names learners students topics",
+    href: "/wheel",
+    category: "teacher",
+    tags: ["local"],
+  },
+  {
+    id: "screen-pen",
+    icon: "screen-pen",
+    titleKey: "teacher_tools.screen_pen",
+    descKey: "teacher_tools.screen_pen_desc",
+    keywords: "screen pen draw annotate highlight marker pen over slides powerpoint presentation projector whiteboard pisara",
+    href: "/screen-pen",
+    category: "teacher",
+    tags: ["local"],
+  },
+  {
+    id: "read-aloud",
+    icon: "read-aloud",
+    titleKey: "teacher_tools.read_aloud",
+    descKey: "teacher_tools.read_aloud_desc",
+    keywords: "read aloud text to speech tts voice basa reading story lesson word docx pdf",
+    href: "/read-aloud",
+    category: "teacher",
+    tags: ["local"],
+  },
+  {
+    id: "certificates",
+    icon: "certificates",
+    titleKey: "teacher_tools.certificates",
+    descKey: "teacher_tools.certificates_desc",
+    keywords: "certificate certificates award recognition honor honors katibayan sertipiko parangal pdf print",
+    href: "/certificates",
+    category: "teacher",
+    tags: ["local"],
+  },
+  {
+    id: "seat-plan",
+    icon: "seat-plan",
+    titleKey: "teacher_tools.seat_plan",
+    descKey: "teacher_tools.seat_plan_desc",
+    keywords: "seat plan seating chart arrangement upuan classroom layout pdf",
+    href: "/seat-plan",
+    category: "teacher",
+    tags: ["local"],
+  },
+  {
+    id: "qr",
+    icon: "qr",
+    titleKey: "teacher_tools.qr",
+    descKey: "teacher_tools.qr_desc",
+    keywords: "qr code qrcode link handout scan",
+    href: "/qr",
+    category: "teacher",
+    tags: ["local"],
+  },
+  {
+    id: "worksheets",
+    icon: "worksheets",
+    titleKey: "teacher_tools.worksheets",
+    descKey: "teacher_tools.worksheets_desc",
+    keywords: "worksheet worksheets word search crossword matching type scrambled words tracing printable activity sheet gawain",
+    href: "/worksheets",
+    category: "teacher",
+    tags: ["local"],
+  },
+  {
+    id: "reading-check",
+    icon: "reading-check",
+    titleKey: "teacher_tools.reading_check",
+    descKey: "teacher_tools.reading_check_desc",
+    keywords: "reading check oral reading fluency phil-iri wpm wcpm words per minute accuracy assessment pagbasa",
+    href: "/reading-check",
+    category: "teacher",
+    tags: ["local"],
+  },
   {
     id: "music",
     icon: "music",

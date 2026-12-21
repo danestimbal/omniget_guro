@@ -40,6 +40,7 @@ pub mod page_files;
 pub mod pdf;
 pub mod peer;
 pub mod pet;
+pub mod teacher_tools;
 pub mod plugins;
 pub mod photos;
 pub mod post_text;
