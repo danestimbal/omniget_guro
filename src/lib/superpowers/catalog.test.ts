@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import en from "$lib/i18n/en.json";
-import { CATEGORIES, SUPERPOWERS, TAGS } from "./catalog";
+import { CATEGORIES, SUPERPOWERS, TAGS, TEACHER_HIDDEN_IDS, VISIBLE_CATEGORIES, VISIBLE_SUPERPOWERS } from "./catalog";
 
 function lookup(key: string): unknown {
   return key.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], en);
@@ -38,5 +38,20 @@ describe("superpowers catalog", () => {
     expect(SUPERPOWERS.find((entry) => entry.id === "global")?.tags).toContain("browser");
     expect(SUPERPOWERS.find((entry) => entry.id === "scrape")?.icon).toBe("scraper");
     expect(SUPERPOWERS.find((entry) => entry.id === "scrape")?.tags).toEqual(["mcp"]);
+  });
+
+  it("hides the tools that are not for teachers", () => {
+    const ids = new Set(SUPERPOWERS.map((entry) => entry.id));
+    for (const id of TEACHER_HIDDEN_IDS) expect(ids.has(id), id).toBe(true);
+    const visible = VISIBLE_SUPERPOWERS.map((entry) => entry.id);
+    expect(visible).not.toContain("league");
+    expect(visible).not.toContain("codehub");
+    expect(visible).toEqual(expect.arrayContaining(["music", "tube", "pdf", "board", "icons", "washmybelly", "phonechat"]));
+    expect(visible.length).toBe(SUPERPOWERS.length - TEACHER_HIDDEN_IDS.size);
+    expect(VISIBLE_CATEGORIES.map((category) => category.id)).not.toContain("dev");
+    expect(VISIBLE_CATEGORIES.map((category) => category.id)).not.toContain("games");
+    for (const category of VISIBLE_CATEGORIES) {
+      expect(VISIBLE_SUPERPOWERS.some((entry) => entry.category === category.id), category.id).toBe(true);
+    }
   });
 });

@@ -414,3 +414,32 @@ export const SUPERPOWERS: Superpower[] = [
     settingsKey: "league",
   },
 ];
+
+// GuroHub is a teacher app: these tools stay in the code but are not shown.
+export const TEACHER_HIDDEN_IDS: ReadonlySet<string> = new Set([
+  "league",
+  "devtools",
+  "pack",
+  "scrape",
+  "api",
+  "components",
+  "motion",
+  "palette",
+  "fonts",
+  "branding",
+  "shortpost",
+  "photofeed",
+  "clipfeed",
+  "forums",
+  "pinboard",
+  "guildchat",
+  "codehub",
+  "research",
+  "transfer",
+]);
+
+export const VISIBLE_SUPERPOWERS: Superpower[] = SUPERPOWERS.filter((entry) => !TEACHER_HIDDEN_IDS.has(entry.id));
+
+export const VISIBLE_CATEGORIES = CATEGORIES.filter((category) =>
+  VISIBLE_SUPERPOWERS.some((entry) => entry.category === category.id),
+);

@@ -3,14 +3,14 @@
   import { getSettings, saveSettings } from "#components/settings/settings-helpers.ts";
   import SettingGroup from "#components/settings/rebrand/SettingGroup.svelte";
   import SettingRow from "#components/settings/rebrand/SettingRow.svelte";
-  import { POWER_IDS, powerEnabled, powerPatch } from "./superpowers";
+  import { SHOWN_POWER_IDS, powerEnabled, powerPatch } from "./superpowers";
 
   let settings = $derived(getSettings());
 </script>
 
 {#if settings}
   <SettingGroup id="superpowers" icon="blocks" title={$t("nav.superpowers")} description={$t("settings.integrations.superpowers.desc")}>
-    {#each POWER_IDS as power (power)}
+    {#each SHOWN_POWER_IDS as power (power)}
       {@const on = powerEnabled(settings, power)}
       <SettingRow
         id={`setting-power-${power}`}

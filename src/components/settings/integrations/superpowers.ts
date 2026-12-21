@@ -2,6 +2,9 @@ export const POWER_IDS = ["music", "video", "tube", "read", "telegram", "washmyb
 
 export type PowerId = (typeof POWER_IDS)[number];
 
+// League is hidden in GuroHub, so its switch is not shown either.
+export const SHOWN_POWER_IDS = POWER_IDS.filter((id) => id !== "league");
+
 type PowerSettings = Partial<Record<PowerId, { enabled?: boolean } | null | undefined>>;
 
 export function powerEnabled(settings: PowerSettings | null | undefined, power: PowerId): boolean {

@@ -2,7 +2,7 @@
   import { goto } from "$app/navigation";
   import { t } from "$lib/i18n";
   import { getSettings, updateSettings } from "$lib/stores/settings-store.svelte";
-  import { CATEGORIES, SUPERPOWERS, TAGS, type Superpower, type SuperpowerCategory } from "$lib/superpowers/catalog";
+  import { VISIBLE_CATEGORIES as CATEGORIES, VISIBLE_SUPERPOWERS as SUPERPOWERS, TAGS, type Superpower, type SuperpowerCategory } from "$lib/superpowers/catalog";
   import { MAX_RAIL_PINS, currentPins, togglePin } from "$lib/superpowers/pins";
   import { searchPowers } from "$lib/superpowers/search";
   import { powerPatch } from "#components/settings/integrations/superpowers.ts";

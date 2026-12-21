@@ -77,7 +77,7 @@
   import { splitLink } from "$lib/home/plural";
   import { visibleCoreNav } from "$lib/nav-config";
   import { paletteNavEntries } from "$lib/command-palette-nav";
-  import { SUPERPOWERS } from "$lib/superpowers/catalog";
+  import { VISIBLE_SUPERPOWERS as SUPERPOWERS } from "$lib/superpowers/catalog";
   import { currentPins, pinnedNavItems } from "$lib/superpowers/pins";
   import { isBareWindow } from "$lib/bare-window";
   import type { Snippet } from "svelte";
