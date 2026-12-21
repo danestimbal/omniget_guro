@@ -1,4 +1,16 @@
 {
+  "teacher": {
+    "title": "教師",
+    "dashboard": "ダッシュボード",
+    "desk": "マイデスク",
+    "back": "戻る",
+    "reload": "再読み込み",
+    "open_browser": "ブラウザーで開く",
+    "loading": "GuroHub を読み込み中…",
+    "offline_title": "GuroHub に接続できません",
+    "offline_hint": "インターネット接続を確認してから、もう一度お試しください。",
+    "retry": "再試行"
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube が現在このダウンロードをブロックしています。",

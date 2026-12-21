@@ -1,4 +1,16 @@
 {
+  "teacher": {
+    "title": "معلم",
+    "dashboard": "داشبورد",
+    "desk": "میز من",
+    "back": "بازگشت",
+    "reload": "بارگذاری دوباره",
+    "open_browser": "باز کردن در مرورگر",
+    "loading": "در حال بارگذاری GuroHub…",
+    "offline_title": "دسترسی به GuroHub ممکن نیست",
+    "offline_hint": "اتصال اینترنت خود را بررسی کنید و دوباره تلاش کنید.",
+    "retry": "تلاش دوباره"
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube is blocking this download right now.",

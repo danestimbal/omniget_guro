@@ -1,4 +1,16 @@
 {
+  "teacher": {
+    "title": "ຄູ",
+    "dashboard": "ແຜງຄວບຄຸມ",
+    "desk": "ໂຕະຂອງຂ້ອຍ",
+    "back": "ກັບຄືນ",
+    "reload": "ໂຫຼດຄືນ",
+    "open_browser": "ເປີດໃນບຣາວເຊີ",
+    "loading": "ກຳລັງໂຫຼດ GuroHub…",
+    "offline_title": "ບໍ່ສາມາດເຊື່ອມຕໍ່ GuroHub ໄດ້",
+    "offline_hint": "ກວດສອບການເຊື່ອມຕໍ່ອິນເຕີເນັດ ແລ້ວລອງໃໝ່.",
+    "retry": "ລອງໃໝ່"
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube is blocking this download right now.",

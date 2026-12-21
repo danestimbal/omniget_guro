@@ -13,6 +13,7 @@
     const path = page.url.pathname;
     if (path === "/") return "";
     if (path.startsWith("/downloads")) return $t("nav.downloads");
+    if (path === "/study") return $t("teacher.title");
     if (path.startsWith("/study")) return $t("study.hub.title");
     if (path.startsWith("/global")) return $t("nav.global");
     if (path.startsWith("/superpowers")) return $t("nav.superpowers");

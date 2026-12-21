@@ -54,6 +54,7 @@
   import AppToolbar from "#components/shell/AppToolbar.svelte";
   import CommandPalette from "#components/shell/CommandPalette.svelte";
   import DownloadStatusBar from "#components/download/DownloadStatusBar.svelte";
+  import TeacherDashboardHost from "#components/teacher/TeacherDashboardHost.svelte";
   import { shellLayout } from "$lib/stores/shell-layout.svelte";
   import { isCommandPaletteOpen, setCommandPaletteItems } from "$lib/stores/command-palette-store.svelte";
   import { accountPaletteItems, activateAccount, getAccounts } from "$lib/stores/agent-accounts-store.svelte";
@@ -220,6 +221,14 @@
     page.url.pathname.startsWith("/washmybelly") ||
     page.url.pathname.startsWith("/settings"),
   );
+
+  // The GuroHub teacher dashboard is created on the first visit to /study and
+  // then kept alive (hidden) so open tools survive visits to other pages.
+  let onTeacherDashboard = $derived(page.url.pathname === "/study");
+  let teacherHostWanted = $state(false);
+  $effect(() => {
+    if (onTeacherDashboard) teacherHostWanted = true;
+  });
 
   let MusicHost = $state<any>(null);
   let TubeHost = $state<any>(null);
@@ -556,7 +565,7 @@
     {/if}
 
     <main id="main-content" class="content">
-      <div class="mac-pane" class:mac-pane--flush={isFlushRoute}>
+      <div class="mac-pane" class:mac-pane--flush={isFlushRoute} class:mac-pane--host={teacherHostWanted}>
         {#if isCoreRoute}
           <div class="core-shell" class:core-shell--flush={isFlushRoute}>
             {@render children()}
@@ -565,6 +574,9 @@
           <div class="mac-pane-scroll">
             {@render children()}
           </div>
+        {/if}
+        {#if teacherHostWanted}
+          <TeacherDashboardHost visible={onTeacherDashboard} />
         {/if}
       </div>
     </main>
@@ -631,6 +643,10 @@
 {/if}
 
 <style>
+  .mac-pane--host {
+    position: relative;
+  }
+
   .approval-corner {
     position: fixed;
     inset-inline-end: var(--space-5);

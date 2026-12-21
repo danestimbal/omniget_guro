@@ -1,4 +1,16 @@
 {
+  "teacher": {
+    "title": "教師",
+    "dashboard": "儀表板",
+    "desk": "我的桌面",
+    "back": "返回",
+    "reload": "重新載入",
+    "open_browser": "在瀏覽器中開啟",
+    "loading": "正在載入 GuroHub…",
+    "offline_title": "無法連線到 GuroHub",
+    "offline_hint": "請檢查網路連線，然後再試一次。",
+    "retry": "重試"
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube 目前正在阻擋這個下載。",

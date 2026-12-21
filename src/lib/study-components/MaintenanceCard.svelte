@@ -24,7 +24,7 @@
       <p class="eta">{$t("study.maintenance.eta_label")}: <strong>{eta}</strong></p>
     {/if}
     <div class="actions">
-      <a class="btn primary" href="/study">{$t("study.maintenance.back_to_study")}</a>
+      <a class="btn primary" href="/study/desk">{$t("study.maintenance.back_to_study")}</a>
       <a class="btn ghost" href="/study/library">{$t("study.maintenance.open_library")}</a>
     </div>
   </article>

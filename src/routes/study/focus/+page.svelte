@@ -673,7 +673,7 @@
   }
 
   function exitFullscreen() {
-    void goto("/study");
+    void goto("/study/desk");
   }
 
   function onKey(e: KeyboardEvent) {
@@ -748,7 +748,7 @@
   <div class="scene-shade" aria-hidden="true"></div>
 
   <header class="focus-status" aria-label={$t("study.focus.title") as string}>
-    <a class="focus-brand" href="/study" aria-label={$t("study.hub.title") as string}>
+    <a class="focus-brand" href="/study/desk" aria-label={$t("study.hub.title") as string}>
       <span class="brand-mark">OG</span>
       <span>{$t("study.focus.title")}</span>
     </a>

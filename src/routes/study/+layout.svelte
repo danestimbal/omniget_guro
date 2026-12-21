@@ -17,8 +17,6 @@
     STUDY_NOTES_ENABLED,
     STUDY_ANKI_ENABLED,
     STUDY_FOCUS_ENABLED,
-    STUDY_PROGRESS_ENABLED,
-    STUDY_ACHIEVEMENTS_ENABLED,
   } from "$lib/study-feature-flags";
   import { beforeNavigate } from "$app/navigation";
   import { musicPlayer, type MusicTrack } from "$lib/study-music/player-store.svelte";
@@ -43,12 +41,14 @@
   import ContextMenu, { type ContextMenuItem } from "$lib/study-music-components/ContextMenu.svelte";
 
   const SUBNAV_FULL: { href: string; labelKey: string; icon: string; match: string }[] = [
-    { href: "/study", labelKey: "study.hub.title", icon: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10", match: "exact" },
+    // The GuroHub teacher dashboard (drawn by TeacherDashboardHost in the root
+    // layout), then the teacher's own desk. Progress and Achievements stay
+    // reachable by link but are left out of the tabs.
+    { href: "/study", labelKey: "teacher.dashboard", icon: "M3 3h8v8H3z M13 3h8v5h-8z M13 10h8v11h-8z M3 13h8v8H3z", match: "exact" },
+    { href: "/study/desk", labelKey: "teacher.desk", icon: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10", match: "exact" },
     { href: "/study/library", labelKey: "study.hub.library", icon: "M4 6h16M4 12h16M4 18h16", match: "prefix" },
     { href: "/study/anki", labelKey: "study.hub.anki", icon: "M4 5h16v14H4z M4 9h16", match: "prefix" },
     { href: "/study/focus", labelKey: "study.hub.focus", icon: "M12 6v6l4 2 M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20z", match: "prefix" },
-    { href: "/study/progress", labelKey: "study.hub.progress", icon: "M3 17l6-6 4 4 8-8", match: "prefix" },
-    { href: "/study/achievements", labelKey: "study.hub.achievements", icon: "M8 21h8 M12 17v4 M7 4h10v6a5 5 0 0 1-10 0V4z M3 5v3a4 4 0 0 0 4 4 M21 5v3a4 4 0 0 1-4 4", match: "prefix" },
     { href: "/study/notes", labelKey: "study.hub.notes", icon: "M4 4h12l4 4v12H4z M14 4v5h5", match: "prefix" },
     { href: "/study/read", labelKey: "study.hub.read", icon: "M4 4h6a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4z M20 4h-6a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h7z", match: "prefix" },
     { href: "/study/music", labelKey: "study.hub.music", icon: "M9 18V5l12-2v13 M6 18 a3 3 0 1 0 0 0.01z M18 16 a3 3 0 1 0 0 0.01z", match: "prefix" },
@@ -59,8 +59,6 @@
     if (item.href === "/study/notes" && !STUDY_NOTES_ENABLED) return false;
     if (item.href === "/study/anki" && !STUDY_ANKI_ENABLED) return false;
     if (item.href === "/study/focus" && !STUDY_FOCUS_ENABLED) return false;
-    if (item.href === "/study/progress" && !STUDY_PROGRESS_ENABLED) return false;
-    if (item.href === "/study/achievements" && !STUDY_ACHIEVEMENTS_ENABLED) return false;
     return true;
   });
 

@@ -1,4 +1,16 @@
 {
+  "teacher": {
+    "title": "Professor",
+    "dashboard": "Painel",
+    "desk": "Minha mesa",
+    "back": "Voltar",
+    "reload": "Recarregar",
+    "open_browser": "Abrir no navegador",
+    "loading": "Carregando o GuroHub…",
+    "offline_title": "Não foi possível acessar o GuroHub",
+    "offline_hint": "Verifique sua conexão com a internet e tente novamente.",
+    "retry": "Tentar novamente"
+  },
   "error": {
     "cause": {
       "po_token_required": "O YouTube está bloqueando este download agora.",

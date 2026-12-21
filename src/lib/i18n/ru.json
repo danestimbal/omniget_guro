@@ -1,4 +1,16 @@
 {
+  "teacher": {
+    "title": "Учитель",
+    "dashboard": "Панель",
+    "desk": "Мой стол",
+    "back": "Назад",
+    "reload": "Обновить",
+    "open_browser": "Открыть в браузере",
+    "loading": "Загрузка GuroHub…",
+    "offline_title": "Не удаётся подключиться к GuroHub",
+    "offline_hint": "Проверьте подключение к интернету и повторите попытку.",
+    "retry": "Повторить"
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube сейчас блокирует эту загрузку.",

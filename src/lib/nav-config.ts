@@ -16,7 +16,7 @@ export const CORE_NAV_ITEMS: NavItem[] = [
   { href: "/", labelKey: "nav.home", icon: "home", group: "primary", order: 10, keywords: "index main start inicio início paste url colar baixar download" },
   { href: "/downloads", labelKey: "nav.downloads", icon: "downloads", group: "primary", badge: "downloads", order: 20, keywords: "queue fila active history histórico speed velocidade pause resume" },
   { href: "/global", labelKey: "nav.global", icon: "global", group: "primary", order: 25, keywords: "courses cursos aula aulas lesson lessons global downloader udemy hotmart courseflix branas kiwify teachable kajabi alura rocketseat browser navegador site login cookies" },
-  { href: "/study", labelKey: "study.hub.title", icon: "study", group: "app", order: 28, keywords: "study library notes anki flashcards focus reader music courses" },
+  { href: "/study", labelKey: "teacher.title", icon: "study", group: "app", order: 28, keywords: "teacher guro gurohub dashboard lesson plan dll assessment class record study library notes anki flashcards focus reader music courses" },
   { href: "/superpowers", labelKey: "nav.superpowers", icon: "superpowers", group: "app", order: 30, keywords: "tools ferramentas superpowers superpoderes extras whatsapp discord youtube instagram tiktok twitter x reddit pinterest github pdf cleaner" },
   { href: "/world", labelKey: "nav.world", icon: "world", group: "app", order: 35, keywords: "canvas world agents agentes terminal casa house mcp" },
   { href: "/settings", labelKey: "nav.settings", icon: "settings", group: "app", order: 40, keywords: "preferences options config configurações theme tema tonho cookies extension extensão speed velocidade subtitles legendas mcp language idioma" },

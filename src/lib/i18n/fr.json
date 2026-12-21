@@ -1,4 +1,16 @@
 {
+  "teacher": {
+    "title": "Enseignant",
+    "dashboard": "Tableau de bord",
+    "desk": "Mon bureau",
+    "back": "Retour",
+    "reload": "Recharger",
+    "open_browser": "Ouvrir dans le navigateur",
+    "loading": "Chargement de GuroHub…",
+    "offline_title": "Impossible de joindre GuroHub",
+    "offline_hint": "Vérifiez votre connexion Internet, puis réessayez.",
+    "retry": "Réessayer"
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube bloque ce téléchargement pour le moment.",

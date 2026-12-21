@@ -67,6 +67,7 @@ pub mod pty;
 pub mod quick_panel;
 pub mod secrets;
 pub mod storage;
+pub mod teacher_frame;
 pub mod threads_host;
 pub mod tray;
 pub mod usage_tray;
@@ -552,6 +553,14 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                  mode; wry does not allow redirecting it. See github.com/tonhowtf/omniget/issues/227"
             );
         }
+
+        // The GuroHub teacher dashboard on /study is an embedded gurohub.com page:
+        // its helper script runs in that frame, and links it opens in a new
+        // window go to the system browser.
+        let popup_app = app.handle().clone();
+        let builder = builder
+            .initialization_script_for_all_frames(teacher_frame::FRAME_SCRIPT)
+            .on_new_window(move |url, _features| teacher_frame::handle_new_window(&popup_app, url));
 
         let builder = builder.visible(!launched_hidden(app.handle()));
         builder.build()?;

@@ -1,4 +1,16 @@
 {
+  "teacher": {
+    "title": "Εκπαιδευτικός",
+    "dashboard": "Πίνακας ελέγχου",
+    "desk": "Το γραφείο μου",
+    "back": "Πίσω",
+    "reload": "Ανανέωση",
+    "open_browser": "Άνοιγμα στο πρόγραμμα περιήγησης",
+    "loading": "Φόρτωση GuroHub…",
+    "offline_title": "Δεν είναι δυνατή η σύνδεση στο GuroHub",
+    "offline_hint": "Ελέγξτε τη σύνδεσή σας στο διαδίκτυο και δοκιμάστε ξανά.",
+    "retry": "Δοκιμάστε ξανά"
+  },
   "error": {
     "cause": {
       "po_token_required": "YouTube is blocking this download right now.",
