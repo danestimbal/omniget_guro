@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import ToolPage from "#components/teacher-tools/ToolPage.svelte";
   import ClassPicker from "#components/teacher-tools/ClassPicker.svelte";
   import SavedNotice from "#components/teacher-tools/SavedNotice.svelte";
@@ -75,9 +75,11 @@
     done = false;
   }
 
+  // Only a new passage resets the run. untrack keeps this from also reacting to
+  // 'running' (which resetRun reads), or Start would switch itself straight off.
   $effect(() => {
     void passageId;
-    resetRun();
+    untrack(resetRun);
   });
 
   function start() {
