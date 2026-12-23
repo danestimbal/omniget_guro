@@ -2,35 +2,50 @@
  * Re-applies the mechanical half of the GuroHub rebrand: the OmniGet -> GuroHub
  * string swap and the extra keys in the i18n locale files.
  *
- * The rebrand lives as ONE commit on top of `upstream/main` (tonhowtf/omniget).
- * When you rebase onto a new upstream, ~all of the conflicts land in
- * `src/lib/i18n/*.json`, because every name swap collides with an upstream
- * string edit. This script makes those trivial to resolve.
- *
- * Sync recipe:
- *
- *   git fetch upstream
- *   git rebase upstream/main
- *   # when it stops on i18n conflicts:
- *   git checkout --theirs src/lib/i18n/*.json && git add src/lib/i18n/*.json
- *   node scripts/apply-rebrand.mjs
- *   pnpm generate:i18n-keys        # refresh src/lib/i18n/keys.ts
- *   git add -A && git rebase --continue
- *   # hand-resolve any remaining structural conflicts (see REBRAND.md)
- *   pnpm check && git push --force origin main
+ * GuroHub merges OmniGet release tags (no rebase). When the locale files
+ * conflict, run scripts/merge-i18n.mjs first, then this script. See REBRAND.md.
  *
  * Idempotent: running it on an already-branded tree changes nothing.
  */
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
+// The credit to the original project must keep its real name (GPL-3.0 attribution).
+const CREDIT = /OmniGet(?= by tonho)/g;
+const KEEP = "\u0000UPSTREAM\u0000";
+
 const swap = (s) =>
   s
+    .replace(CREDIT, KEEP)
     .replaceAll("OmniGet", "GuroHub")
     .replaceAll("Omniget", "GuroHub")
     // Leave real identifiers alone: URLs, package names, the deep-link scheme, CLI commands.
     .replace(/(?<![\/.@`-])omniget(?![-\/:.]\S| claude)/g, "gurohub")
-    .replaceAll("OMNIGET", "GUROHUB");
+    .replaceAll("OMNIGET", "GUROHUB")
+    .replaceAll(KEEP, "OmniGet");
+
+// The Canvas companion is called Guro_Ai in GuroHub (upstream: Omni).
+const omni = (s) => (typeof s === "string" ? s.replace(/\bOmni\b/g, "Guro_Ai") : s);
+function renameCompanion(j) {
+  if (j.canvas?.engine) j.canvas.engine.companion = omni(j.canvas.engine.companion);
+  for (const k of Object.keys(j.canvas?.companion ?? {})) j.canvas.companion[k] = omni(j.canvas.companion[k]);
+  if (j.agents?.prompts) j.agents.prompts.omni = omni(j.agents.prompts.omni);
+}
+
+// The mascot is Guro_Ai (upstream: Loop). Only the mascot texts: the Loop browser
+// extension and the video player's A-B loop keep their names.
+const loop = (s) => (typeof s === "string" ? s.replace(/\bLoop\b/g, "Guro_Ai") : s);
+function renameMascot(j) {
+  for (const k of Object.keys(j.pet ?? {})) {
+    const v = j.pet[k];
+    if (typeof v === "string") j.pet[k] = loop(v);
+    else if (v && typeof v === "object") for (const kk of Object.keys(v)) v[kk] = loop(v[kk]);
+  }
+  const pet = j.settings?.integrations?.pet;
+  for (const k of Object.keys(pet ?? {})) pet[k] = loop(pet[k]);
+  if (j.onboarding) j.onboarding.done_desc = loop(j.onboarding.done_desc);
+  if (j.usage_tray?.menu) j.usage_tray.menu.colored = loop(j.usage_tray.menu.colored);
+}
 
 function walk(node) {
   if (typeof node === "string") return swap(node);
@@ -46,6 +61,8 @@ for (const f of readdirSync(i18nDir).filter((n) => n.endsWith(".json"))) {
   const raw = readFileSync(p, "utf8");
   const crlf = raw.includes("\r\n");
   const j = walk(JSON.parse(raw));
+  renameCompanion(j);
+  renameMascot(j);
 
   j.home ??= {};
   if (!j.home.greeting_morning) {

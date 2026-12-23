@@ -12,18 +12,34 @@ command, the `wtf.tonho.omniget` data folder) stay as upstream has them.
 
 ## Syncing with upstream
 
-Merge release tags. Do not rebase: upstream's history deletes Study.
+Merge OmniGet's release tags. Do not rebase: upstream's history deletes Study.
+GuroHub's names and texts survive a merge; only new OmniGet texts need the
+GuroHub names, and the scripts below do most of that.
 
 ```bash
 git fetch upstream --tags
 git switch -c update/vX.Y.Z
-git merge vX.Y.Z
-node scripts/apply-rebrand.mjs     # after taking upstream's side of src/lib/i18n/*.json
+git merge vX.Y.Z                      # OLD = the release merged last time (now v1.0.4)
+# if src/lib/i18n/*.json conflict, merge them key by key:
+node scripts/merge-i18n.mjs --base OLD --ours HEAD --theirs vX.Y.Z
+node scripts/apply-rebrand.mjs        # GuroHub / Guro_Ai names in OmniGet's new texts
+node scripts/check-i18n.js --strict
+node scripts/check-brand.mjs          # new OmniGet/Omni texts in the code
 pnpm install
 ```
 
-If the locale files conflict, take upstream's side, then restore the `study`
-block, the `auth` block and `home.greeting_*` from the previous version.
+- **merge-i18n.mjs** keeps every text GuroHub changed or added (teacher tools,
+  About, Terms, the greeting) and takes OmniGet's new and fixed texts for the rest.
+  It lists texts both sides changed, so you can check them.
+- **apply-rebrand.mjs** swaps OmniGet → GuroHub, Omni → Guro_Ai (Canvas
+  companion) and Loop → Guro_Ai (mascot) in the locale files. It keeps the
+  "based on OmniGet by tonho.wtf" credit. Running it twice changes nothing.
+- **check-brand.mjs** lists lines in the Rust, Svelte and TypeScript code that
+  newly mention OmniGet or Omni. Change the ones teachers can see, then accept
+  the rest with `node scripts/check-brand.mjs --accept`.
+- Hidden tools stay hidden through updates. A brand-new OmniGet tool shows up
+  on the Tools page; hide it in `TEACHER_HIDDEN_IDS` if teachers don't need it
+  (see HIDDEN-TOOLS.md).
 
 ### Files that carry GuroHub edits
 
@@ -37,7 +53,9 @@ block, the `auth` block and `home.greeting_*` from the previous version.
 | `src/components/home/HomeHero.svelte` | greeting and divider |
 | `src/components/shell/AppSidebar.svelte` | name, Log Out button |
 | `src/components/shell/{AppToolbar,SidebarGlyph}.svelte`, `src/lib/nav-config.ts` | Study title, icon and menu entry |
-| `src/routes/(system)/community/about/+page.svelte` | name, logo, Facebook link |
+| `src/routes/(system)/community/**` | GuroHub About, What's new, Project and Terms; no Chat or Roadmap |
+| `src/lib/superpowers/catalog.ts` | teacher tools, class games and `TEACHER_HIDDEN_IDS` |
+| `src-tauri/omniget-core/src/models/settings.rs` | `default_world_enabled` is false (Canvas hidden) |
 | `scripts/check-i18n.js` | Study and the login screen may hold plain English |
 | `src-tauri/src/{lib,handlers}.rs`, `src-tauri/src/commands/mod.rs`, `src-tauri/Cargo.toml` | Study loader and GuroHub commands |
 
