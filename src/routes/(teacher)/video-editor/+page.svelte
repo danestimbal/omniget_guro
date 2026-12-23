@@ -8,6 +8,20 @@
   import { bytesToBase64, errorText } from "$lib/teacher-tools/files";
   import { startRecording, type Recorder } from "$lib/teacher-tools/reading-audio";
   import {
+    BLENDS,
+    LOOKS,
+    MOTIONS,
+    applyLut,
+    layerPos,
+    layerSpan,
+    parseCube,
+    setKey,
+    svgMatrix,
+    viewAt,
+    viewTransform,
+    type BlendMode,
+    type LookId,
+    type Lut,
     ANIMS,
     AUDIO_EXTS,
     FONTS,
@@ -66,7 +80,7 @@
   type Selection = { kind: Kind; id: string } | null;
   type Outcome = { output: string; size_bytes: number; duration_ms: number };
   type AsrStatus = { ready: boolean; default_model: string; models: { id: string; bytes: number; downloaded: boolean }[] };
-  type SlotView = { seg: Segment; opacity: number; transform: string; clip: string; z: number; audio: number };
+  type SlotView = { seg: Segment; opacity: number; transform: string; clip: string; z: number; audio: number; kb: string };
 
   const KEY = "gurohub.teacher.videoEditor.v1";
   const HISTORY = 80;
@@ -97,6 +111,20 @@
   let captionLang = $state<"auto" | "en" | "tl">("auto");
   let captionJob = $state<{ job: string; stage: "download" | "listen"; percent: number; label: string } | null>(null);
   let captionCancelled = false;
+  /** The keyframe being edited (of the selected clip or overlay). */
+  let selKey = $state<number | null>(null);
+  let lastSel = "";
+  $effect(() => {
+    const id = selected?.id ?? "";
+    if (id !== lastSel) {
+      lastSel = id;
+      selKey = null;
+    }
+  });
+  const luts = new Map<string, Lut>();
+  let lutVersion = $state(0);
+  const lutCanvases = $state<(HTMLCanvasElement | undefined)[]>([undefined, undefined]);
+  const slotImgs = $state<(HTMLImageElement | undefined)[]>([undefined, undefined]);
 
   const slotVideos = $state<(HTMLVideoElement | undefined)[]>([undefined, undefined]);
   const slotPath = ["", ""];
@@ -135,7 +163,15 @@
     const cur = segmentAt(segs, time);
     if (!cur) return out;
     const tr = transitionAt(segs, time);
-    const base = (seg: Segment, z: number): SlotView => ({ seg, opacity: fadeLevel(seg, time), transform: "", clip: "", z, audio: 1 });
+    const base = (seg: Segment, z: number): SlotView => ({
+      seg,
+      opacity: fadeLevel(seg, time),
+      transform: "",
+      clip: "",
+      z,
+      audio: 1,
+      kb: viewTransform(viewAt(seg.clip.motion, time - seg.from, seg.to - seg.from)),
+    });
     if (!tr) {
       out[cur.index % 2] = base(cur, 1);
       return out;
@@ -537,8 +573,7 @@
       const halfW = l.scale / 2 + 0.03;
       const aspect = (l.height || 9) / (l.width || 16);
       const halfH = (l.scale * aspect * size.width) / size.height / 2 + 0.04;
-      l.x = where.endsWith("l") && where !== "full" ? halfW : where.endsWith("r") ? 1 - halfW : 0.5;
-      l.y = where.startsWith("t") ? halfH : where.startsWith("b") ? 1 - halfH : 0.5;
+      putLayer(l, where.endsWith("l") && where !== "full" ? halfW : where.endsWith("r") ? 1 - halfW : 0.5, where.startsWith("t") ? halfH : where.startsWith("b") ? 1 - halfH : 0.5);
     });
   }
 
@@ -561,8 +596,11 @@
       }
       used.add(k);
       const c = sv.seg.clip;
-      if (slotPath[k] !== c.path) {
-        slotPath[k] = c.path;
+      const want = c.lut ? `${c.path}#lut` : c.path;
+      if (slotPath[k] !== want) {
+        slotPath[k] = want;
+        // A LUT preview reads the video's pixels, which needs a CORS-enabled load.
+        el.crossOrigin = c.lut ? "anonymous" : null;
         el.src = urlOf(c.path);
       }
       const target = sourceTime(sv.seg, t);
@@ -580,8 +618,10 @@
       const k = next.index % 2;
       const el = slotVideos[k];
       if (el && !used.has(k)) {
-        if (slotPath[k] !== next.clip.path) {
-          slotPath[k] = next.clip.path;
+        const want = next.clip.lut ? `${next.clip.path}#lut` : next.clip.path;
+        if (slotPath[k] !== want) {
+          slotPath[k] = want;
+          el.crossOrigin = next.clip.lut ? "anonymous" : null;
           el.src = urlOf(next.clip.path);
         }
         if (Math.abs(el.currentTime - next.clip.start) > 0.05) el.currentTime = next.clip.start;
@@ -676,11 +716,117 @@
     if (cap) drawCaption(ctx, cap.text, project.captionStyle, w, h);
   }
 
+  /** LUT preview: each clip player with a LUT is drawn through it on a small canvas. */
+  function drawLuts() {
+    for (let k = 0; k < 2; k++) {
+      const sv = view[k];
+      const cv = lutCanvases[k];
+      const lut = sv?.seg.clip.lut ? luts.get(sv.seg.clip.lut.path) : undefined;
+      if (!sv || !cv || !lut) continue;
+      const src = sv.seg.clip.kind === "video" ? slotVideos[k] : slotImgs[k];
+      if (!src) continue;
+      const nw = src instanceof HTMLVideoElement ? src.videoWidth : src.naturalWidth;
+      const nh = src instanceof HTMLVideoElement ? src.videoHeight : src.naturalHeight;
+      if (!nw || !nh) continue;
+      const w = Math.min(nw, 480);
+      const h = Math.max(1, Math.round((nh * w) / nw));
+      if (cv.width !== w) cv.width = w;
+      if (cv.height !== h) cv.height = h;
+      const ctx = cv.getContext("2d", { willReadFrequently: true });
+      if (!ctx) continue;
+      ctx.drawImage(src, 0, 0, w, h);
+      try {
+        const img = ctx.getImageData(0, 0, w, h);
+        applyLut(img.data, lut);
+        ctx.putImageData(img, 0, 0);
+      } catch {
+        // The picture can't be read here; the LUT shows only in the saved video.
+      }
+    }
+  }
+
+  async function loadLut(path: string): Promise<boolean> {
+    if (luts.has(path)) return true;
+    try {
+      luts.set(path, parseCube(await invoke<string>("editor_read_lut", { path })));
+      lutVersion++;
+      return true;
+    } catch (e) {
+      notice = { kind: "error", text: `The colour LUT could not be used: ${errorText(e)}` };
+      return false;
+    }
+  }
+
+  async function pickLut(c: Clip) {
+    const picked = await openDialog({ multiple: false, directory: false, filters: [{ name: "Colour LUT (.cube)", extensions: ["cube"] }] }).catch(() => null);
+    const path = pickList(picked)[0];
+    if (!path || !(await loadLut(path))) return;
+    change(() => (c.lut = { path, name: path.split(/[\\/]/).pop() ?? path }));
+    void tick().then(drawLuts);
+  }
+
+  function filterOf(c: Clip): string {
+    const base = cssFilter(c);
+    const look = c.look ? `url(#ve-look-${c.look})` : "";
+    return [base === "none" ? "" : base, look].filter(Boolean).join(" ") || "none";
+  }
+
+  // ------------------------------------------------------------ keyframes
+
+  function applyMotion(c: Clip, id: string) {
+    const preset = MOTIONS.find((m) => m.id === id);
+    change(() => (c.motion = preset ? preset.keys.map((k) => ({ ...k })) : []));
+    selKey = null;
+  }
+
+  function addMotionKey(c: Clip) {
+    const seg = segs.find((x) => x.clip.id === c.id);
+    if (!seg) return;
+    const len = seg.to - seg.from;
+    if (time < seg.from || time > seg.to) seek(seg.from);
+    const local = Math.min(len, Math.max(0, time - seg.from));
+    const v = viewAt(c.motion, local, len);
+    change(() => {
+      const put = setKey(c.motion, { f: local / len, zoom: v.zoom, x: v.x, y: v.y });
+      c.motion = put.keys;
+      selKey = put.index;
+    });
+  }
+
+  function goToClipKey(c: Clip, i: number) {
+    const seg = segs.find((x) => x.clip.id === c.id);
+    const k = c.motion?.[i];
+    if (!seg || !k) return;
+    selKey = i;
+    seek(seg.from + k.f * (seg.to - seg.from));
+  }
+
+  function setPath(l: Layer, on: boolean) {
+    change(() => {
+      l.motion = on ? [{ f: 0, x: l.x, y: l.y }, { f: 1, x: l.x, y: l.y }] : [];
+    });
+    selKey = null;
+  }
+
+  /** Moves an overlay to (x, y): with a path, at a keyframe at the playhead. */
+  function putLayer(l: Layer, x: number, y: number) {
+    if ((l.motion?.length ?? 0) >= 2) {
+      const f = Math.min(1, Math.max(0, (time - l.start) / layerSpan(l, total)));
+      const put = setKey(l.motion, { f, x, y });
+      l.motion = put.keys;
+      selKey = put.index;
+    } else {
+      l.x = x;
+      l.y = y;
+    }
+  }
+
   /** Redraws the preview for the current time after an edit or a seek. */
   function refresh() {
     if (time > total) time = total;
     syncSlots(time);
     syncLayers(time);
+    drawLuts();
     for (const l of project.layers) if (l.key) drawKeyed(l);
     drawOverlay();
     syncMusic(time);
@@ -702,7 +848,7 @@
     }
     // Follow the playing video's own clock; photos (and stalls longer than 3 s) use the wall clock.
     const el = cur.clip.kind === "video" ? slotVideos[cur.index % 2] : undefined;
-    if (el && slotPath[cur.index % 2] === cur.clip.path && !el.error) {
+    if (el && slotPath[cur.index % 2]?.split("#")[0] === cur.clip.path && !el.error) {
       const ready = el.readyState >= 3 && !el.seeking;
       if (!ready) {
         waitingSince ||= now;
@@ -723,6 +869,7 @@
     }
     syncSlots(time);
     syncLayers(time);
+    drawLuts();
     drawOverlay();
     syncMusic(time);
     raf = requestAnimationFrame(frame);
@@ -939,7 +1086,8 @@
     e.stopPropagation();
     if (playing) pause();
     selected = { kind: "layer", id: l.id };
-    layerDrag = { id: l.id, x: e.clientX, y: e.clientY, ox: l.x, oy: l.y, moved: false };
+    const at = layerPos(l, time, total);
+    layerDrag = { id: l.id, x: e.clientX, y: e.clientY, ox: at.x, oy: at.y, moved: false };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
@@ -956,8 +1104,7 @@
     }
     const l = project.layers.find((x) => x.id === d.id);
     if (!l) return;
-    l.x = clamp01(d.ox + dx / rect.width);
-    l.y = clamp01(d.oy + dy / rect.height);
+    putLayer(l, clamp01(d.ox + dx / rect.width), clamp01(d.oy + dy / rect.height));
   }
 
   function layerUp() {
@@ -1225,6 +1372,8 @@
       ]);
       thumbs.forEach((p) => !missing.includes(p) && void makeThumb(p));
     });
+    const lutPaths = [...new Set(project.clips.map((c) => c.lut?.path).filter((p): p is string => !!p))];
+    void Promise.all(lutPaths.map((p) => loadLut(p))).then(() => refresh());
     void tick().then(() => {
       if (project.clips.length) fitZoom();
       drawOverlay();
@@ -1292,24 +1441,41 @@
                 style:transform={sv?.transform || null}
                 style:clip-path={sv?.clip || null}
                 style:z-index={sv?.z ?? 0}
-                style:filter={sv ? cssFilter(sv.seg.clip) : null}
+                style:filter={sv ? filterOf(sv.seg.clip) : null}
               >
-                <!-- svelte-ignore a11y_media_has_caption -->
-                <video bind:this={slotVideos[k]} class:hidden={!sv || sv.seg.clip.kind !== "video"} playsinline preload="auto"></video>
-                {#if sv?.seg.clip.kind === "image"}
-                  <img src={urlOf(sv.seg.clip.path)} alt="" />
-                {/if}
+                <div class="kb" style:transform={sv?.kb || null}>
+                  <!-- svelte-ignore a11y_media_has_caption -->
+                  <video bind:this={slotVideos[k]} class:hidden={!sv || sv.seg.clip.kind !== "video"} playsinline preload="auto"
+                    onseeked={drawLuts} onloadeddata={drawLuts}></video>
+                  {#if sv?.seg.clip.kind === "image"}
+                    {#key `${sv.seg.clip.path}${sv.seg.clip.lut ? "#lut" : ""}`}
+                      <img bind:this={slotImgs[k]} src={urlOf(sv.seg.clip.path)} alt="" crossorigin={sv.seg.clip.lut ? "anonymous" : undefined} onload={drawLuts} />
+                    {/key}
+                  {/if}
+                  {#if sv?.seg.clip.lut && lutVersion >= 0 && luts.has(sv.seg.clip.lut.path)}
+                    <canvas class="lutc" bind:this={lutCanvases[k]}></canvas>
+                  {/if}
+                </div>
               </div>
             {/each}
+            <svg class="defs" aria-hidden="true" width="0" height="0">
+              <defs>
+                {#each LOOKS as look (look.id)}
+                  <filter id="ve-look-{look.id}" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values={svgMatrix(look.matrix)} /></filter>
+                {/each}
+              </defs>
+            </svg>
             {#if dip}<div class="dip" style:background={dip.color} style:opacity={dip.opacity}></div>{/if}
             {#each project.layers as l (l.id)}
               {@const lv = layerLevel(l, time, total)}
+              {@const lp = layerPos(l, time, total)}
               <div
                 class="layer"
                 class:sel={selected?.id === l.id}
                 class:off={lv <= 0}
-                style:left="{l.x * 100}%"
-                style:top="{l.y * 100}%"
+                style:left="{lp.x * 100}%"
+                style:top="{lp.y * 100}%"
+                style:mix-blend-mode={BLENDS.find((b) => b.id === l.blend)?.css ?? null}
                 style:width="{l.scale * 100}%"
                 style:opacity={lv}
                 role="button"
@@ -1415,6 +1581,54 @@
           {#if c.brightness || c.contrast !== 1 || c.saturation !== 1}
             <button type="button" class="btn btn-ghost btn-sm" onclick={() => change(() => { c.brightness = 0; c.contrast = 1; c.saturation = 1; })}>Reset look</button>
           {/if}
+          <label class="field"><span class="field-label">Colour look</span>
+            <select class="input" value={c.look ?? ""} onchange={(e) => change(() => (c.look = (e.currentTarget.value || null) as LookId | null))}>
+              <option value="">None</option>
+              {#each LOOKS as look (look.id)}<option value={look.id}>{look.label}</option>{/each}
+            </select></label>
+          <div class="field"><span class="field-label">Colour LUT (.cube)</span>
+            {#if c.lut}
+              <div class="row wrap">
+                <span class="name" title={c.lut.path}>{c.lut.name}</span>
+                <button type="button" class="btn btn-ghost btn-sm" onclick={() => pickLut(c)}>Change</button>
+                <button type="button" class="btn btn-ghost btn-sm danger" onclick={() => change(() => (c.lut = null))}>Remove</button>
+              </div>
+            {:else}
+              <div class="row"><button type="button" class="btn btn-secondary btn-sm" onclick={() => pickLut(c)}>Load a LUT…</button></div>
+            {/if}
+          </div>
+          {#if c.lut && idx >= 0}
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => change(() => project.clips.forEach((x) => (x.lut = c.lut ? { ...c.lut } : null)))}>Use this LUT on every clip</button>
+          {/if}
+          <h3>Pan &amp; zoom</h3>
+          {@const seg = selSeg}
+          {@const len = seg ? seg.to - seg.from : 1}
+          <div class="row wrap">
+            {#each MOTIONS as m (m.id)}<button type="button" class="btn btn-secondary btn-sm" onclick={() => applyMotion(c, m.id)}>{m.label}</button>{/each}
+          </div>
+          <div class="row wrap">
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => addMotionKey(c)}>◆ Keyframe at playhead</button>
+            {#if c.motion?.length}<button type="button" class="btn btn-ghost btn-sm danger" onclick={() => applyMotion(c, "")}>Remove</button>{/if}
+          </div>
+          {#if c.motion?.length}
+            <div class="row wrap">
+              {#each c.motion as k, i (i)}
+                <button type="button" class="kchip" class:on={selKey === i} onclick={() => goToClipKey(c, i)}>◆ {timecode(k.f * len)}</button>
+              {/each}
+            </div>
+            {#if selKey !== null && c.motion[selKey]}
+              {@const k = c.motion[selKey]}
+              <label class="field"><span class="field-label">Zoom {Math.round(k.zoom * 100)}%</span>
+                <input type="range" min="1" max="3" step="0.05" value={k.zoom} onchange={(e) => setNum(k, "zoom", Number(e.currentTarget.value))} /></label>
+              <label class="field"><span class="field-label">Look across (left – right)</span>
+                <input type="range" min="0" max="1" step="0.01" value={k.x} onchange={(e) => setNum(k, "x", Number(e.currentTarget.value))} /></label>
+              <label class="field"><span class="field-label">Look down (top – bottom)</span>
+                <input type="range" min="0" max="1" step="0.01" value={k.y} onchange={(e) => setNum(k, "y", Number(e.currentTarget.value))} /></label>
+              <button type="button" class="btn btn-ghost btn-sm danger" onclick={() => { const i = selKey ?? -1; change(() => (c.motion = (c.motion ?? []).filter((_, j) => j !== i))); selKey = null; }}>Delete this keyframe</button>
+            {:else}
+              <p class="hint">Click a keyframe to change its zoom and where it looks. The picture moves smoothly from one keyframe to the next.</p>
+            {/if}
+          {/if}
           <h3>Fade</h3>
           <div class="grid2">
             <label class="field"><span class="field-label">Fade in</span>
@@ -1516,6 +1730,25 @@
             {/if}
           {/if}
           <label class="hint row"><input type="checkbox" checked={l.fade} onchange={(e) => change(() => (l.fade = e.currentTarget.checked))} /> Fade in and out</label>
+          <label class="field"><span class="field-label">Blend with the video</span>
+            <select class="input" value={l.blend ?? "normal"} onchange={(e) => change(() => (l.blend = e.currentTarget.value as BlendMode))}>
+              {#each BLENDS as b (b.id)}<option value={b.id}>{b.label}</option>{/each}
+            </select></label>
+          <h3>Move along a path</h3>
+          {@const path = (l.motion?.length ?? 0) >= 2}
+          {@const span = layerSpan(l, total)}
+          <label class="hint row"><input type="checkbox" checked={path} onchange={(e) => setPath(l, e.currentTarget.checked)} /> Move the overlay over time</label>
+          {#if path && l.motion}
+            <p class="hint">Move the playhead, then drag the overlay in the picture. Each drag adds or changes a point.</p>
+            <div class="row wrap">
+              {#each l.motion as k, i (i)}
+                <button type="button" class="kchip" class:on={selKey === i} onclick={() => { selKey = i; seek(l.start + k.f * span); }}>◆ {timecode(l.start + k.f * span)}</button>
+              {/each}
+            </div>
+            {#if selKey !== null && l.motion[selKey] && l.motion.length > 2}
+              <button type="button" class="btn btn-ghost btn-sm danger" onclick={() => { const i = selKey ?? -1; change(() => (l.motion = (l.motion ?? []).filter((_, j) => j !== i))); selKey = null; }}>Delete this point</button>
+            {/if}
+          {/if}
           <div class="row wrap">
             <button type="button" class="btn btn-ghost btn-sm" onclick={duplicateSelected}>Duplicate</button>
             <button type="button" class="btn btn-ghost btn-sm danger" onclick={removeSelected}>Delete</button>
@@ -1691,6 +1924,7 @@
                     <span class="trans" style:width="{s.trans * pps}px" title="{TRANSITIONS.find((x) => x.id === c.transition?.kind)?.label ?? 'Transition'}, {s.trans.toFixed(1)} s">⇄</span>
                   {/if}
                   <span class="handle left" role="presentation" onpointerdown={(e) => startDrag(e, "clip", c.id, "left")} onpointermove={onDrag} onpointerup={endDrag}></span>
+                  {#each c.motion ?? [] as k, i (i)}<span class="kf" style:left="{k.f * 100}%"></span>{/each}
                   <span class="item-name">{c.name}{#if c.speed !== 1 && c.kind === "video"} · {c.speed}×{/if}</span>
                   <span class="handle right" role="presentation" onpointerdown={(e) => startDrag(e, "clip", c.id, "right")} onpointermove={onDrag} onpointerup={endDrag}></span>
                 </div>
@@ -1708,6 +1942,7 @@
                   onpointerdown={(e) => startDrag(e, "layer", l.id, "move")} onpointermove={onDrag} onpointerup={endDrag} onpointercancel={endDrag}
                   onkeydown={(e) => e.key === "Enter" && (selected = { kind: "layer", id: l.id })}>
                   <span class="handle left" role="presentation" onpointerdown={(e) => startDrag(e, "layer", l.id, "left")} onpointermove={onDrag} onpointerup={endDrag}></span>
+                  {#if (l.motion?.length ?? 0) >= 2}{#each l.motion ?? [] as k, i (i)}<span class="kf" style:left="{k.f * Math.min(100, (layerSpan(l, total) / l.length) * 100)}%"></span>{/each}{/if}
                   <span class="item-name">{l.key ? "▣ " : ""}{l.name}</span>
                   <span class="handle right" role="presentation" onpointerdown={(e) => startDrag(e, "layer", l.id, "right")} onpointermove={onDrag} onpointerup={endDrag}></span>
                 </div>
@@ -1876,6 +2111,54 @@
     max-width: 100%;
     background: #000;
     overflow: hidden;
+    isolation: isolate;
+  }
+  .slot {
+    overflow: hidden;
+  }
+  .kb {
+    position: absolute;
+    inset: 0;
+    transform-origin: 0 0;
+  }
+  .kb .lutc {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .defs {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+  }
+  .kf {
+    position: absolute;
+    top: 3px;
+    z-index: 3;
+    width: 9px;
+    height: 9px;
+    margin-left: -4px;
+    background: var(--brand-amber, #f59e0b);
+    border: 1px solid #fff;
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
+  .kchip {
+    border: 1px solid var(--content-border, rgba(0, 0, 0, 0.15));
+    background: var(--fill-1, rgba(0, 0, 0, 0.04));
+    color: var(--text);
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+  .kchip.on {
+    border-color: var(--brand-amber, #f59e0b);
+    background: color-mix(in srgb, var(--brand-amber, #f59e0b) 18%, transparent);
   }
   .slot,
   .dip,

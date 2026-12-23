@@ -97,3 +97,18 @@ pub async fn editor_save_recording(app: AppHandle, audio_b64: String) -> Result<
     let _ = app.asset_protocol_scope().allow_file(&path);
     Ok(info)
 }
+
+/// Reads a .cube colour LUT for the preview (the render reads the file itself).
+#[tauri::command(root = "omniget_ipc")]
+pub async fn editor_read_lut(path: String) -> Result<String, String> {
+    let p = Path::new(&path);
+    let is_cube = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cube"));
+    if !is_cube {
+        return Err("Pick a .cube LUT file.".into());
+    }
+    let meta = tokio::fs::metadata(p).await.map_err(|_| "The LUT file could not be found.".to_string())?;
+    if meta.len() > 32 * 1024 * 1024 {
+        return Err("The LUT file is too big (over 32 MB).".into());
+    }
+    tokio::fs::read_to_string(p).await.map_err(|_| "The LUT file could not be read as text.".to_string())
+}

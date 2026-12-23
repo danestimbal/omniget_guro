@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  LOOKS,
+  applyLut,
+  keyed,
+  layerPos,
+  parseCube,
+  setKey,
+  svgMatrix,
+  viewAt,
+  viewTransform,
   buildRequest,
   captionParts,
   chromaKey,
@@ -231,6 +240,59 @@ describe("video editor timeline", () => {
     p.captions = tidy;
     const r = buildRequest(p, "C:/o.mp4", "fast", draw);
     expect(r.captions).toEqual({ blank_png: "BLANK", items: [{ png_base64: "CAP a", start: 0, end: 2 }, { png_base64: "CAP b", start: 2, end: 5 }] });
+  });
+
+  it("eases between keyframes like the renderer", () => {
+    const keys: [number, number][] = [
+      [0, 1],
+      [2, 1.5],
+    ];
+    expect(keyed(keys, -1)).toBe(1);
+    expect(keyed(keys, 1)).toBe(1.25);
+    expect(keyed(keys, 0.5)).toBeCloseTo(1 + 0.5 * 0.15625);
+    expect(keyed(keys, 9)).toBe(1.5);
+    // Pan and zoom: shares of the clip, centre kept inside the frame.
+    const motion = [
+      { f: 1, zoom: 2, x: 0.9, y: 0.5 },
+      { f: 0, zoom: 1, x: 0.5, y: 0.5 },
+    ];
+    expect(viewAt(motion, 0, 4)).toEqual({ zoom: 1, x: 0.5, y: 0.5 });
+    expect(viewAt(motion, 4, 4)).toEqual({ zoom: 2, x: 0.75, y: 0.5 });
+    expect(viewTransform({ zoom: 2, x: 0.75, y: 0.5 })).toBe("scale(2.0000) translate(-50.000%, -25.000%)");
+    expect(viewTransform({ zoom: 1, x: 0.5, y: 0.5 })).toBe("");
+    const put = setKey(motion, { f: 0.995, zoom: 3, x: 0.5, y: 0.5 });
+    expect(put.keys.map((k) => k.f)).toEqual([0, 0.995]);
+    expect(put.index).toBe(1);
+  });
+
+  it("moves overlays along a path and sends looks, LUTs and blends", () => {
+    const l = { start: 2, length: 4, x: 0.1, y: 0.1, motion: [{ f: 0, x: 0.2, y: 0.5 }, { f: 1, x: 0.8, y: 0.5 }] } as Layer;
+    expect(layerPos(l, 1, 10)).toEqual({ x: 0.2, y: 0.5 });
+    expect(layerPos(l, 4, 10).x).toBeCloseTo(0.5);
+    // The overlay is cut at the video's end, so the path is too.
+    expect(layerPos(l, 4, 4).x).toBeCloseTo(0.8);
+    expect(layerPos({ ...l, motion: [l.motion![0]] }, 4, 10)).toEqual({ x: 0.1, y: 0.1 });
+    const p = emptyProject();
+    p.clips = [clip({ look: "sepia", lut: { path: "C:/film.cube", name: "film" }, motion: [{ f: 1, zoom: 1.2, x: 0.5, y: 0.5 }, { f: 0, zoom: 1, x: 0.5, y: 0.5 }] })];
+    p.layers = [{ ...l, id: "l", kind: "image", path: "C:/logo.png", scale: 0.2, opacity: 1, key: null, keyStrength: 0.3, volume: 1, muted: true, fade: false, hasAudio: false, offset: 0, blend: "screen" } as Layer];
+    const r = buildRequest(p, "C:/o.mp4", "fast", draw);
+    expect(r.clips[0].look).toEqual(LOOKS.find((x) => x.id === "sepia")!.matrix);
+    expect(r.clips[0].lut).toBe("C:/film.cube");
+    expect(r.clips[0].motion.map((k) => k.f)).toEqual([0, 1]);
+    expect(r.layers[0]).toMatchObject({ blend: "screen" });
+    expect(r.layers[0].motion).toHaveLength(2);
+    expect(svgMatrix([1, 2, 3, 4, 5, 6, 7, 8, 9])).toBe("1 2 3 0 0 4 5 6 0 0 7 8 9 0 0 0 0 0 1 0");
+  });
+
+  it("reads and applies a .cube LUT", () => {
+    const cube = "TITLE \"invert\"\nLUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n";
+    const lut = parseCube(cube);
+    expect(lut.size).toBe(2);
+    const px = new Uint8ClampedArray([255, 0, 128, 255]);
+    applyLut(px, lut);
+    expect([px[0], px[1], px[2], px[3]]).toEqual([0, 255, 127, 255]);
+    expect(() => parseCube("LUT_1D_SIZE 4\n0 0 0")).toThrow();
+    expect(() => parseCube("LUT_3D_SIZE 2\n0 0 0")).toThrow();
   });
 
   it("formats time and loads old projects", () => {

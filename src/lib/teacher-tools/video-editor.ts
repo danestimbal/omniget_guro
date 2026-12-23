@@ -41,8 +41,110 @@ export type Clip = {
   fadeOut: number;
   /** How this clip comes in from the one before it. */
   transition?: Transition | null;
+  /** Pan and zoom keyframes (share of the clip, 0–1). */
+  motion?: MotionKey[];
+  look?: LookId | null;
+  lut?: { path: string; name: string } | null;
   thumb?: string;
 };
+
+/** At share `f` (0–1) of the clip, show the frame zoomed by `zoom` around (x, y). */
+export type MotionKey = { f: number; zoom: number; x: number; y: number };
+/** At share `f` (0–1) of an overlay's time, its centre is at (x, y). */
+export type PathKey = { f: number; x: number; y: number };
+
+export type LookId = "warm" | "cool" | "vivid" | "faded" | "sepia" | "bw" | "night";
+
+/** Colour looks as 3×3 RGB matrices (row: how much R, G, B make that channel). The
+ *  preview uses them in an SVG colour matrix and FFmpeg in colorchannelmixer. */
+export const LOOKS: { id: LookId; label: string; matrix: number[] }[] = [
+  { id: "warm", label: "Warm", matrix: [1.1, 0.04, 0, 0, 1.02, 0, 0, 0, 0.85] },
+  { id: "cool", label: "Cool", matrix: [0.88, 0, 0, 0, 1, 0.03, 0, 0.04, 1.12] },
+  { id: "vivid", label: "Vivid", matrix: satMatrix(1.4) },
+  { id: "faded", label: "Faded film", matrix: [0.8, 0.12, 0.08, 0.08, 0.78, 0.1, 0.1, 0.12, 0.7] },
+  { id: "sepia", label: "Old photo (sepia)", matrix: [0.393, 0.769, 0.189, 0.349, 0.686, 0.168, 0.272, 0.534, 0.131] },
+  { id: "bw", label: "Black and white", matrix: [0.299, 0.587, 0.114, 0.299, 0.587, 0.114, 0.299, 0.587, 0.114] },
+  { id: "night", label: "Moonlight", matrix: [0.6, 0.1, 0.05, 0.05, 0.7, 0.1, 0.05, 0.15, 1.05] },
+];
+
+function satMatrix(sat: number): number[] {
+  const [r, g, b] = [0.299, 0.587, 0.114];
+  const k = 1 - sat;
+  return [k * r + sat, k * g, k * b, k * r, k * g + sat, k * b, k * r, k * g, k * b + sat].map((v) => Math.round(v * 1000) / 1000);
+}
+
+/** SVG feColorMatrix values for a look (4×5, no offsets). */
+export function svgMatrix(m: number[]): string {
+  return [...m.slice(0, 3), 0, 0, ...m.slice(3, 6), 0, 0, ...m.slice(6, 9), 0, 0, 0, 0, 0, 1, 0].join(" ");
+}
+
+export type BlendMode = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "difference" | "addition";
+
+export const BLENDS: { id: BlendMode; label: string; css: string }[] = [
+  { id: "normal", label: "Normal", css: "normal" },
+  { id: "multiply", label: "Multiply (darker)", css: "multiply" },
+  { id: "screen", label: "Screen (lighter)", css: "screen" },
+  { id: "overlay", label: "Overlay (more contrast)", css: "overlay" },
+  { id: "darken", label: "Darken", css: "darken" },
+  { id: "lighten", label: "Lighten", css: "lighten" },
+  { id: "difference", label: "Difference", css: "difference" },
+  { id: "addition", label: "Add (glow)", css: "plus-lighter" },
+];
+
+/** Ease between keyframes like the renderer: hold before the first and after the last,
+ *  smoothstep in between. `keys` must be sorted by time. */
+export function keyed(keys: [number, number][], t: number): number {
+  if (!keys.length) return 0;
+  if (t <= keys[0][0]) return keys[0][1];
+  for (let i = 1; i < keys.length; i++) {
+    const [t1, v1] = keys[i];
+    if (t < t1) {
+      const [t0, v0] = keys[i - 1];
+      const p = Math.min(1, Math.max(0, (t - t0) / Math.max(1e-3, t1 - t0)));
+      return v0 + (v1 - v0) * p * p * (3 - 2 * p);
+    }
+  }
+  return keys[keys.length - 1][1];
+}
+
+const byF = <T extends { f: number }>(keys: T[] | undefined) => [...(keys ?? [])].filter((k) => Number.isFinite(k.f)).sort((a, b) => a.f - b.f);
+
+/** The pan and zoom of a clip at `local` seconds into it (`len` its length). The centre
+ *  is kept where the zoomed view stays inside the frame, as FFmpeg's zoompan does. */
+export function viewAt(motion: MotionKey[] | undefined, local: number, len: number): { zoom: number; x: number; y: number } {
+  const keys = byF(motion);
+  if (!keys.length) return { zoom: 1, x: 0.5, y: 0.5 };
+  const at = (k: MotionKey) => Math.min(1, Math.max(0, k.f)) * len;
+  const zoom = Math.min(4, Math.max(1, keyed(keys.map((k) => [at(k), k.zoom]), local)));
+  const half = 0.5 / zoom;
+  const x = Math.min(1 - half, Math.max(half, keyed(keys.map((k) => [at(k), k.x]), local)));
+  const y = Math.min(1 - half, Math.max(half, keyed(keys.map((k) => [at(k), k.y]), local)));
+  return { zoom, x, y };
+}
+
+/** CSS transform (origin top left) that shows a clip panned and zoomed. */
+export function viewTransform(v: { zoom: number; x: number; y: number }): string {
+  if (v.zoom === 1 && v.x === 0.5 && v.y === 0.5) return "";
+  const tx = -(v.x - 0.5 / v.zoom) * 100;
+  const ty = -(v.y - 0.5 / v.zoom) * 100;
+  return `scale(${v.zoom.toFixed(4)}) translate(${tx.toFixed(3)}%, ${ty.toFixed(3)}%)`;
+}
+
+export const MOTIONS: { id: string; label: string; keys: MotionKey[] }[] = [
+  { id: "in", label: "Zoom in", keys: [{ f: 0, zoom: 1, x: 0.5, y: 0.5 }, { f: 1, zoom: 1.35, x: 0.5, y: 0.5 }] },
+  { id: "out", label: "Zoom out", keys: [{ f: 0, zoom: 1.35, x: 0.5, y: 0.5 }, { f: 1, zoom: 1, x: 0.5, y: 0.5 }] },
+  { id: "right", label: "Pan right", keys: [{ f: 0, zoom: 1.3, x: 0.38, y: 0.5 }, { f: 1, zoom: 1.3, x: 0.62, y: 0.5 }] },
+  { id: "left", label: "Pan left", keys: [{ f: 0, zoom: 1.3, x: 0.62, y: 0.5 }, { f: 1, zoom: 1.3, x: 0.38, y: 0.5 }] },
+  { id: "down", label: "Pan down", keys: [{ f: 0, zoom: 1.3, x: 0.5, y: 0.38 }, { f: 1, zoom: 1.3, x: 0.5, y: 0.62 }] },
+];
+
+/** Puts a keyframe at share `f`, replacing one that is very close. Returns the list and the new key's index. */
+export function setKey<T extends { f: number }>(keys: T[] | undefined, key: T): { keys: T[]; index: number } {
+  const list = byF(keys).filter((k) => Math.abs(k.f - key.f) > 0.01);
+  list.push(key);
+  list.sort((a, b) => a.f - b.f);
+  return { keys: list, index: list.indexOf(key) };
+}
 
 export type TitlePosition = "top" | "center" | "bottom";
 export type TitleStyle = "shadow" | "box" | "outline";
@@ -115,8 +217,23 @@ export type Layer = {
   volume: number;
   muted: boolean;
   fade: boolean;
+  /** Where it moves over its time (two or more keys), instead of staying at x, y. */
+  motion?: PathKey[];
+  blend?: BlendMode;
   thumb?: string;
 };
+
+/** How much of an overlay's time is on the timeline (it stops at the video's end). */
+export const layerSpan = (l: Layer, total: number) => Math.max(0.001, Math.min(l.length, total - l.start));
+
+/** The centre of an overlay at time t. */
+export function layerPos(l: Layer, t: number, total: number): { x: number; y: number } {
+  const keys = byF(l.motion);
+  if (keys.length < 2) return { x: l.x, y: l.y };
+  const len = layerSpan(l, total);
+  const at = (k: PathKey) => l.start + Math.min(1, Math.max(0, k.f)) * len;
+  return { x: keyed(keys.map((k) => [at(k), k.x]), t), y: keyed(keys.map((k) => [at(k), k.y]), t) };
+}
 
 export type Caption = { id: string; text: string; start: number; end: number };
 
@@ -534,6 +651,9 @@ export type RenderRequest = {
     fade_in: number;
     fade_out: number;
     transition: Transition | null;
+    motion: MotionKey[];
+    look: number[] | null;
+    lut: string | null;
   }[];
   overlays: { png_base64: string; frames: string[]; start: number; end: number; fade: number }[];
   music: {
@@ -563,6 +683,8 @@ export type RenderRequest = {
     volume: number;
     muted: boolean;
     fade: number;
+    motion: PathKey[];
+    blend: BlendMode | null;
   }[];
   captions: { blank_png: string; items: { png_base64: string; start: number; end: number }[] } | null;
 };
@@ -592,6 +714,9 @@ export function buildRequest(p: Project, output: string, quality: Quality, draw:
       fade_in: c.fadeIn,
       fade_out: c.fadeOut,
       transition: i > 0 && c.transition ? { kind: c.transition.kind, duration: c.transition.duration } : null,
+      motion: byF(c.motion),
+      look: LOOKS.find((l) => l.id === c.look)?.matrix ?? null,
+      lut: c.lut?.path ?? null,
     })),
     overlays: p.titles
       .filter((t) => t.text.trim() && t.start < total)
@@ -636,6 +761,8 @@ export function buildRequest(p: Project, output: string, quality: Quality, draw:
         volume: l.volume,
         muted: l.muted,
         fade: l.fade ? LAYER_FADE : 0,
+        motion: byF(l.motion).length >= 2 ? byF(l.motion) : [],
+        blend: l.blend && l.blend !== "normal" ? l.blend : null,
       })),
     captions: captions.length
       ? {
@@ -644,6 +771,63 @@ export function buildRequest(p: Project, output: string, quality: Quality, draw:
         }
       : null,
   };
+}
+
+// ------------------------------------------------------------ colour LUTs
+
+/** A 3D colour table from a .cube file: `data` holds R, G, B (0–1) with red changing fastest. */
+export type Lut = { size: number; data: Float32Array; min: number[]; max: number[] };
+
+export function parseCube(text: string): Lut {
+  let size = 0;
+  let min = [0, 0, 0];
+  let max = [1, 1, 1];
+  const values: number[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const parts = line.split(/\s+/);
+    const head = parts[0].toUpperCase();
+    if (head === "LUT_3D_SIZE") size = Number(parts[1]);
+    else if (head === "DOMAIN_MIN") min = parts.slice(1, 4).map(Number);
+    else if (head === "DOMAIN_MAX") max = parts.slice(1, 4).map(Number);
+    else if (head === "TITLE" || head === "LUT_1D_SIZE" || /^[A-Z_]+$/.test(head)) {
+      if (head === "LUT_1D_SIZE") throw new Error("1D LUTs are not supported; use a 3D .cube LUT.");
+    } else if (parts.length >= 3) values.push(Number(parts[0]), Number(parts[1]), Number(parts[2]));
+  }
+  if (!(size >= 2 && size <= 128) || values.length !== size * size * size * 3 || values.some((v) => !Number.isFinite(v))) {
+    throw new Error("This is not a 3D .cube LUT that GuroHub can read.");
+  }
+  return { size, data: Float32Array.from(values), min, max };
+}
+
+/** Applies a LUT to RGBA pixels (trilinear), as FFmpeg's lut3d does. */
+export function applyLut(px: Uint8ClampedArray, lut: Lut): void {
+  const { size, data, min, max } = lut;
+  const n = size - 1;
+  const s2 = size * size;
+  const scale = [0, 1, 2].map((c) => n / (255 * (max[c] - min[c] || 1)));
+  const off = [0, 1, 2].map((c) => min[c] * 255);
+  for (let i = 0; i < px.length; i += 4) {
+    const r = Math.min(n, Math.max(0, (px[i] - off[0]) * scale[0]));
+    const g = Math.min(n, Math.max(0, (px[i + 1] - off[1]) * scale[1]));
+    const b = Math.min(n, Math.max(0, (px[i + 2] - off[2]) * scale[2]));
+    const r0 = Math.min(n - 1, r | 0);
+    const g0 = Math.min(n - 1, g | 0);
+    const b0 = Math.min(n - 1, b | 0);
+    const fr = r - r0;
+    const fg = g - g0;
+    const fb = b - b0;
+    for (let c = 0; c < 3; c++) {
+      const at = (ri: number, gi: number, bi: number) => data[(ri + gi * size + bi * s2) * 3 + c];
+      const c00 = at(r0, g0, b0) * (1 - fr) + at(r0 + 1, g0, b0) * fr;
+      const c10 = at(r0, g0 + 1, b0) * (1 - fr) + at(r0 + 1, g0 + 1, b0) * fr;
+      const c01 = at(r0, g0, b0 + 1) * (1 - fr) + at(r0 + 1, g0, b0 + 1) * fr;
+      const c11 = at(r0, g0 + 1, b0 + 1) * (1 - fr) + at(r0 + 1, g0 + 1, b0 + 1) * fr;
+      const v = (c00 * (1 - fg) + c10 * fg) * (1 - fb) + (c01 * (1 - fg) + c11 * fg) * fb;
+      px[i + c] = v * 255;
+    }
+  }
 }
 
 // ------------------------------------------------------------ captions from speech

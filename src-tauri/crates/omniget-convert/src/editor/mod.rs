@@ -50,6 +50,33 @@ pub struct EditClip {
     /// How this clip comes in from the one before it.
     #[serde(default)]
     pub transition: Option<Transition>,
+    /// Pan and zoom over the clip (empty: none).
+    #[serde(default)]
+    pub motion: Vec<MotionKey>,
+    /// A colour look as a 3×3 RGB matrix, row by row.
+    #[serde(default)]
+    pub look: Option<Vec<f64>>,
+    /// A .cube colour LUT file.
+    #[serde(default)]
+    pub lut: Option<String>,
+}
+
+/// One pan-and-zoom keyframe: at share `f` (0–1) of the clip, show the frame zoomed
+/// by `zoom` around the point (`x`, `y`) (0–1 across and down).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MotionKey {
+    pub f: f64,
+    pub zoom: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// One overlay position keyframe: at share `f` (0–1) of the overlay's time, its centre.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PathKey {
+    pub f: f64,
+    pub x: f64,
+    pub y: f64,
 }
 
 /// An FFmpeg xfade transition ("fade", "fadeblack", "wipeleft", …) and its length.
@@ -88,6 +115,12 @@ pub struct EditLayer {
     pub muted: bool,
     #[serde(default)]
     pub fade: f64,
+    /// Where the overlay moves over time (empty: it stays at `x`, `y`).
+    #[serde(default)]
+    pub motion: Vec<PathKey>,
+    /// How it mixes with the picture below: "multiply", "screen", "overlay", …
+    #[serde(default)]
+    pub blend: Option<String>,
 }
 
 /// Captions drawn by the app: one full-frame transparent PNG per line, plus an

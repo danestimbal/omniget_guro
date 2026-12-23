@@ -42,6 +42,8 @@ export const editorFixtures: Record<string, (args: Args) => unknown> = {
     if (bytes < 64) throw "The recording is empty.";
     return { path: "/preview/Music/happy song.m4a", name: "Voice-over.m4a", kind: "audio", duration_ms: 3_000, width: 0, height: 0, has_audio: true };
   },
+  // A warm look: red up, blue down.
+  editor_read_lut: () => "TITLE \"Warm\"\nLUT_3D_SIZE 2\n0 0 0\n1 0.05 0\n0.05 0.95 0\n1 1 0\n0 0 0.75\n1 0.05 0.75\n0.05 0.95 0.75\n1 1 0.75\n",
   editor_cancel: ({ jobId }) => {
     cancelled = new Set([...cancelled, String(jobId)]);
     return null;
@@ -51,6 +53,7 @@ export const editorFixtures: Record<string, (args: Args) => unknown> = {
 export function editorDialog(options: Record<string, unknown> | undefined): unknown {
   if (!onEditor()) return undefined;
   const filters = (options?.filters as { extensions?: string[] }[] | undefined) ?? [];
+  if (filters.length === 1 && filters[0].extensions?.includes("cube")) return "/preview/Looks/Warm.cube";
   const musicOnly = filters.length === 1 && filters[0].extensions?.includes("m4a");
   if (filters.length === 1 && /overlay/i.test(String((filters[0] as { name?: string }).name ?? ""))) return [MEDIA[2]];
   return musicOnly ? [SONG] : MEDIA;

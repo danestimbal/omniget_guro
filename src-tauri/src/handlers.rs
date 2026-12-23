@@ -639,6 +639,7 @@ pub(crate) fn invoke_handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + '
         commands::video_editor::editor_render,
         commands::video_editor::editor_cancel,
         commands::video_editor::editor_save_recording,
+        commands::video_editor::editor_read_lut,
         commands::live_quiz::live_quiz_start,
         commands::live_quiz::live_quiz_status,
         commands::live_quiz::live_quiz_question,

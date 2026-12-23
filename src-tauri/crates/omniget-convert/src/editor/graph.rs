@@ -145,6 +145,47 @@ fn fades(d: f64, fade_in: f64, fade_out: f64, video: bool) -> String {
 }
 
 /// "#00ff00" → "0x00FF00"
+/// A value that moves smoothly between keyframes `(time, value)` as an FFmpeg
+/// expression of `var`: it holds the first value before the first key and the last
+/// after the last, and eases in and out between them (smoothstep). The app's preview
+/// uses the same curve.
+pub fn keyframed(keys: &[(f64, f64)], var: &str) -> String {
+    let Some(&(_, last)) = keys.last() else {
+        return "0".into();
+    };
+    let mut expr = n(last);
+    for w in keys.windows(2).rev() {
+        let ((t0, v0), (t1, v1)) = (w[0], w[1]);
+        let p = format!("clip(({var}-{})/{},0,1)", n(t0), n((t1 - t0).max(1e-3)));
+        let seg = format!("{}+({})*{p}*{p}*(3-2*{p})", n(v0), n(v1 - v0));
+        expr = format!("if(lt({var},{}),{seg},{expr})", n(t1));
+    }
+    expr
+}
+
+/// Keyframes cleaned up: finite, inside 0–1, in time order, at most 50.
+fn clean_keys<T: Copy>(keys: &[T], f: impl Fn(&T) -> f64) -> Vec<T> {
+    let mut out: Vec<T> = keys.iter().copied().filter(|k| f(k).is_finite()).take(50).collect();
+    out.sort_by(|a, b| f(a).total_cmp(&f(b)));
+    out
+}
+
+/// CSS blend mode → FFmpeg blend mode and the colour that leaves the picture unchanged.
+/// CSS "overlay" tests the picture below; FFmpeg's "overlay" tests the top, so its
+/// "hardlight" (which tests the bottom) is the match.
+pub fn blend_mode(css: &str) -> Option<(&'static str, &'static str)> {
+    Some(match css {
+        "multiply" => ("multiply", "white"),
+        "screen" => ("screen", "black"),
+        "overlay" => ("hardlight", "0x808080"),
+        "darken" => ("darken", "white"),
+        "lighten" => ("lighten", "black"),
+        "difference" => ("difference", "black"),
+        "addition" => ("addition", "black"),
+        _ => return None,
+    })
+}
+
 fn hex(color: &str) -> Option<String> {
     crate::studio::graph::valid_hex(color)
 }
@@ -215,8 +256,34 @@ pub fn build(req: &EditRequest, files: &Files) -> Result<Graph, String> {
         if b.abs() > 1e-3 || (ct - 1.0).abs() > 1e-3 || (sat - 1.0).abs() > 1e-3 {
             look = format!(",eq=brightness={}:contrast={}:saturation={}", n(b), n(ct), n(sat));
         }
+        // A colour look: a 3×3 matrix applied in RGB, like the preview's SVG colour matrix.
+        if let Some(m) = c.look.as_ref().filter(|m| m.len() == 9 && m.iter().all(|v| v.is_finite())) {
+            let v: Vec<String> = m.iter().map(|x| n(x.clamp(-2.0, 2.0))).collect();
+            look.push_str(&format!(
+                ",colorchannelmixer=rr={}:rg={}:rb={}:gr={}:gg={}:gb={}:br={}:bg={}:bb={}",
+                v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]
+            ));
+        }
+        // A .cube LUT, copied next to the job as lut-<clip>.cube by the runner.
+        let lut = if c.lut.is_some() { format!(",lut3d=file=lut-{i}.cube") } else { String::new() };
+        // Pan and zoom: zoompan on a frame twice the size, for smoother movement.
+        let keys = clean_keys(&c.motion, |k| k.f);
+        let moving = keys.iter().any(|k| (k.zoom - 1.0).abs() > 1e-3 || (k.x - 0.5).abs() > 1e-3 || (k.y - 0.5).abs() > 1e-3);
+        let motion = if moving {
+            let at = |f: f64| f.clamp(0.0, 1.0) * d;
+            let z = keyframed(&keys.iter().map(|k| (at(k.f), k.zoom.clamp(1.0, 4.0))).collect::<Vec<_>>(), "it");
+            let x = keyframed(&keys.iter().map(|k| (at(k.f), k.x.clamp(0.0, 1.0))).collect::<Vec<_>>(), "it");
+            let y = keyframed(&keys.iter().map(|k| (at(k.f), k.y.clamp(0.0, 1.0))).collect::<Vec<_>>(), "it");
+            format!(
+                ",scale={}:{},zoompan=z='{z}':x='({x})*iw-iw/zoom/2':y='({y})*ih-ih/zoom/2':d=1:s={w}x{h}:fps={fps}",
+                w * 2,
+                h * 2
+            )
+        } else {
+            String::new()
+        };
         parts.push(format!(
-            "[{idx}:v]setpts={pts},fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,trim=duration={d},setpts=PTS-STARTPTS{look}{fade}[v{i}]",
+            "[{idx}:v]setpts={pts},fps={fps}{lut},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,trim=duration={d},setpts=PTS-STARTPTS{look}{motion}{fade},format=yuv420p[v{i}]",
             d = n(d),
             fade = fades(d, c.fade_in, c.fade_out, true),
         ));
@@ -309,13 +376,29 @@ pub fn build(req: &EditRequest, files: &Files) -> Result<Graph, String> {
         }
         chain.push_str(&format!(",setpts=PTS-STARTPTS+{}/TB[l{j}]", n(start)));
         parts.push(chain);
-        let cx = (l.x.clamp(0.0, 1.0) * w as f64).round();
-        let cy = (l.y.clamp(0.0, 1.0) * h as f64).round();
-        parts.push(format!(
-            "[{video}][l{j}]overlay=x={cx}-overlay_w/2:y={cy}-overlay_h/2:eof_action=pass:enable='between(t,{s},{e})'[lv{j}]",
-            s = n(start),
-            e = n(start + len)
-        ));
+        // Position: fixed, or moving along keyframes over the overlay's time.
+        let path = clean_keys(&l.motion, |k| k.f);
+        let (px, py) = if path.len() >= 2 {
+            let at = |f: f64| start + f.clamp(0.0, 1.0) * len;
+            let x = keyframed(&path.iter().map(|k| (at(k.f), k.x.clamp(0.0, 1.0))).collect::<Vec<_>>(), "t");
+            let y = keyframed(&path.iter().map(|k| (at(k.f), k.y.clamp(0.0, 1.0))).collect::<Vec<_>>(), "t");
+            (format!("'({x})*W-overlay_w/2'"), format!("'({y})*H-overlay_h/2'"))
+        } else {
+            let cx = (l.x.clamp(0.0, 1.0) * w as f64).round();
+            let cy = (l.y.clamp(0.0, 1.0) * h as f64).round();
+            (format!("{cx}-overlay_w/2"), format!("{cy}-overlay_h/2"))
+        };
+        let enable = format!("enable='between(t,{},{})'", n(start), n(start + len));
+        if let Some((mode, neutral)) = l.blend.as_deref().and_then(blend_mode) {
+            // Lay the overlay on a plain colour that changes nothing, then blend that
+            // whole frame with the picture in RGB.
+            parts.push(format!("color=c={neutral}:s={w}x{h}:r={fps}:d={},format=rgba[bg{j}]", n(total + 1.0)));
+            parts.push(format!("[bg{j}][l{j}]overlay=x={px}:y={py}:eof_action=pass:{enable},format=gbrp[tt{j}]"));
+            parts.push(format!("[{video}]format=gbrp[bb{j}]"));
+            parts.push(format!("[tt{j}][bb{j}]blend=all_mode={mode}:shortest=1,format=yuv420p[lv{j}]"));
+        } else {
+            parts.push(format!("[{video}][l{j}]overlay=x={px}:y={py}:eof_action=pass:{enable}[lv{j}]"));
+        }
         video = format!("lv{j}");
         let vol = l.volume.clamp(0.0, 4.0);
         if l.kind == ClipKind::Video && l.has_audio && !l.muted && vol > 0.0 {
@@ -486,6 +569,9 @@ mod tests {
             fade_in: 0.0,
             fade_out: 0.0,
             transition: None,
+            motion: vec![],
+            look: None,
+            lut: None,
         }
     }
 
@@ -573,6 +659,8 @@ mod tests {
             volume: 1.0,
             muted: false,
             fade: 0.0,
+            motion: vec![],
+            blend: None,
         });
         r.music.push(EditMusic {
             path: m.to_string_lossy().into_owned(),
@@ -611,6 +699,62 @@ mod tests {
         assert_eq!(g.inputs[music_at - 2], "4", "music cut to the video's end");
         assert_eq!(g.video_label, "[capv]");
         assert_eq!(g.audio_label, "[amix]");
+    }
+
+    #[test]
+    fn keyframes_ease_between_values() {
+        assert_eq!(keyframed(&[(0.0, 1.0)], "it"), "1");
+        let e = keyframed(&[(0.0, 1.0), (2.0, 1.5), (4.0, 1.5)], "it");
+        assert_eq!(
+            e,
+            "if(lt(it,2),1+(0.5)*clip((it-0)/2,0,1)*clip((it-0)/2,0,1)*(3-2*clip((it-0)/2,0,1)),if(lt(it,4),1.5+(0)*clip((it-2)/2,0,1)*clip((it-2)/2,0,1)*(3-2*clip((it-2)/2,0,1)),1.5))"
+        );
+    }
+
+    #[test]
+    fn pans_zooms_grades_and_blends() {
+        use crate::editor::{MotionKey, PathKey};
+        let dir = tempfile::tempdir().unwrap();
+        let v = dir.path().join("a.mp4");
+        std::fs::write(&v, b"x").unwrap();
+        let mut c = clip(v.to_str().unwrap(), ClipKind::Video, 0.0, 4.0);
+        c.motion = vec![
+            MotionKey { f: 1.0, zoom: 1.5, x: 0.6, y: 0.5 },
+            MotionKey { f: 0.0, zoom: 1.0, x: 0.5, y: 0.5 },
+        ];
+        c.look = Some(vec![0.393, 0.769, 0.189, 0.349, 0.686, 0.168, 0.272, 0.534, 0.131]);
+        c.lut = Some("C:/looks/film.cube".into());
+        let mut still = clip(v.to_str().unwrap(), ClipKind::Video, 0.0, 2.0);
+        still.motion = vec![MotionKey { f: 0.0, zoom: 1.0, x: 0.5, y: 0.5 }];
+        let mut r = req(vec![c, still]);
+        r.layers.push(EditLayer {
+            path: v.to_string_lossy().into_owned(),
+            kind: ClipKind::Video,
+            has_audio: false,
+            start: 1.0,
+            offset: 0.0,
+            length: 2.0,
+            x: 0.5,
+            y: 0.5,
+            scale: 0.5,
+            opacity: 1.0,
+            key: None,
+            key_similarity: 0.3,
+            volume: 1.0,
+            muted: true,
+            fade: 0.0,
+            motion: vec![PathKey { f: 0.0, x: 0.2, y: 0.5 }, PathKey { f: 1.0, x: 0.8, y: 0.5 }],
+            blend: Some("overlay".into()),
+        });
+        let g = build(&r, &Files::default()).unwrap();
+        assert!(g.filter.contains("fps=30,lut3d=file=lut-0.cube,scale=1280:720"));
+        assert!(g.filter.contains("colorchannelmixer=rr=0.393:rg=0.769:rb=0.189:gr=0.349"));
+        assert!(g.filter.contains(",scale=2560:1440,zoompan=z='if(lt(it,4),1+(0.5)*"), "keys sorted, times in seconds");
+        assert!(g.filter.contains(":d=1:s=1280x720:fps=30,format=yuv420p[v0]"));
+        assert!(!g.filter.contains("zoompan=z='1'"), "a clip that never moves gets no zoompan");
+        assert!(g.filter.contains("color=c=0x808080:s=1280x720"));
+        assert!(g.filter.contains("overlay=x='(if(lt(t,3),0.2+(0.6)*clip((t-1)/2,0,1)"));
+        assert!(g.filter.contains("[tt0][bb0]blend=all_mode=hardlight:shortest=1,format=yuv420p[lv0]"));
     }
 
     #[test]

@@ -120,6 +120,19 @@ pub async fn store_recording(data: &[u8], folder: &Path) -> Result<PathBuf, Stri
     }
 }
 
+/// A .cube LUT is at most this big (a 65³ table is about 7 MB).
+const MAX_LUT_BYTES: u64 = 32 * 1024 * 1024;
+
+fn copy_lut(from: &Path, to: &Path, clip: usize) -> Result<(), String> {
+    let what = format!("The colour LUT for clip {}", clip + 1);
+    let is_cube = from.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cube"));
+    let meta = std::fs::metadata(from).map_err(|_| format!("{what} is missing: {}.", from.display()))?;
+    if !is_cube || !meta.is_file() || meta.len() > MAX_LUT_BYTES {
+        return Err(format!("{what} must be a .cube file under 32 MB."));
+    }
+    std::fs::copy(from, to).map(|_| ()).map_err(|e| format!("{what} could not be read: {e}."))
+}
+
 /// Checks the save location and returns it with a .mp4 ending.
 pub fn output_path(output: &str) -> Result<PathBuf, String> {
     let out = PathBuf::from(output.trim());
@@ -182,6 +195,12 @@ pub async fn render(
         files.captions = Some(write_captions(&dir.0, c, total)?);
     }
 
+    for (i, c) in req.clips.iter().enumerate() {
+        if let Some(lut) = &c.lut {
+            copy_lut(Path::new(lut), &dir.0.join(format!("lut-{i}.cube")), i)?;
+        }
+    }
+
     let g = graph::build(req, &files)?;
     let partial = partial_for(&out);
 
@@ -198,6 +217,8 @@ pub async fn render(
         .args(["-c:a", "aac", "-b:a", "192k"])
         .args(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4"])
         .arg(&partial)
+        // LUTs are named relative to the job folder, so their paths need no escaping.
+        .current_dir(&dir.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -315,6 +336,8 @@ mod tests {
         run(&["-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=3", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-shortest", "-pix_fmt", "yuv420p"], &video);
         run(&["-f", "lavfi", "-i", "color=c=red:size=200x300", "-frames:v", "1"], &photo);
         run(&["-f", "lavfi", "-i", "sine=frequency=220:duration=5", "-c:a", "aac"], &song);
+        let lut = dir.path().join("warm look.cube");
+        std::fs::write(&lut, "TITLE \"warm\"\nLUT_3D_SIZE 2\n0 0 0\n1 0.1 0\n0 0.9 0\n1 1 0\n0 0 0.8\n1 0.1 0.8\n0 0.9 0.8\n1 1 0.8\n").unwrap();
         let clip = |path: &Path, kind, start, end, speed| EditClip {
             path: path.to_string_lossy().into_owned(),
             kind,
@@ -330,6 +353,9 @@ mod tests {
             fade_in: 0.3,
             fade_out: 0.3,
             transition: None,
+            motion: vec![crate::editor::MotionKey { f: 0.0, zoom: 1.0, x: 0.5, y: 0.5 }, crate::editor::MotionKey { f: 1.0, zoom: 1.4, x: 0.4, y: 0.6 }],
+            look: Some(vec![1.08, 0.02, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.88]),
+            lut: Some(lut.to_string_lossy().into_owned()),
         };
         let mut second = clip(&photo, ClipKind::Image, 0.0, 1.0, 1.0);
         second.transition = Some(crate::editor::Transition { kind: "wipeleft".into(), duration: 0.4 });
@@ -361,6 +387,8 @@ mod tests {
                 volume: 0.5,
                 muted: false,
                 fade: 0.2,
+                motion: vec![crate::editor::PathKey { f: 0.0, x: 0.2, y: 0.3 }, crate::editor::PathKey { f: 1.0, x: 0.8, y: 0.7 }],
+                blend: Some("screen".into()),
             }],
             captions: Some(crate::editor::EditCaptions {
                 blank_png: png.clone(),
