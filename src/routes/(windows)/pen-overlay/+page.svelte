@@ -177,28 +177,28 @@
 
   <div class="bar" class:bottom={barAtBottom} class:asleep={!drawing}>
     {#if drawing}
-      <div class="group">
+      <div class="pen-group">
         {#each TOOLS as t (t.id)}
           <button type="button" class:on={tool === t.id} title="{t.label} ({t.key})" onclick={() => (tool = t.id)}>{t.label}</button>
         {/each}
       </div>
-      <div class="group">
+      <div class="pen-group">
         {#each PEN_COLORS as c, i (c)}
           <button type="button" class="swatch" class:on={color === c} style:background={c} title="Color {i + 1}" aria-label="Color {i + 1}" onclick={() => { color = c; if (tool === "eraser") tool = "pen"; }}></button>
         {/each}
       </div>
-      <div class="group">
+      <div class="pen-group">
         {#each PEN_SIZES as s (s)}
           <button type="button" class="size" class:on={size === s} title="Thickness {s}" aria-label="Thickness {s}" onclick={() => (size = s)}><span style:width="{s + 2}px" style:height="{s + 2}px"></span></button>
         {/each}
       </div>
-      <div class="group">
+      <div class="pen-group">
         <button type="button" onclick={undo} disabled={!strokes.length} title="Undo (Ctrl+Z)">Undo</button>
         <button type="button" onclick={clearAll} title="Clear (Delete or Ctrl+Alt+C)">Clear</button>
         <button type="button" class:on={board === "white"} onclick={() => (board = board === "white" ? "none" : "white")} title="White board (W)">White</button>
         <button type="button" class:on={board === "black"} onclick={() => (board = board === "black" ? "none" : "black")} title="Black board (K)">Black</button>
       </div>
-      <div class="group">
+      <div class="pen-group">
         <button type="button" onclick={() => setDrawing(false)} title="Use the mouse (Esc). Ctrl+Alt+P to draw again.">Mouse</button>
         <button type="button" onclick={() => (barAtBottom = !barAtBottom)} title="Move this bar">{barAtBottom ? "▲" : "▼"}</button>
         <button type="button" class="close" onclick={close} title="Close Screen Pen (Ctrl+Alt+Q)">Close</button>
@@ -267,13 +267,13 @@
     opacity: 0.75;
     pointer-events: none;
   }
-  .group {
+  .pen-group {
     display: flex;
     gap: 3px;
     padding-right: 6px;
     border-right: 1px solid rgba(255, 255, 255, 0.15);
   }
-  .group:last-child {
+  .pen-group:last-child {
     border-right: 0;
     padding-right: 0;
   }
