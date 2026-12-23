@@ -129,6 +129,16 @@ export const SUPERPOWERS: Superpower[] = [
     tags: ["local"],
   },
   {
+    id: "video-editor",
+    icon: "video-editor",
+    titleKey: "teacher_tools.video_editor",
+    descKey: "teacher_tools.video_editor_desc",
+    keywords: "video editor edit trim cut split join merge clips photos slideshow titles text music fade speed slow motion mp4 lesson video pag-edit",
+    href: "/video-editor",
+    category: "teacher",
+    tags: ["local"],
+  },
+  {
     id: "question-bank",
     icon: "question-bank",
     titleKey: "teacher_tools.question_bank",

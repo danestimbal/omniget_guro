@@ -1,0 +1,287 @@
+//! Runs FFmpeg for one edit, reporting progress and stopping when cancelled.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use base64::Engine as _;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio_util::sync::CancellationToken;
+
+use super::graph;
+use super::{EditOutcome, EditRequest};
+use crate::studio::graph::quality_args;
+use crate::studio::job::{parse_time_us, CANCELLED};
+
+/// A title PNG is at most this big (a full 4K frame of text is far smaller).
+const MAX_OVERLAY_BYTES: usize = 24 * 1024 * 1024;
+
+struct WorkDir(PathBuf);
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stamp() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn tail(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let joined = lines[lines.len().saturating_sub(3)..].join(" ");
+    if joined.is_empty() {
+        "no details were reported".into()
+    } else {
+        joined.chars().take(400).collect()
+    }
+}
+
+/// Checks the save location and returns it with a .mp4 ending.
+pub fn output_path(output: &str) -> Result<PathBuf, String> {
+    let out = PathBuf::from(output.trim());
+    if out.as_os_str().is_empty() {
+        return Err("Choose where to save the video.".into());
+    }
+    let out = match out.extension().and_then(|e| e.to_str()) {
+        Some(e) if e.eq_ignore_ascii_case("mp4") => out,
+        _ => out.with_extension("mp4"),
+    };
+    match out.parent() {
+        Some(p) if p.as_os_str().is_empty() || p.is_dir() => Ok(out),
+        _ => Err("The folder for the video no longer exists. Choose another place to save it.".into()),
+    }
+}
+
+fn partial_for(out: &Path) -> PathBuf {
+    let name = out
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "video.mp4".into());
+    out.with_file_name(format!(".{name}.{}-{}.part", std::process::id(), stamp()))
+}
+
+pub async fn render(
+    req: &EditRequest,
+    cancel: &CancellationToken,
+    progress: &(dyn Fn(f64, &'static str) + Send + Sync),
+) -> Result<EditOutcome, String> {
+    progress(0.0, "preparing");
+    let out = output_path(&req.output)?;
+
+    let dir = WorkDir(omniget_core::core::tools::temp_dir().join(format!(
+        "editor-{}-{}",
+        std::process::id(),
+        stamp()
+    )));
+    std::fs::create_dir_all(&dir.0)
+        .map_err(|e| format!("The editor could not create its work folder: {e}."))?;
+    let mut overlay_files = Vec::new();
+    for (i, o) in req.overlays.iter().enumerate() {
+        let b64 = o
+            .png_base64
+            .split_once(',')
+            .map(|(_, b)| b)
+            .unwrap_or(&o.png_base64);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|_| format!("Title {} could not be read.", i + 1))?;
+        if bytes.len() > MAX_OVERLAY_BYTES || !bytes.starts_with(b"\x89PNG") {
+            return Err(format!("Title {} could not be read.", i + 1));
+        }
+        let p = dir.0.join(format!("title-{i}.png"));
+        std::fs::write(&p, bytes).map_err(|e| format!("The editor could not write a title: {e}."))?;
+        overlay_files.push(p);
+    }
+
+    let g = graph::build(req, &overlay_files)?;
+    let partial = partial_for(&out);
+
+    let mut cmd = omniget_core::core::process::command("ffmpeg");
+    cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-y"])
+        .args(&g.inputs)
+        .arg("-filter_complex")
+        .arg(&g.filter)
+        .args(["-map", &g.video_label, "-map", &g.audio_label])
+        .args(["-t", &format!("{:.3}", g.total_secs)])
+        .args(["-c:v", "libx264"])
+        .args(quality_args(req.quality))
+        .args(["-pix_fmt", "yuv420p", "-r", &req.fps.clamp(10, 60).to_string()])
+        .args(["-c:a", "aac", "-b:a", "192k"])
+        .args(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4"])
+        .arg(&partial)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.into());
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start FFmpeg: {e}. Install FFmpeg in Settings > Dependencies."))?;
+    progress(0.0, "rendering");
+    let stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let err_reader = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(s) = stderr.as_mut() {
+            let _ = s.read_to_end(&mut buf).await;
+        }
+        buf
+    });
+    let total_us = (g.total_secs * 1_000_000.0) as u64;
+    let watch = async {
+        if let Some(o) = stdout {
+            let mut lines = BufReader::new(o).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(us) = parse_time_us(&line) {
+                    if total_us > 0 {
+                        progress((us as f64 / total_us as f64).min(0.99), "rendering");
+                    }
+                }
+            }
+        }
+    };
+    let status = tokio::select! {
+        (s, _) = async { tokio::join!(child.wait(), watch) } => s.map_err(|e| format!("FFmpeg failed: {e}."))?,
+        _ = cancel.cancelled() => {
+            let _ = child.kill().await;
+            let _ = std::fs::remove_file(&partial);
+            return Err(CANCELLED.into());
+        }
+    };
+    let err = err_reader.await.unwrap_or_default();
+    drop(dir);
+    if !status.success() {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!(
+            "FFmpeg stopped before the video was finished: {}",
+            tail(&String::from_utf8_lossy(&err))
+        ));
+    }
+    // The save window already asked before replacing a file.
+    if out.exists() {
+        let _ = std::fs::remove_file(&out);
+    }
+    if let Err(e) = std::fs::rename(&partial, &out) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!("The editor could not save the video: {e}."));
+    }
+    progress(1.0, "done");
+    Ok(EditOutcome {
+        size_bytes: std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0),
+        output: out.to_string_lossy().into_owned(),
+        duration_ms: (g.total_secs * 1000.0).round() as u64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{ClipKind, EditClip, EditMusic, EditOverlay, Quality};
+
+    #[test]
+    fn output_gets_mp4_and_needs_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = output_path(&dir.path().join("lesson").to_string_lossy()).unwrap();
+        assert!(p.to_string_lossy().ends_with("lesson.mp4"));
+        assert!(output_path("Z:/no/such/folder/x.mp4").is_err());
+        assert!(output_path("  ").is_err());
+    }
+
+    fn ffmpeg_ok() -> bool {
+        omniget_core::core::process::std_command("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// A 1×1 transparent PNG.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    #[test]
+    fn smoke_render_clips_photo_title_and_music() {
+        let env = omniget_core::core::test_env::exclusive();
+        let data = tempfile::tempdir().unwrap();
+        env.set_data_dir(data.path());
+        if !ffmpeg_ok() {
+            eprintln!("SKIPPED: no ffmpeg");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("clip [1].mp4");
+        let photo = dir.path().join("photo.png");
+        let song = dir.path().join("song.m4a");
+        let run = |args: &[&str], out: &Path| {
+            assert!(omniget_core::core::process::std_command("ffmpeg")
+                .args(["-y", "-v", "error"])
+                .args(args)
+                .arg(out)
+                .status()
+                .unwrap()
+                .success());
+        };
+        run(&["-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=3", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-shortest", "-pix_fmt", "yuv420p"], &video);
+        run(&["-f", "lavfi", "-i", "color=c=red:size=200x300", "-frames:v", "1"], &photo);
+        run(&["-f", "lavfi", "-i", "sine=frequency=220:duration=5", "-c:a", "aac"], &song);
+        let clip = |path: &Path, kind, start, end, speed| EditClip {
+            path: path.to_string_lossy().into_owned(),
+            kind,
+            has_audio: kind == ClipKind::Video,
+            start,
+            end,
+            speed,
+            volume: 1.0,
+            muted: false,
+            brightness: 0.05,
+            contrast: 1.1,
+            saturation: 1.2,
+            fade_in: 0.3,
+            fade_out: 0.3,
+        };
+        let req = EditRequest {
+            output: dir.path().join("lesson").to_string_lossy().into_owned(),
+            width: 320,
+            height: 180,
+            fps: 25,
+            quality: Quality::Fast,
+            clips: vec![
+                clip(&video, ClipKind::Video, 0.5, 2.5, 2.0),
+                clip(&photo, ClipKind::Image, 0.0, 1.0, 1.0),
+            ],
+            overlays: vec![EditOverlay { png_base64: format!("data:image/png;base64,{PNG}"), start: 0.2, end: 1.5, fade: 0.2 }],
+            music: vec![EditMusic {
+                path: song.to_string_lossy().into_owned(),
+                start: 0.0,
+                offset: 1.0,
+                length: 4.0,
+                volume: 0.5,
+                fade_in: 0.2,
+                fade_out: 0.5,
+            }],
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let out = rt
+            .block_on(render(&req, &CancellationToken::new(), &|_, _| {}))
+            .unwrap();
+        assert!(out.output.ends_with("lesson.mp4"));
+        assert!(out.size_bytes > 0);
+        assert_eq!(out.duration_ms, 2000);
+        let info = rt.block_on(crate::editor::probe(Path::new(&out.output))).unwrap();
+        assert!(info.has_audio);
+        assert!((info.duration_ms as i64 - 2000).abs() < 150, "got {} ms", info.duration_ms);
+        assert_eq!((info.width, info.height), (320, 180));
+        let parts = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .count();
+        assert_eq!(parts, 0);
+    }
+}

@@ -24,6 +24,7 @@
     if (path.startsWith("/qr")) return $t("teacher_tools.qr");
     if (path.startsWith("/worksheets")) return $t("teacher_tools.worksheets");
     if (path.startsWith("/reading-check")) return $t("teacher_tools.reading_check");
+    if (path.startsWith("/video-editor")) return $t("teacher_tools.video_editor");
     if (path.startsWith("/question-bank")) return $t("teacher_tools.question_bank");
     if (path.startsWith("/quiz-board")) return $t("teacher_tools.quiz_board");
     if (path.startsWith("/category-board")) return $t("teacher_tools.category_board");

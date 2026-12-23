@@ -174,6 +174,11 @@ pub fn parse_rotation(json: &str) -> i64 {
     from_side.or(from_tag).unwrap_or(0.0).round() as i64
 }
 
+/// The rotation a phone recorded in a video file, in degrees.
+pub(crate) async fn rotation_degrees(path: &Path) -> i64 {
+    rotation(path).await
+}
+
 async fn rotation(path: &Path) -> i64 {
     let out = omniget_core::core::process::command("ffprobe")
         .args([

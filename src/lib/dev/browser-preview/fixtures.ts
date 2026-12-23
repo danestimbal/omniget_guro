@@ -8,6 +8,7 @@ import { motionDialog, motionFixtures, motionSaveDialog } from "./motion";
 import { boardDialog, boardFixtures } from "./board";
 import { captureDialog, captureFixtures } from "./capture";
 import { studioDialog, studioFixtures, studioSaveDialog } from "./studio";
+import { editorDialog, editorFixtures, editorSaveDialog } from "./editor";
 import { dictationDialog, dictationFixtures } from "./dictation";
 import { componentsDialog, componentsFixtures } from "./components";
 import { phonechatDialog, phonechatFixtures, phonechatSaveDialog } from "./phonechat";
@@ -654,7 +655,7 @@ export const fixtures: Record<string, Fixture> = {
   "plugin:window|available_monitors": () => [],
   "plugin:dialog|open": ({ options }) => {
     const o = options as Record<string, unknown> | undefined;
-    for (const dialog of [converterDialog, paletteDialog, fontsDialog, iconsDialog, motionDialog, boardDialog, captureDialog, studioDialog, dictationDialog, componentsDialog, phonechatDialog, pdfDialog, photosDialog, cutoutDialog]) {
+    for (const dialog of [converterDialog, paletteDialog, fontsDialog, iconsDialog, motionDialog, boardDialog, captureDialog, studioDialog, editorDialog, dictationDialog, componentsDialog, phonechatDialog, pdfDialog, photosDialog, cutoutDialog]) {
       const picked = dialog(o);
       if (picked !== undefined) return picked;
     }
@@ -662,7 +663,7 @@ export const fixtures: Record<string, Fixture> = {
   },
   "plugin:dialog|save": ({ options }) => {
     const o = options as Record<string, unknown> | undefined;
-    for (const dialog of [motionSaveDialog, studioSaveDialog, phonechatSaveDialog, pdfSaveDialog]) {
+    for (const dialog of [motionSaveDialog, studioSaveDialog, editorSaveDialog, phonechatSaveDialog, pdfSaveDialog]) {
       const picked = dialog(o);
       if (picked !== undefined) return picked;
     }
@@ -702,6 +703,7 @@ export const fixtures: Record<string, Fixture> = {
   ...boardFixtures,
   ...captureFixtures,
   ...studioFixtures,
+  ...editorFixtures,
   ...dictationFixtures,
   ...componentsFixtures,
   ...phonechatFixtures,

@@ -30,6 +30,8 @@
     "worksheets_desc": "単語探し、クロスワード、線結び、並べ替え、なぞり書きのプリントを作ります。",
     "reading_check": "音読チェック",
     "reading_check_desc": "音読の時間を計り、誤りを記録して、1分あたりの語数と Phil-IRI のレベルを出します。",
+    "video_editor": "Video Editor",
+    "video_editor_desc": "Put videos and photos in order, trim and split, add titles and music, and save one MP4.",
     "question_bank": "問題バンク",
     "question_bank_desc": "問題セットを一度作れば、クラスのゲームで何度でも使えます。",
     "quiz_board": "クイズボード",

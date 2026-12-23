@@ -43,6 +43,7 @@ pub mod pet;
 pub mod teacher_tools;
 pub mod live_quiz;
 pub mod reading_check;
+pub mod video_editor;
 pub mod plugins;
 pub mod photos;
 pub mod post_text;
