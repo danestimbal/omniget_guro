@@ -241,6 +241,34 @@ pub fn available_shell() -> String {
     }
 }
 
+const WINDOWS_LAUNCHER_EXTS: [&str; 4] = [".exe", ".com", ".cmd", ".bat"];
+
+/// On Windows, finds the runnable launcher for a program named without an
+/// extension (`claude` -> `claude.cmd`). npm puts an extensionless shell
+/// script next to its .cmd shim, and the PTY library would pick that script
+/// first, which Windows cannot start (os error 193).
+pub fn resolve_windows_launcher(
+    program: &str,
+    dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    let p = std::path::Path::new(program);
+    if program.is_empty() || p.extension().is_some() {
+        return None;
+    }
+    if program.contains('/') || program.contains('\\') {
+        return WINDOWS_LAUNCHER_EXTS
+            .iter()
+            .map(|e| PathBuf::from(format!("{program}{e}")))
+            .find(|c| c.is_file());
+    }
+    dirs.iter().find_map(|d| {
+        WINDOWS_LAUNCHER_EXTS
+            .iter()
+            .map(|e| d.join(format!("{program}{e}")))
+            .find(|c| c.is_file())
+    })
+}
+
 pub fn missing_program(argv: &[String]) -> bool {
     let Some(p) = argv.first() else { return false };
     (p.contains('/') || p.contains('\\')) && !std::path::Path::new(p).exists()
@@ -252,4 +280,36 @@ pub fn default_shell_label() -> String {
     #[cfg(not(unix))]
     let shell = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
     super::foreground::label_for(&shell)
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::resolve_windows_launcher;
+
+    #[test]
+    fn picks_the_cmd_shim_over_the_extensionless_script() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("claude"), "#!/bin/sh").unwrap();
+        std::fs::write(dir.path().join("claude.cmd"), "@echo off").unwrap();
+        let dirs = vec![dir.path().to_path_buf()];
+        assert_eq!(
+            resolve_windows_launcher("claude", &dirs),
+            Some(dir.path().join("claude.cmd"))
+        );
+        let full = dir.path().join("claude").to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_windows_launcher(&full, &[]),
+            Some(dir.path().join("claude.cmd"))
+        );
+    }
+
+    #[test]
+    fn leaves_names_with_an_extension_or_no_launcher_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("only"), "#!/bin/sh").unwrap();
+        let dirs = vec![dir.path().to_path_buf()];
+        assert_eq!(resolve_windows_launcher("cmd.exe", &dirs), None);
+        assert_eq!(resolve_windows_launcher("only", &dirs), None);
+        assert_eq!(resolve_windows_launcher("", &dirs), None);
+    }
 }

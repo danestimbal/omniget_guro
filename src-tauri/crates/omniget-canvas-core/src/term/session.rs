@@ -517,6 +517,23 @@ impl TermManager {
             }
         }
 
+        #[cfg(windows)]
+        if let Some(prog) = spec.program.clone() {
+            let path = spec
+                .env
+                .iter()
+                .rev()
+                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                .map(|(_, v)| std::ffi::OsString::from(v))
+                .or_else(|| std::env::var_os("PATH"));
+            let dirs: Vec<PathBuf> = path
+                .map(|p| std::env::split_paths(&p).collect())
+                .unwrap_or_default();
+            if let Some(found) = pty::resolve_windows_launcher(&prog, &dirs) {
+                spec.program = Some(found.to_string_lossy().into_owned());
+            }
+        }
+
         let backend = self.backend.clone();
         let mut process = omniget_core::core::process::spawn_retrying_busy(|| {
             backend.spawn(&spec).map_err(std::io::Error::other)

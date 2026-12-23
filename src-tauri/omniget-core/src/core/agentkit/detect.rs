@@ -73,7 +73,7 @@ fn search_dirs(env: &Env) -> Vec<PathBuf> {
 
 fn find_binary(dirs: &[PathBuf], name: &str, os: Os) -> Option<PathBuf> {
     let exts: &[&str] = if os == Os::Windows {
-        &["", ".exe", ".cmd", ".bat", ".ps1"]
+        &[".exe", ".cmd", ".bat", ".ps1", ""]
     } else {
         &[""]
     };
