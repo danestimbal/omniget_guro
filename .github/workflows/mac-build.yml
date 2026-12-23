@@ -25,10 +25,9 @@ on:
       runner:
         description: 'Apple Silicon Mac image (try another when GitHub has no free Macs)'
         required: false
-        default: 'macos-14'
+        default: 'macos-15'
         type: choice
         options:
-          - macos-14
           - macos-15
           - macos-latest
 
@@ -41,7 +40,7 @@ concurrency:
 
 jobs:
   dmg:
-    runs-on: ${{ github.event.inputs.runner || 'macos-14' }}
+    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
     timeout-minutes: 150
     env:
       CARGO_INCREMENTAL: 0
