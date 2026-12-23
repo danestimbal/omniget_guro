@@ -45,7 +45,13 @@
     "class_points": "Points de classe",
     "class_points_desc": "Donnez des points pour la participation et le bon travail, avec un classement.",
     "live_quiz": "Quiz en direct",
-    "live_quiz_desc": "Les élèves répondent sur leur téléphone via le Wi-Fi de la classe, sans internet."
+    "live_quiz_desc": "Les élèves répondent sur leur téléphone via le Wi-Fi de la classe, sans internet.",
+    "live_poll": "Sondage en direct",
+    "live_poll_desc": "Sondages, billets de sortie et nuages de mots, répondus sur téléphone via le Wi-Fi de la classe.",
+    "flash_cards": "Cartes éclair",
+    "flash_cards_desc": "Grandes cartes pour le calcul, les mots outils et le vocabulaire ; les cartes ratées reviennent.",
+    "dice": "Dés et pièce",
+    "dice_desc": "Grands dés, pile ou face et tirage de nombres pour les jeux et les tours de parole."
   },
   "error": {
     "cause": {

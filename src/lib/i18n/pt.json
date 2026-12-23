@@ -45,7 +45,13 @@
     "class_points": "Pontos da turma",
     "class_points_desc": "Dê pontos por participação e bom trabalho, com placar.",
     "live_quiz": "Quiz ao vivo",
-    "live_quiz_desc": "Os alunos respondem no celular pelo Wi-Fi da sala, sem internet."
+    "live_quiz_desc": "Os alunos respondem no celular pelo Wi-Fi da sala, sem internet.",
+    "live_poll": "Enquete ao vivo",
+    "live_poll_desc": "Enquetes, bilhetes de saída e nuvens de palavras respondidas no celular pelo Wi-Fi da sala.",
+    "flash_cards": "Cartões de treino",
+    "flash_cards_desc": "Cartões grandes para tabuada, palavras frequentes e vocabulário; os errados voltam.",
+    "dice": "Dados e moeda",
+    "dice_desc": "Dados grandes, cara ou coroa e um sorteador de números para jogos e turnos."
   },
   "error": {
     "cause": {

@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type LivePhase = "lobby" | "question" | "reveal" | "ended";
+export type LiveKind = "quiz" | "poll" | "words";
 
 export type LivePlayer = {
   id: string;
@@ -18,10 +19,14 @@ export type LiveStatus = {
   port: number;
   urls: string[];
   phase: LivePhase;
+  kind: LiveKind;
   number: number;
+  timed: boolean;
   remaining_ms: number;
   answered: number;
   counts: number[];
+  /** Typed answers of a word-cloud question, without names. */
+  texts: string[];
   players: LivePlayer[];
 };
 
@@ -34,6 +39,13 @@ export const liveQuiz = {
   kick: (id: string) => invoke<LiveStatus>("live_quiz_kick", { id }),
   end: () => invoke<LiveStatus>("live_quiz_end"),
   stop: () => invoke<void>("live_quiz_stop"),
+};
+
+/** Polls and word clouds on the same classroom page (no right answer, no points). */
+export const livePoll = {
+  open: (number: number, text: string, kind: "poll" | "words", choices: string[], limitSecs: number) =>
+    invoke<LiveStatus>("live_poll_open", { number, text, kind, choices, limitSecs }),
+  close: () => invoke<LiveStatus>("live_poll_close"),
 };
 
 /** Players from the highest score down. */

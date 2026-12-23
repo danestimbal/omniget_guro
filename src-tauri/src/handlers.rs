@@ -640,6 +640,8 @@ pub(crate) fn invoke_handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + '
         commands::live_quiz::live_quiz_kick,
         commands::live_quiz::live_quiz_end,
         commands::live_quiz::live_quiz_stop,
+        commands::live_quiz::live_poll_open,
+        commands::live_quiz::live_poll_close,
         commands::icons::icons_export,
         commands::fonts::fonts_installed,
         commands::fonts::fonts_catalog,

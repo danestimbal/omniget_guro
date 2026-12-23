@@ -45,7 +45,13 @@
     "class_points": "课堂积分",
     "class_points_desc": "为参与和优秀表现加分，并显示排行榜。",
     "live_quiz": "现场答题",
-    "live_quiz_desc": "学生通过教室 Wi-Fi 用手机作答，无需互联网。"
+    "live_quiz_desc": "学生通过教室 Wi-Fi 用手机作答，无需互联网。",
+    "live_poll": "现场投票",
+    "live_poll_desc": "通过教室 Wi-Fi 用手机回答投票、课堂小结和词云。",
+    "flash_cards": "闪卡练习",
+    "flash_cards_desc": "用大卡片练习口算、常见词和词汇，答错的卡片会再出现。",
+    "dice": "骰子和硬币",
+    "dice_desc": "大骰子、抛硬币和随机选数，用于数学游戏和轮流。"
   },
   "error": {
     "cause": {

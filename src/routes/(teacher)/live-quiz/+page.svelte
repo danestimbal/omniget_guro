@@ -6,6 +6,7 @@
   import { questionBank } from "$lib/teacher-tools/questions.svelte";
   import { mixChoices } from "$lib/teacher-tools/questions";
   import { liveGame as g, type LiveQuestion } from "$lib/teacher-tools/live-game.svelte";
+  import { pollRoom } from "$lib/teacher-tools/live-poll.svelte";
   import { LIVE_MAX_CHOICES, liveQuiz, ranked, type LiveStatus } from "$lib/teacher-tools/live-quiz";
   import { makeQr, qrSvg } from "$lib/teacher-tools/qr";
   import { shuffle } from "$lib/teacher-tools/random";
@@ -79,6 +80,8 @@
   });
 
   async function openRoom() {
+    if (pollRoom.step !== "setup" && !confirm("A Live Poll room is open. Opening the quiz room ends that poll. Continue?")) return;
+    pollRoom.reset();
     error = "";
     busy = true;
     try {
@@ -281,8 +284,8 @@
       <div class="note">
         <strong>Before you start</strong>
         <ul>
-          <li>The laptop and the learners' phones must be on the <strong>same Wi-Fi</strong>. No Wi-Fi? Turn on <em>Mobile hotspot</em> in Windows Settings and let the phones join it.</li>
-          <li>If Windows asks whether GuroHub may use the network, choose <strong>Allow</strong> (private networks).</li>
+          <li>The laptop and the learners' phones must be on the <strong>same Wi-Fi</strong>. No Wi-Fi? Turn on your phone's hotspot and connect the laptop and the learners' phones to it. On Windows you can also turn on <em>Mobile hotspot</em> in Settings.</li>
+          <li>If Windows or macOS asks whether GuroHub may accept network connections, choose <strong>Allow</strong>.</li>
           <li>Some school Wi-Fi keeps devices apart. If phones can't open the page, use the laptop's hotspot.</li>
           <li>Faster right answers get more points (up to {g.maxPoints}).</li>
         </ul>

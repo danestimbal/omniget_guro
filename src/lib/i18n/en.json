@@ -45,7 +45,13 @@
     "class_points": "Class Points",
     "class_points_desc": "Give learners points for participation and good work, with a leaderboard.",
     "live_quiz": "Live Quiz",
-    "live_quiz_desc": "Learners answer on their phones over the classroom Wi-Fi, no internet needed."
+    "live_quiz_desc": "Learners answer on their phones over the classroom Wi-Fi, no internet needed.",
+    "live_poll": "Live Poll",
+    "live_poll_desc": "Polls, exit tickets and word clouds answered on phones over the classroom Wi-Fi.",
+    "flash_cards": "Flash Card Drill",
+    "flash_cards_desc": "Big cards for math facts, sight words and vocabulary, with missed cards coming back.",
+    "dice": "Dice & Coin",
+    "dice_desc": "Big dice, coin flips and a number picker for math games and taking turns."
   },
   "error": {
     "cause": {

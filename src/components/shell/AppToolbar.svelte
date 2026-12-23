@@ -32,6 +32,9 @@
     if (path.startsWith("/bingo")) return $t("teacher_tools.bingo");
     if (path.startsWith("/class-points")) return $t("teacher_tools.class_points");
     if (path.startsWith("/live-quiz")) return $t("teacher_tools.live_quiz");
+    if (path.startsWith("/live-poll")) return $t("teacher_tools.live_poll");
+    if (path.startsWith("/flash-cards")) return $t("teacher_tools.flash_cards");
+    if (path.startsWith("/dice")) return $t("teacher_tools.dice");
     if (path.startsWith("/global")) return $t("nav.global");
     if (path.startsWith("/superpowers")) return $t("nav.superpowers");
     if (path.startsWith("/settings")) return $t("nav.settings");

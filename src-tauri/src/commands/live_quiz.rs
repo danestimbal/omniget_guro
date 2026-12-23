@@ -1,6 +1,8 @@
-//! Live Quiz: a small web page on the classroom network. Learners open it on
-//! their phones (same Wi-Fi or the laptop's hotspot), join with a name and
-//! answer the question the teacher shows on the projector. Only the quiz page
+//! Live Quiz and Live Poll: a small web page on the classroom network.
+//! Learners open it on their phones (same Wi-Fi or a hotspot), join with a
+//! name and answer what the teacher shows on the projector: a quiz question
+//! with a right answer, a poll without one, or a short typed answer for a
+//! word cloud. Only the quiz page
 //! and its three small calls are served; nothing else of the app can be
 //! reached from the network. Everything is kept in memory and is gone when
 //! the quiz is stopped or the app closes.
@@ -23,6 +25,9 @@ const PAGE: &str = include_str!("live_quiz_page.html");
 const MAX_PLAYERS: usize = 200;
 const MAX_NAME: usize = 24;
 const MAX_CHOICES: usize = 4;
+const MAX_POLL_CHOICES: usize = 6;
+/// Longest typed answer for a word cloud.
+const MAX_WORDS: usize = 40;
 /// Easy ports to type when a phone cannot scan the QR code.
 const PORTS: [u16; 5] = [8090, 8091, 8092, 8093, 8094];
 /// Extra time for a phone's answer to arrive after the timer ends.
@@ -37,6 +42,18 @@ pub enum Phase {
     Ended,
 }
 
+/// What the open question asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// Multiple choice with a right answer and points.
+    Quiz,
+    /// Multiple choice without a right answer.
+    Poll,
+    /// A short typed answer for a word cloud.
+    Words,
+}
+
 #[derive(Debug)]
 struct Player {
     id: String,
@@ -46,20 +63,23 @@ struct Player {
     last_correct: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Answer {
     choice: usize,
     ms: u64,
+    text: Option<String>,
 }
 
 #[derive(Debug)]
 struct Quiz {
     session: String,
     phase: Phase,
+    kind: Kind,
     number: u32,
     total: u32,
     text: String,
     choices: Vec<String>,
+    /// 0 means no time limit.
     limit_ms: u64,
     opened: Option<Instant>,
     correct: Option<usize>,
@@ -72,6 +92,7 @@ impl Quiz {
         Quiz {
             session: uuid::Uuid::new_v4().simple().to_string(),
             phase: Phase::Lobby,
+            kind: Kind::Quiz,
             number: 0,
             total: 0,
             text: String::new(),
@@ -108,27 +129,51 @@ impl Quiz {
         Ok((id, name))
     }
 
-    fn answer(&mut self, id: &str, number: u32, choice: usize, ms: u64) -> Result<(), &'static str> {
+    fn can_answer(&self, id: &str, number: u32, ms: u64) -> Result<(), &'static str> {
         if !self.players.iter().any(|p| p.id == id) {
-            return Err("Join the quiz again.");
+            return Err("Join again.");
         }
         if self.phase != Phase::Question || number != self.number {
             return Err("This question is closed.");
         }
-        if choice >= self.choices.len() {
-            return Err("Pick one of the answers.");
-        }
-        if ms > self.limit_ms + GRACE_MS {
+        if self.limit_ms > 0 && ms > self.limit_ms + GRACE_MS {
             return Err("Time is up.");
         }
         if self.answers.contains_key(id) {
             return Err("You already answered.");
         }
-        self.answers.insert(id.to_string(), Answer { choice, ms: ms.min(self.limit_ms) });
+        Ok(())
+    }
+
+    fn answer(&mut self, id: &str, number: u32, choice: usize, ms: u64) -> Result<(), &'static str> {
+        self.can_answer(id, number, ms)?;
+        if self.kind == Kind::Words {
+            return Err("Type your answer.");
+        }
+        if choice >= self.choices.len() {
+            return Err("Pick one of the answers.");
+        }
+        let ms = if self.limit_ms > 0 { ms.min(self.limit_ms) } else { ms };
+        self.answers.insert(id.to_string(), Answer { choice, ms, text: None });
+        Ok(())
+    }
+
+    fn answer_text(&mut self, id: &str, number: u32, raw: &str, ms: u64) -> Result<(), &'static str> {
+        self.can_answer(id, number, ms)?;
+        if self.kind != Kind::Words {
+            return Err("Pick one of the answers.");
+        }
+        let text = clean_words(raw).ok_or("Type your answer first.")?;
+        self.answers.insert(id.to_string(), Answer { choice: 0, ms, text: Some(text) });
         Ok(())
     }
 
     fn open_question(&mut self, number: u32, total: u32, text: String, choices: Vec<String>, limit_ms: u64) {
+        self.open(Kind::Quiz, number, total, text, choices, limit_ms);
+    }
+
+    fn open(&mut self, kind: Kind, number: u32, total: u32, text: String, choices: Vec<String>, limit_ms: u64) {
+        self.kind = kind;
         self.phase = Phase::Question;
         self.number = number;
         self.total = total;
@@ -140,8 +185,16 @@ impl Quiz {
         self.answers.clear();
     }
 
+    /// Ends a poll or word-cloud question: no right answer, no points.
+    fn close(&mut self) {
+        if self.phase == Phase::Question {
+            self.phase = Phase::Reveal;
+            self.correct = None;
+        }
+    }
+
     fn reveal(&mut self, correct: usize, max_points: i64) {
-        if self.phase != Phase::Question {
+        if self.phase != Phase::Question || self.kind != Kind::Quiz {
             return;
         }
         self.phase = Phase::Reveal;
@@ -180,16 +233,15 @@ impl Quiz {
             known: me.is_some(),
             name: me.map(|p| p.name.clone()).unwrap_or_default(),
             phase: self.phase,
+            kind: self.kind,
             number: self.number,
             total: self.total,
             text: if showing { self.text.clone() } else { String::new() },
             choices: if showing { self.choices.clone() } else { Vec::new() },
-            remaining_ms: if self.phase == Phase::Question {
-                self.limit_ms.saturating_sub(self.elapsed_ms())
-            } else {
-                0
-            },
-            my_choice: answer.map(|a| a.choice),
+            timed: self.limit_ms > 0,
+            remaining_ms: self.remaining_ms(),
+            my_choice: answer.filter(|a| a.text.is_none()).map(|a| a.choice),
+            my_text: answer.and_then(|a| a.text.clone()),
             correct: if self.phase == Phase::Reveal { self.correct } else { None },
             last_points: me.map(|p| p.last_points).unwrap_or(0),
             last_correct: me.and_then(|p| p.last_correct),
@@ -199,11 +251,25 @@ impl Quiz {
         }
     }
 
+    fn remaining_ms(&self) -> u64 {
+        if self.phase == Phase::Question && self.limit_ms > 0 {
+            self.limit_ms.saturating_sub(self.elapsed_ms())
+        } else {
+            0
+        }
+    }
+
     fn status(&self, info: &Running) -> LiveStatus {
         let mut counts = vec![0u32; self.choices.len()];
+        let mut texts = Vec::new();
         for a in self.answers.values() {
-            if let Some(c) = counts.get_mut(a.choice) {
-                *c += 1;
+            match &a.text {
+                Some(t) => texts.push(t.clone()),
+                None => {
+                    if let Some(c) = counts.get_mut(a.choice) {
+                        *c += 1;
+                    }
+                }
             }
         }
         LiveStatus {
@@ -211,14 +277,13 @@ impl Quiz {
             port: info.port,
             urls: info.urls.clone(),
             phase: self.phase,
+            kind: self.kind,
             number: self.number,
-            remaining_ms: if self.phase == Phase::Question {
-                self.limit_ms.saturating_sub(self.elapsed_ms())
-            } else {
-                0
-            },
+            timed: self.limit_ms > 0,
+            remaining_ms: self.remaining_ms(),
             answered: self.answers.len() as u32,
             counts,
+            texts,
             players: self
                 .players
                 .iter()
@@ -259,6 +324,21 @@ fn clean_name(raw: &str) -> Option<String> {
     (!cut.is_empty()).then_some(cut)
 }
 
+/// A typed word-cloud answer on one line: no control characters, single
+/// spaces, at most 40 characters.
+fn clean_words(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cut: String = cleaned.chars().take(MAX_WORDS).collect();
+    let cut = cut.trim().to_string();
+    (!cut.is_empty()).then_some(cut)
+}
+
 /// Adds " 2", " 3"… when the name is already taken.
 fn unique_name<'a>(name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
     let used = |n: &str| taken.clone().any(|t| t.eq_ignore_ascii_case(n));
@@ -277,12 +357,15 @@ struct PlayerView {
     known: bool,
     name: String,
     phase: Phase,
+    kind: Kind,
     number: u32,
     total: u32,
     text: String,
     choices: Vec<String>,
+    timed: bool,
     remaining_ms: u64,
     my_choice: Option<usize>,
+    my_text: Option<String>,
     correct: Option<usize>,
     last_points: i64,
     last_correct: Option<bool>,
@@ -307,10 +390,14 @@ pub struct LiveStatus {
     port: u16,
     urls: Vec<String>,
     phase: Phase,
+    kind: Kind,
     number: u32,
+    timed: bool,
     remaining_ms: u64,
     answered: u32,
     counts: Vec<u32>,
+    /// Typed answers of a word-cloud question, without names.
+    texts: Vec<String>,
     players: Vec<PlayerRow>,
 }
 
@@ -321,10 +408,13 @@ impl LiveStatus {
             port: 0,
             urls: Vec::new(),
             phase: Phase::Lobby,
+            kind: Kind::Quiz,
             number: 0,
+            timed: false,
             remaining_ms: 0,
             answered: 0,
             counts: Vec::new(),
+            texts: Vec::new(),
             players: Vec::new(),
         }
     }
@@ -416,13 +506,20 @@ async fn state(State(q): State<Shared>, Query(query): Query<StateQuery>) -> Resp
 struct AnswerBody {
     id: String,
     number: u32,
+    #[serde(default)]
     choice: usize,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 async fn answer(State(q): State<Shared>, Json(body): Json<AnswerBody>) -> Response {
     let mut quiz = lock(&q);
     let ms = quiz.elapsed_ms();
-    match quiz.answer(&body.id, body.number, body.choice, ms) {
+    let result = match &body.text {
+        Some(t) => quiz.answer_text(&body.id, body.number, t, ms),
+        None => quiz.answer(&body.id, body.number, body.choice, ms),
+    };
+    match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(msg) => (StatusCode::CONFLICT, msg).into_response(),
     }
@@ -522,6 +619,50 @@ pub fn live_quiz_question(
     Ok(current_status())
 }
 
+/// Opens a poll (`kind` "poll", 2 to 6 choices) or a word-cloud question
+/// (`kind` "words", no choices). `limit_secs` 0 means no time limit.
+#[tauri::command(root = "omniget_ipc")]
+pub fn live_poll_open(
+    number: u32,
+    text: String,
+    kind: String,
+    choices: Vec<String>,
+    limit_secs: u32,
+) -> Result<LiveStatus, String> {
+    let kind = match kind.as_str() {
+        "poll" => Kind::Poll,
+        "words" => Kind::Words,
+        _ => return Err("Unknown kind of poll.".into()),
+    };
+    if kind == Kind::Poll && !(2..=MAX_POLL_CHOICES).contains(&choices.len()) {
+        return Err("A poll needs 2 to 6 choices.".into());
+    }
+    let choices: Vec<String> = if kind == Kind::Words {
+        Vec::new()
+    } else {
+        choices.into_iter().map(|c| c.chars().take(160).collect()).collect()
+    };
+    let limit_ms = if limit_secs == 0 { 0 } else { u64::from(limit_secs.clamp(5, 600)) * 1000 };
+    {
+        let guard = live();
+        let run = guard.as_ref().ok_or("The room is not open.")?;
+        let text: String = text.chars().take(600).collect();
+        lock(&run.quiz).open(kind, number, 0, text, choices, limit_ms);
+    }
+    Ok(current_status())
+}
+
+/// Stops taking answers for the open poll or word-cloud question.
+#[tauri::command(root = "omniget_ipc")]
+pub fn live_poll_close() -> Result<LiveStatus, String> {
+    {
+        let guard = live();
+        let run = guard.as_ref().ok_or("The room is not open.")?;
+        lock(&run.quiz).close();
+    }
+    Ok(current_status())
+}
+
 #[tauri::command(root = "omniget_ipc")]
 pub fn live_quiz_reveal(correct: usize, max_points: i64) -> Result<LiveStatus, String> {
     {
@@ -616,6 +757,46 @@ mod tests {
         q.phase = Phase::Ended;
         assert!(q.view_for(&a).text.is_empty());
         assert!(q.join("Late").is_err());
+    }
+
+    #[test]
+    fn a_poll_counts_choices_without_points() {
+        let mut q = Quiz::new();
+        let (a, _) = q.join("Ana").unwrap();
+        let (b, _) = q.join("Ben").unwrap();
+        q.open(Kind::Poll, 1, 0, "Lunch?".into(), vec!["Rice".into(), "Noodles".into(), "Bread".into()], 0);
+        q.answer(&a, 1, 2, 999_999).unwrap();
+        assert!(q.answer_text(&b, 1, "rice", 0).is_err(), "a poll takes a choice");
+        q.answer(&b, 1, 2, 5).unwrap();
+        let v = q.view_for(&a);
+        assert_eq!((v.kind, v.timed, v.my_choice), (Kind::Poll, false, Some(2)));
+        q.reveal(0, 1000);
+        assert_eq!(q.phase, Phase::Question, "a poll has no right answer to reveal");
+        q.close();
+        assert_eq!(q.phase, Phase::Reveal);
+        assert_eq!(q.view_for(&a).score, 0);
+        assert_eq!(q.view_for(&a).correct, None);
+    }
+
+    #[test]
+    fn a_word_cloud_keeps_short_typed_answers() {
+        let mut q = Quiz::new();
+        let (a, _) = q.join("Ana").unwrap();
+        let (b, _) = q.join("Ben").unwrap();
+        let (c, _) = q.join("Cris").unwrap();
+        q.open(Kind::Words, 1, 0, "One word for today".into(), Vec::new(), 0);
+        q.answer_text(&a, 1, "  Fun\n\tlesson ", 0).unwrap();
+        assert!(q.answer(&b, 1, 0, 0).is_err(), "a word cloud takes text");
+        assert!(q.answer_text(&b, 1, "   ", 0).is_err());
+        q.answer_text(&b, 1, &"x".repeat(90), 0).unwrap();
+        assert!(q.answer_text(&a, 1, "again", 0).is_err(), "only the first answer counts");
+        let v = q.view_for(&a);
+        assert_eq!((v.my_text.as_deref(), v.my_choice), (Some("Fun lesson"), None));
+        let mut texts: Vec<String> = q.answers.values().filter_map(|x| x.text.clone()).collect();
+        texts.sort();
+        assert_eq!(texts[0], "Fun lesson");
+        assert_eq!(texts[1].chars().count(), 40);
+        assert!(q.view_for(&c).my_text.is_none());
     }
 
     #[test]

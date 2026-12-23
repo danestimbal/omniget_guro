@@ -45,7 +45,13 @@
     "class_points": "Puntos de clase",
     "class_points_desc": "Da puntos por participar y por el buen trabajo, con tabla de posiciones.",
     "live_quiz": "Quiz en vivo",
-    "live_quiz_desc": "Los alumnos responden en sus teléfonos por el Wi-Fi del aula, sin internet."
+    "live_quiz_desc": "Los alumnos responden en sus teléfonos por el Wi-Fi del aula, sin internet.",
+    "live_poll": "Encuesta en vivo",
+    "live_poll_desc": "Encuestas, boletos de salida y nubes de palabras respondidas en el teléfono por el Wi-Fi del aula.",
+    "flash_cards": "Tarjetas de repaso",
+    "flash_cards_desc": "Tarjetas grandes para operaciones, palabras frecuentes y vocabulario; las falladas vuelven.",
+    "dice": "Dados y moneda",
+    "dice_desc": "Dados grandes, lanzar monedas y un selector de números para juegos y turnos."
   },
   "error": {
     "cause": {

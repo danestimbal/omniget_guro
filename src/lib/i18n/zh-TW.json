@@ -45,7 +45,13 @@
     "class_points": "課堂積分",
     "class_points_desc": "為參與和優秀表現加分，並顯示排行榜。",
     "live_quiz": "現場答題",
-    "live_quiz_desc": "學生透過教室 Wi-Fi 用手機作答，不需要網際網路。"
+    "live_quiz_desc": "學生透過教室 Wi-Fi 用手機作答，不需要網際網路。",
+    "live_poll": "現場投票",
+    "live_poll_desc": "透過教室 Wi-Fi 用手機回答投票、課堂小結和文字雲。",
+    "flash_cards": "閃卡練習",
+    "flash_cards_desc": "用大卡片練習口算、常見字詞和詞彙，答錯的卡片會再出現。",
+    "dice": "骰子和硬幣",
+    "dice_desc": "大骰子、擲硬幣和隨機選號，用於數學遊戲和輪流。"
   },
   "error": {
     "cause": {

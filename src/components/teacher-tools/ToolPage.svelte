@@ -65,13 +65,15 @@
   :global(.tool-page .tool-card) {
     padding: var(--space-4);
   }
-  :global(.tool-page .row) {
+  :global(.tool-page .row),
+  :global(.presenter-body .row) {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
     align-items: center;
   }
-  :global(.tool-page .hint) {
+  :global(.tool-page .hint),
+  :global(.presenter-body .hint) {
     font-size: var(--text-sm);
     color: var(--text-dim);
     margin: 0;

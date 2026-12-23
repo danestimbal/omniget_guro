@@ -45,7 +45,13 @@
     "class_points": "Punti di classe",
     "class_points_desc": "Assegna punti per partecipazione e buon lavoro, con una classifica.",
     "live_quiz": "Quiz dal vivo",
-    "live_quiz_desc": "Gli alunni rispondono dal telefono tramite il Wi-Fi della classe, senza internet."
+    "live_quiz_desc": "Gli alunni rispondono dal telefono tramite il Wi-Fi della classe, senza internet.",
+    "live_poll": "Sondaggio dal vivo",
+    "live_poll_desc": "Sondaggi, biglietti d'uscita e nuvole di parole, con risposte dal telefono tramite il Wi-Fi della classe.",
+    "flash_cards": "Flashcard",
+    "flash_cards_desc": "Carte grandi per calcoli, parole frequenti e lessico; le carte sbagliate tornano.",
+    "dice": "Dadi e moneta",
+    "dice_desc": "Dadi grandi, testa o croce e un estrattore di numeri per giochi e turni."
   },
   "error": {
     "cause": {

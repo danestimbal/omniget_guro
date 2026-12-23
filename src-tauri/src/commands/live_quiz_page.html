@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="theme-color" content="#1d4ed8">
-<title>GuroHub Live Quiz</title>
+<title>GuroHub Live</title>
 <style>
   :root { --blue: #1d4ed8; --amber: #f59e0b; --ink: #0f172a; --dim: #64748b; --bg: #eef3ff; }
   * { box-sizing: border-box; }
@@ -49,7 +49,9 @@
   .choice:active { transform: translateY(2px); box-shadow: 0 2px 0 rgba(0,0,0,.18); }
   .choice .letter { flex: none; width: 40px; height: 40px; border-radius: 12px; background: rgba(255,255,255,.25); display: grid; place-items: center; font-size: 22px; }
   .choice .label { word-break: break-word; }
-  .c0 { background: #1d4ed8; } .c1 { background: #d97706; } .c2 { background: #0f766e; } .c3 { background: #be185d; }
+  .c0 { background: #1d4ed8; } .c1 { background: #d97706; } .c2 { background: #0f766e; } .c3 { background: #be185d; } .c4 { background: #7c3aed; } .c5 { background: #15803d; }
+  .choice.mine { outline: 5px solid var(--amber); opacity: 1; }
+  .sent { background: #fff; border-radius: 16px; padding: 16px; font-size: 22px; font-weight: 800; text-align: center; word-break: break-word; }
   .choice.dim { opacity: .35; }
   .choice.right { outline: 5px solid #22c55e; opacity: 1; }
   .card { background: #fff; border-radius: 20px; padding: 22px 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 6px 24px rgba(15,23,42,.08); }
@@ -61,7 +63,7 @@
 </style>
 </head>
 <body>
-<header><div class="brand">GuroHub <span>Live Quiz</span></div><div class="me" id="me"></div></header>
+<header><div class="brand">GuroHub <span id="kind">Live</span></div><div class="me" id="me"></div></header>
 <main id="app"><p>Loading…</p></main>
 <footer id="foot"></footer>
 <script>
@@ -71,6 +73,7 @@
   var app = document.getElementById("app");
   var meEl = document.getElementById("me");
   var foot = document.getElementById("foot");
+  var kindEl = document.getElementById("kind");
   var saved = null;
   try { saved = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { saved = null; }
   var me = saved && saved.id ? saved : null;
@@ -89,7 +92,7 @@
   function clear() { while (app.firstChild) app.removeChild(app.firstChild); }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(me)); } catch (e) {} }
   function forget() { me = null; try { localStorage.removeItem(KEY); } catch (e) {} }
-  var LETTERS = ["A", "B", "C", "D"];
+  var LETTERS = ["A", "B", "C", "D", "E", "F"];
   function ordinal(n) {
     var s = ["th", "st", "nd", "rd"], v = n % 100;
     return n + (s[(v - 20) % 10] || s[v] || s[0]);
@@ -109,7 +112,7 @@
     clear();
     meEl.textContent = "";
     app.appendChild(el("div", "big", "👋"));
-    app.appendChild(el("h1", null, "Join the quiz"));
+    app.appendChild(el("h1", null, "Join the class"));
     app.appendChild(el("p", null, "Type your name so your teacher knows who you are."));
     var input = el("input");
     input.maxLength = 24;
@@ -156,8 +159,11 @@
       var b = el("button", "choice c" + i);
       b.appendChild(el("span", "letter", LETTERS[i]));
       b.appendChild(el("span", "label", c));
-      if (v.phase === "reveal") {
+      if (v.phase === "reveal" && v.kind === "quiz") {
         if (i === v.correct) b.className += " right"; else b.className += " dim";
+        b.disabled = true;
+      } else if (v.phase === "reveal") {
+        b.className += i === v.my_choice ? " mine" : " dim";
         b.disabled = true;
       } else if (v.my_choice != null) {
         if (i !== v.my_choice) b.className += " dim";
@@ -185,22 +191,70 @@
     }).then(function () { sending = false; });
   }
 
+  function sendText(text) {
+    if (sending || !view) return;
+    sending = true;
+    var v = view;
+    request("POST", "/api/answer", { id: me.id, number: v.number, text: text }).then(function (r) {
+      if (!r.ok) return r.text().then(function (t) { throw new Error(t); });
+      v.my_text = text;
+      lastKey = "";
+      render(v);
+    }).catch(function (e) {
+      lastKey = "";
+      render(v, e.message);
+    }).then(function () { sending = false; });
+  }
+
+  function wordsBox(v, late) {
+    var box = el("div", "choices");
+    if (v.my_text != null) {
+      box.appendChild(el("div", "sent", v.my_text));
+      return box;
+    }
+    if (late || v.phase !== "question") return box;
+    var input = el("input");
+    input.maxLength = 40;
+    input.placeholder = "Your answer";
+    input.autocomplete = "off";
+    var btn = el("button", "primary", "Send");
+    function go() {
+      var t = input.value.trim();
+      if (!t) { input.focus(); return; }
+      sendText(t);
+    }
+    btn.onclick = go;
+    input.onkeydown = function (e) { if (e.key === "Enter") go(); };
+    box.appendChild(input);
+    box.appendChild(btn);
+    setTimeout(function () { input.focus(); }, 50);
+    return box;
+  }
+
   function timerText() {
     var s = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
     return String(s);
   }
 
   function render(v, message) {
-    var key = [v.phase, v.number, v.my_choice, v.correct, v.score, v.rank, v.players, message || ""].join("|");
+    var key = [v.phase, v.kind, v.number, v.my_choice, v.my_text, v.correct, v.score, v.rank, v.players, message || ""].join("|");
     if (key === lastKey) return;
     lastKey = key;
     clear();
     meEl.textContent = v.name;
+    var isQuiz = v.kind === "quiz";
+    kindEl.textContent = v.phase === "lobby" || v.phase === "ended" ? "Live" : isQuiz ? "Live Quiz" : "Live Poll";
     if (v.phase === "lobby") {
       app.appendChild(el("div", "big", "✅"));
       app.appendChild(el("h1", null, "You're in, " + v.name + "!"));
-      app.appendChild(el("p", null, "Look at the board. The quiz starts soon."));
+      app.appendChild(el("p", null, "Look at the board. It starts soon."));
       app.appendChild(el("p", null, v.players + (v.players === 1 ? " player" : " players") + " so far"));
+      return;
+    }
+    if (v.phase === "ended" && !isQuiz) {
+      app.appendChild(el("div", "big", "🙌"));
+      app.appendChild(el("h1", null, "All done!"));
+      app.appendChild(el("p", null, "Thank you for answering, " + v.name + "."));
       return;
     }
     if (v.phase === "ended") {
@@ -211,8 +265,8 @@
       return;
     }
     var head = el("div", "qhead");
-    head.appendChild(el("span", null, "Question " + v.number + (v.total ? " of " + v.total : "")));
-    if (v.phase === "question") {
+    head.appendChild(el("span", null, isQuiz ? "Question " + v.number + (v.total ? " of " + v.total : "") : v.kind === "words" ? "Type your answer" : "Poll"));
+    if (v.phase === "question" && v.timed) {
       var t = el("span", "timer", timerText());
       t.id = "timer";
       head.appendChild(t);
@@ -220,14 +274,24 @@
     app.appendChild(head);
     app.appendChild(el("div", "qtext", v.text));
     if (v.phase === "question") {
-      var late = deadline <= Date.now();
-      app.appendChild(choiceButtons(v, late ? null : answer));
-      if (v.my_choice != null) app.appendChild(el("p", null, "Answer sent! Wait for the others."));
+      var late = v.timed && deadline <= Date.now();
+      if (v.kind === "words") app.appendChild(wordsBox(v, late));
+      else app.appendChild(choiceButtons(v, late ? null : answer));
+      if (v.my_choice != null || v.my_text != null) app.appendChild(el("p", null, "Answer sent! Wait for the others."));
       else if (late) app.appendChild(el("p", null, "Time's up."));
       if (message) app.appendChild(el("div", "msg", message));
       return;
     }
     // Reveal
+    if (!isQuiz) {
+      var done = el("div", "card");
+      done.appendChild(el("h1", null, v.my_choice != null || v.my_text != null ? "Thanks! 🙌" : "This one is closed"));
+      done.appendChild(el("p", null, "Look at the board for everyone's answers."));
+      app.appendChild(done);
+      if (v.kind === "words") { if (v.my_text != null) app.appendChild(el("div", "sent", v.my_text)); }
+      else app.appendChild(choiceButtons(v, null));
+      return;
+    }
     var card = el("div", "card");
     if (v.last_correct === true) {
       card.appendChild(el("h1", "good", "Correct! +" + v.last_points));
@@ -257,7 +321,7 @@
         showJoin(wasKnown ? "Please join again." : "");
         return;
       }
-      if (v.phase === "question") {
+      if (v.phase === "question" && v.timed) {
         var d = Date.now() + v.remaining_ms;
         if (!view || view.number !== v.number || view.phase !== "question" || Math.abs(d - deadline) > 1500) deadline = d;
       }
@@ -273,7 +337,7 @@
     var t = document.getElementById("timer");
     if (t) {
       t.textContent = timerText();
-      if (deadline <= Date.now() && view && view.phase === "question" && view.my_choice == null) { lastKey = ""; render(view); }
+      if (deadline <= Date.now() && view && view.phase === "question" && view.timed && view.my_choice == null && view.my_text == null) { lastKey = ""; render(view); }
     }
   }, 250);
   setInterval(poll, 1000);
