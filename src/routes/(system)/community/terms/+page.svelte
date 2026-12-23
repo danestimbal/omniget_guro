@@ -5,6 +5,7 @@
     { title: "about.terms_title", body: "about.terms_text" },
     { title: "about.legal_title", body: "about.legal_text" },
     { title: "about.responsibility_title", body: "about.responsibility_text" },
+    { title: "about.privacy_title", body: "about.privacy_text" },
     { title: "about.mascot_title", body: "about.mascot_text" },
     { title: "about.license_title", body: "about.license_text" },
   ] as const;
@@ -23,9 +24,17 @@
       </section>
     {/each}
   </div>
+
+  <p class="terms-note">{$t("about.terms_note")}</p>
 </div>
 
 <style>
+  .terms-note {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+  }
+
   .terms-page {
     display: flex;
     flex-direction: column;

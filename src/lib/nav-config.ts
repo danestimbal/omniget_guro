@@ -20,7 +20,7 @@ export const CORE_NAV_ITEMS: NavItem[] = [
   { href: "/superpowers", labelKey: "nav.superpowers", icon: "superpowers", group: "app", order: 30, keywords: "tools ferramentas superpowers superpoderes extras whatsapp discord youtube instagram tiktok twitter x reddit pinterest github pdf cleaner" },
   { href: "/world", labelKey: "nav.world", icon: "world", group: "app", order: 35, keywords: "canvas world agents agentes terminal casa house mcp" },
   { href: "/settings", labelKey: "nav.settings", icon: "settings", group: "app", order: 40, keywords: "preferences options config configurações theme tema tonho cookies extension extensão speed velocidade subtitles legendas mcp language idioma" },
-  { href: "/community", labelKey: "nav.community", icon: "community", group: "app", order: 50, keywords: "community comunidade chat discord info about sobre version changelog project" },
+  { href: "/community", labelKey: "nav.community", icon: "community", group: "app", order: 50, keywords: "about sobre help feedback facebook version changelog whats new project terms privacy license gurohub" },
 ];
 
 const BEYOND_DOWNLOADS = new Set(["/study", "/superpowers", "/world"]);

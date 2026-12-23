@@ -4,6 +4,10 @@
     import { open } from "@tauri-apps/plugin-shell";
     import { BUILD_INFO } from "$lib/build-info";
 
+    const GUROHUB_URL = "https://gurohub.com";
+    const FACEBOOK_URL = "https://www.facebook.com/gurohub";
+    const UPSTREAM_URL = "https://github.com/tonhowtf/omniget";
+
     let version = $state("");
 
     $effect(() => {
@@ -16,23 +20,23 @@
             .join(" · ")
     );
 
-    const cards = [
-        { href: "/community", titleKey: "about.card_chat_title", descKey: "about.card_chat_desc", icon: "chat" },
-        { href: "/community/roadmap", titleKey: "about.card_roadmap_title", descKey: "about.card_roadmap_desc", icon: "roadmap" },
+    type Card = { titleKey: string; descKey: string; icon: string; href?: string; url?: string };
+    const cards: Card[] = [
+        { url: FACEBOOK_URL, titleKey: "about.card_feedback_title", descKey: "about.card_feedback_desc", icon: "feedback" },
         { href: "/community/changelog", titleKey: "about.card_changelog_title", descKey: "about.card_changelog_desc", icon: "changelog" },
         { href: "/community/project", titleKey: "about.card_project_title", descKey: "about.card_project_desc", icon: "project" },
         { href: "/community/terms", titleKey: "about.card_terms_title", descKey: "about.card_terms_desc", icon: "terms" },
-    ] as const;
+    ];
 
-    async function openAuthorGithub(e: Event) {
+    function openLink(e: Event, url: string) {
         e.preventDefault();
-        await open("https://github.com/tonhowtf");
+        void open(url);
     }
 </script>
 
 <div class="about-overview">
     <header class="surface-card about-hero">
-        <img src="/guro_ai.gif" alt="GuroHub" class="about-app-icon" width="68" height="68" draggable="false" />
+        <img src="/guro_ai.gif" alt="Guro_Ai" class="about-app-icon" width="68" height="68" draggable="false" />
         <div class="about-identity">
             <div class="about-name-row">
                 <h1>GuroHub</h1>
@@ -43,7 +47,8 @@
             <p class="about-tagline">{$t("about.tagline")}</p>
             <p class="about-desc">{$t("about.description")}</p>
             <div class="about-external">
-                <a href="https://www.facebook.com/gurohub" target="_blank" rel="noopener" class="btn btn-secondary btn-sm about-ext-link">Facebook</a>
+                <a href={GUROHUB_URL} onclick={(e) => openLink(e, GUROHUB_URL)} class="btn btn-primary btn-sm about-ext-link">{$t("about.visit_gurohub")}</a>
+                <a href={FACEBOOK_URL} onclick={(e) => openLink(e, FACEBOOK_URL)} class="btn btn-secondary btn-sm about-ext-link">Facebook</a>
             </div>
             {#if buildDetails}
                 <details class="about-technical"><summary>{$t("about.technical_details")}</summary><span class="about-build">{buildDetails}</span></details>
@@ -52,13 +57,15 @@
     </header>
 
     <div class="about-cards">
-        {#each cards as card}
-            <a href={card.href} class="about-card">
+        {#each cards as card (card.titleKey)}
+            <a
+                href={card.href ?? card.url}
+                class="about-card"
+                onclick={card.url ? (e) => openLink(e, card.url ?? "") : undefined}
+            >
                 <span class="about-card-icon" aria-hidden="true">
-                    {#if card.icon === "chat"}
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                    {:else if card.icon === "roadmap"}
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="12" rx="1"/><rect x="17" y="3" width="4" height="8" rx="1"/></svg>
+                    {#if card.icon === "feedback"}
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
                     {:else if card.icon === "changelog"}
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                     {:else if card.icon === "project"}
@@ -71,15 +78,15 @@
                     <span class="about-card-title">{$t(card.titleKey)}</span>
                     <span class="about-card-desc">{$t(card.descKey)}</span>
                 </span>
-                <span class="about-card-chevron" aria-hidden="true">›</span>
+                <span class="about-card-chevron" aria-hidden="true">{card.url ? "↗" : "›"}</span>
             </a>
         {/each}
     </div>
 
     <footer class="about-footer">
         <p class="about-credit">{$t("about.credit")}</p>
-        <a href="https://github.com/tonhowtf" class="about-watermark" onclick={openAuthorGithub} title="@tonhowtf">
-            @tonhowtf
+        <a href={UPSTREAM_URL} class="about-watermark" onclick={(e) => openLink(e, UPSTREAM_URL)}>
+            {$t("about.based_on")} OmniGet · GPL-3.0
         </a>
     </footer>
 </div>

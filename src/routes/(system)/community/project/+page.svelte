@@ -39,10 +39,11 @@
   <section class="surface-card section-card">
     <h2 class="section-title">{$t("about.features_title")}</h2>
     <ul class="features-grid">
+      <li>{$t("about.feature_teacher")}</li>
+      <li>{$t("about.feature_games")}</li>
       <li>{$t("about.feature_platforms")}</li>
-      <li>{$t("about.feature_progress")}</li>
+      <li>{$t("about.feature_offline")}</li>
       <li>{$t("about.feature_mascot")}</li>
-      <li>{$t("about.feature_themes")}</li>
       <li>{$t("about.feature_i18n_count", { count: $locales.length })}</li>
       <li>{$t("about.feature_tech")}</li>
     </ul>

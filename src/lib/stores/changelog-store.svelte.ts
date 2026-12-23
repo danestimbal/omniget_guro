@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { notesFor } from "$lib/gurohub-changelog";
 
 const STORAGE_KEY = "omniget_last_seen_version";
 const CHANGELOG_BODY_KEY = "omniget_pending_changelog";
@@ -72,20 +73,7 @@ export async function initChangelog(): Promise<void> {
 
 export async function fetchChangelog(): Promise<string> {
   if (changelogBody) return changelogBody;
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5_000);
-  try {
-    const res = await fetch("https://getomniget.com/update/latest.json", { signal: controller.signal });
-    if (!res.ok) return "";
-    const data = await res.json();
-    if (data?.version === currentVersion && typeof data.notes === "string" && data.notes) {
-      changelogBody = data.notes;
-      return data.notes;
-    }
-  } catch {
-  } finally {
-    clearTimeout(timeout);
-  }
-  return "";
+  // GuroHub keeps its own notes in the app instead of OmniGet's update server.
+  changelogBody = notesFor(currentVersion);
+  return changelogBody;
 }

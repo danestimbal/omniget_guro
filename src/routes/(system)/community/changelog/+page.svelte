@@ -2,13 +2,19 @@
   import { onMount } from "svelte";
   import { t } from "$lib/i18n";
   import { renderMarkdown } from "$lib/changelog-markdown";
+  import { allNotes } from "$lib/gurohub-changelog";
   import {
     getChangelogBody,
     getCurrentVersion,
     fetchChangelog,
   } from "$lib/stores/changelog-store.svelte";
 
-  let body = $derived(getChangelogBody());
+  // Every GuroHub release, newest first; notes staged by an update come first.
+  let body = $derived.by(() => {
+    const staged = getChangelogBody();
+    const all = allNotes();
+    return staged && !all.includes(staged) ? `${staged}\n\n${all}` : all;
+  });
   let version = $derived(getCurrentVersion());
   let loading = $state(true);
   let failed = $state(false);
