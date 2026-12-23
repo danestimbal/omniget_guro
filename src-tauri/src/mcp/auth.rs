@@ -33,12 +33,12 @@ pub fn tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "auth_connection_status",
-            description: "Whether a login for ONE platform or host is configured in OmniGet, without any secret. Pass exactly one of `platform`, `host` or `requestId` (to poll an auth_connection_request). States: not_connected, unknown (configured, validity not verified; OmniGet has no stored proof that a session works), expired (every stored cookie is past its expiry). No cookie values, cookie names, account aliases or paths are returned, and there is no listing of every site with a login. Note `usedByExternalDownloads`: downloads started through this MCP server run in a confined worker that does not read local logins.",
+            description: "Whether a login for ONE platform or host is configured in GuroHub, without any secret. Pass exactly one of `platform`, `host` or `requestId` (to poll an auth_connection_request). States: not_connected, unknown (configured, validity not verified; GuroHub has no stored proof that a session works), expired (every stored cookie is past its expiry). No cookie values, cookie names, account aliases or paths are returned, and there is no listing of every site with a login. Note `usedByExternalDownloads`: downloads started through this MCP server run in a confined worker that does not read local logins.",
             input_schema: json!({"type":"object","properties":{"platform":platform,"host":host,"requestId":{"type":"string","minLength":1,"maxLength":64}},"required":[]}),
         },
         ToolDef {
             name: "auth_connection_request",
-            description: "Ask the person at the computer to connect a login for ONE platform or host inside OmniGet. Creates a pending request shown in the desktop app (and a system notification); the person opens the login settings there and marks it done or denies it. Returns a requestId: poll it with auth_connection_status {requestId}. Pending requests expire after 15 minutes; at most 5 pending per client; an equal pending request is reused. This never logs in automatically, never returns credentials and never exposes a local URL. `reason` is shown to the person as a message from this client (max 200 chars).",
+            description: "Ask the person at the computer to connect a login for ONE platform or host inside GuroHub. Creates a pending request shown in the desktop app (and a system notification); the person opens the login settings there and marks it done or denies it. Returns a requestId: poll it with auth_connection_status {requestId}. Pending requests expire after 15 minutes; at most 5 pending per client; an equal pending request is reused. This never logs in automatically, never returns credentials and never exposes a local URL. `reason` is shown to the person as a message from this client (max 200 chars).",
             input_schema: json!({"type":"object","properties":{"platform":platform,"host":host,"reason":{"type":"string","minLength":1,"maxLength":400},"idempotencyKey":{"type":"string","minLength":1,"maxLength":100}},"required":["reason","idempotencyKey"]}),
         },
     ]
@@ -241,7 +241,7 @@ pub fn status_for(
         "accounts": accounts,
         "lastVerifiedAt": null,
         "usedByExternalDownloads": false,
-        "note": "Validity is not verified by OmniGet; unknown is not a working session. Downloads started through this MCP server run in a confined worker that does not use local logins; a login configured here applies to downloads started in the OmniGet app.",
+        "note": "Validity is not verified by GuroHub; unknown is not a working session. Downloads started through this MCP server run in a confined worker that does not use local logins; a login configured here applies to downloads started in the GuroHub app.",
     })
 }
 
@@ -513,7 +513,7 @@ pub async fn call(
             value["deduplicated"] = json!(deduplicated);
             value["requiresLocalInteraction"] = json!(true);
             value["nextPollAfterMs"] = json!(5000);
-            value["localAction"] = json!("The person resolves this in OmniGet (Settings > Cookies). Poll auth_connection_status with requestId.");
+            value["localAction"] = json!("The person resolves this in GuroHub (Settings > Cookies). Poll auth_connection_status with requestId.");
             policy::finish(p, name, key, &value)?;
             Ok(value)
         }
@@ -532,9 +532,9 @@ fn notify(app: &tauri::AppHandle, p: &Principal, r: &Request) {
     let _ = app
         .notification()
         .builder()
-        .title("OmniGet")
+        .title("GuroHub")
         .body(format!(
-            "{} asks you to connect {} in OmniGet.",
+            "{} asks you to connect {} in GuroHub.",
             p.name.chars().take(80).collect::<String>(),
             what
         ))

@@ -2284,7 +2284,7 @@ impl Jobs {
             .app
             .notification()
             .builder()
-            .title(format!("OmniGet · {}", t.name))
+            .title(format!("GuroHub · {}", t.name))
             .body(if text.is_empty() {
                 "(empty)".to_string()
             } else {

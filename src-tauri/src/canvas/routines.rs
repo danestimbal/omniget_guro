@@ -132,7 +132,7 @@ pub fn notify(
     source: &str,
     system: bool,
 ) {
-    crate::mcp::canvas_ui::record_notification(source, name.unwrap_or("OmniGet"), message, system);
+    crate::mcp::canvas_ui::record_notification(source, name.unwrap_or("GuroHub"), message, system);
     let Some(app) = app() else { return };
     let _ = app.emit(
         EVENT_NOTIFY,
@@ -143,7 +143,7 @@ pub fn notify(
         let _ = app
             .notification()
             .builder()
-            .title(name.unwrap_or("OmniGet"))
+            .title(name.unwrap_or("GuroHub"))
             .body(message)
             .show();
     }

@@ -187,7 +187,7 @@ fn instructions(app: &AppHandle, client: Option<&str>) -> Response {
     let text = match client.and_then(connectable) {
         Some(t) => instructions_for(port, &t.id, &t.name),
         None => format!(
-            "# Connect to OmniGet\n\nOmniGet is open on this computer. Find the id of the AI tool you are in this \
+            "# Connect to GuroHub\n\nGuroHub is open on this computer. Find the id of the AI tool you are in this \
              list, then get your steps with `curl -s \"http://127.0.0.1:{port}/connect?client=<id>\"`.\n\n{}\n",
             ak::targets::all_targets()
                 .iter()
@@ -209,12 +209,12 @@ fn instructions(app: &AppHandle, client: Option<&str>) -> Response {
 
 pub fn instructions_for(port: u16, id: &str, name: &str) -> String {
     format!(
-        r#"# Connect {name} to OmniGet
+        r#"# Connect {name} to GuroHub
 
-OmniGet is open on this computer. Connecting gives {name} OmniGet's MCP tools: downloads,
+GuroHub is open on this computer. Connecting gives {name} GuroHub's MCP tools: downloads,
 the person's AI agents as background jobs, missions and companies of agents, and, when the
 person ticks it, the Global Downloader (its browser, site connectors and whole-site downloads).
-The person allows the connection in the OmniGet window. Any access token goes from OmniGet straight into {name}'s
+The person allows the connection in the GuroHub window. Any access token goes from GuroHub straight into {name}'s
 own config file and never through this chat, so do not look for it.
 
 1. Ask for access. Run this from the folder the person is working in (their agents may work there):
@@ -224,12 +224,12 @@ own config file and never through this chat, so do not look for it.
    On Windows PowerShell: curl.exe -s -X POST "http://127.0.0.1:{port}/v1/connect?client={id}" --data-urlencode "workspace=$($PWD.Path)"
 
    Add `--data-urlencode "browser=1"` when the person wants you to download from websites, courses
-   or anything behind a login, or to write a connector: OmniGet then offers the Global Downloader too.
+   or anything behind a login, or to write a connector: GuroHub then offers the Global Downloader too.
 
    The answer is JSON with `code` and `wait_url`.
 2. Run `curl -s "<wait_url>"`. It answers within 25 seconds. Run it again while `status` is `pending`
    (the request expires after 5 minutes). If it stays `pending`, tell the person, in their language:
-   "Click Allow in the OmniGet window. It shows the code <code>."
+   "Click Allow in the GuroHub window. It shows the code <code>."
 3. `approved`: tell the person what `message` says (which file changed and how to reload {name}).
    `denied`: stop and say so. `expired`: start again at step 1. `failed`: show `message`.
 "#
@@ -315,7 +315,7 @@ fn request(
             return refuse(
                 StatusCode::TOO_MANY_REQUESTS,
                 "TOO_MANY_REQUESTS",
-                "Other tools are waiting for an answer in OmniGet. Try again in a few minutes."
+                "Other tools are waiting for an answer in GuroHub. Try again in a few minutes."
                     .into(),
             );
         }
@@ -349,7 +349,7 @@ fn request(
             "client": req.client,
             "workspace": req.workspace,
             "wait_url": format!("http://127.0.0.1:{port}/v1/connect/{}?wait={MAX_WAIT_S}", req.id),
-            "message": format!("Tell the person to click Allow in the OmniGet window, which shows the code {}. Then poll wait_url while status is pending.", req.code),
+            "message": format!("Tell the person to click Allow in the GuroHub window, which shows the code {}. Then poll wait_url while status is pending.", req.code),
         })),
     )
         .into_response()
@@ -437,7 +437,7 @@ fn mcp_component(url: &str, token: &str) -> Result<Component, String> {
         ak::parse::parse_raw(ComponentKind::Mcp, "omniget.json", &files).map_err(String::from)?;
     c.id = "omniget:connect/mcp".into();
     c.name = "omniget".into();
-    c.description = "OmniGet on this computer: downloads, agents, jobs and missions.".into();
+    c.description = "GuroHub on this computer: downloads, agents, jobs and missions.".into();
     Ok(c)
 }
 
@@ -674,7 +674,7 @@ pub fn connect(
         let _ = crate::mcp::policy::revoke(&id);
     }
     let mut message = format!(
-        "{} is connected to OmniGet. Changed: {}. {}",
+        "{} is connected to GuroHub. Changed: {}. {}",
         target.name,
         if files.is_empty() {
             "nothing".to_string()
@@ -685,13 +685,13 @@ pub fn connect(
     );
     if !new_agents.is_empty() {
         message.push_str(&format!(
-            " Added to OmniGet as agents, on their terminal login: {}.",
+            " Added to GuroHub as agents, on their terminal login: {}.",
             new_agents.join(", ")
         ));
     }
     if agents && workspace.is_some() && bots.is_empty() {
         message.push_str(
-            " No AI agent is set up in OmniGet yet, so it cannot start agents; add one in OmniGet → LLM.",
+            " No AI agent is set up in GuroHub yet, so it cannot start agents; add one in GuroHub → LLM.",
         );
     } else if !agent_names.is_empty() {
         message.push_str(&format!(
@@ -715,18 +715,18 @@ pub fn skill_text() -> String {
     format!(
         r##"---
 name: {SKILL_NAME}
-description: Connect this AI tool to the OmniGet desktop app on this computer (downloads, the Global Downloader for courses and sites behind a login, site connectors, the person's AI agents as background jobs, missions) through OmniGet's local MCP server. Use when the person asks to connect, set up or configure OmniGet, to use OmniGet from here, or to download a course or a whole site with OmniGet when its tools are not available yet.
+description: Connect this AI tool to the GuroHub desktop app on this computer (downloads, the Global Downloader for courses and sites behind a login, site connectors, the person's AI agents as background jobs, missions) through GuroHub's local MCP server. Use when the person asks to connect, set up or configure GuroHub, to use GuroHub from here, or to download a course or a whole site with GuroHub when its tools are not available yet.
 ---
 
-# Connect to OmniGet
+# Connect to GuroHub
 
-1. Get the current steps from the OmniGet app on this computer. It listens on one of the
+1. Get the current steps from the GuroHub app on this computer. It listens on one of the
    ports 47720 to 47729; use the first answer that starts with `# Connect`:
 
    for p in 47720 47721 47722 47723 47724 47725 47726 47727 47728 47729; do r=$(curl -s -m 2 "http://127.0.0.1:$p/connect"); case "$r" in "# Connect"*) echo "$r"; break;; esac; done
 
    (Windows PowerShell: try `curl.exe -s "http://127.0.0.1:<port>/connect"` on each port.)
-   If no port answers that way, OmniGet is not open or is older than this feature: ask the
+   If no port answers that way, GuroHub is not open or is older than this feature: ask the
    person to open or update it (https://getomniget.com/download) and try again.
 2. Follow the steps it returns. If the person wants to download from websites, courses or
    anything behind a login, or to write a connector, ask for the Global Downloader too
@@ -806,7 +806,7 @@ pub async fn connect_answer(
         .cloned()
         .ok_or("ERR_CONNECT_GONE")?;
     if !allow {
-        set_answer(&id, Status::Denied, "The person said no in OmniGet.".into());
+        set_answer(&id, Status::Denied, "The person said no in GuroHub.".into());
         return Ok(json!({ "status": "denied" }));
     }
     let a = app.clone();
@@ -830,7 +830,7 @@ pub async fn connect_answer(
             set_answer(
                 &id,
                 Status::Failed,
-                format!("OmniGet could not write the connection: {e}"),
+                format!("GuroHub could not write the connection: {e}"),
             );
             Err(e)
         }
@@ -941,7 +941,7 @@ pub async fn connect_install_skill(targets: Vec<String>) -> Result<Value, String
 #[tauri::command(root = "omniget_ipc")]
 pub fn connect_prompt(app: AppHandle) -> String {
     format!(
-        "Connect to OmniGet: run curl -s \"http://127.0.0.1:{}/connect\" and follow the steps.",
+        "Connect to GuroHub: run curl -s \"http://127.0.0.1:{}/connect\" and follow the steps.",
         port(&app)
     )
 }

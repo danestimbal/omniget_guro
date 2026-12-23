@@ -89,10 +89,10 @@ fn english(key: &str) -> &'static str {
         "threshold_item" => "Orange at {{warn}}%, red at {{critical}}%",
         "open_claude" => "Open Claude Code in this account",
         "add_account" => "Add account…",
-        "open_app" => "Open OmniGet",
+        "open_app" => "Open GuroHub",
         "refresh" => "Refresh now",
         "hide" => "Hide this icon",
-        "tooltip" => "OmniGet usage",
+        "tooltip" => "GuroHub usage",
         "toggle" => "Usage icon in the menu bar",
         "default_login" => "Terminal login",
         "session" => "session",
@@ -529,7 +529,7 @@ pub(crate) fn show_panel(app: &AppHandle, rect: Option<Rect>) {
             PANEL_LABEL,
             WebviewUrl::App("/usage-panel".into()),
         ))
-        .title("OmniGet")
+        .title("GuroHub")
         .inner_size(PANEL_W, PANEL_H)
         .resizable(false)
         .decorations(false)
@@ -646,7 +646,7 @@ fn open_terminal(ring: Option<&str>, add: bool) -> Result<(), String> {
         let path = dir.join(format!("usage-tray-claude.{ext}"));
         let script = format!(
             "#!/bin/sh\n\
-             # Opened by OmniGet's usage icon.\n\
+             # Opened by GuroHub's usage icon.\n\
              export PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"\n\
              if ! command -v {bin} >/dev/null 2>&1; then\n\
              \x20 echo \"{bin}: not found in PATH\"; exec \"${{SHELL:-/bin/sh}}\" -l\n\

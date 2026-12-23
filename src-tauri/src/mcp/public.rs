@@ -71,7 +71,7 @@ impl Preset {
 
     fn describe(self) -> &'static str {
         match self {
-            Self::All => "everything OmniGet can do through MCP (apps, files, terminal, phone chats, Telegram, downloads)",
+            Self::All => "everything GuroHub can do through MCP (apps, files, terminal, phone chats, Telegram, downloads)",
             Self::Messages => "Phone chats and Telegram only: read chats, follow them live, send and schedule messages",
             Self::Read => "read only: it can look at chats, downloads and app state, but cannot send or change anything",
         }
@@ -266,10 +266,10 @@ fn prompt(p: &PromptInput<'_>) -> String {
                 .to_string()
         });
     let mut out = String::new();
-    out.push_str("Connect yourself to OmniGet, an app on my computer that you can control through MCP. Do the setup yourself and only ask me for what you cannot do.\n\n");
+    out.push_str("Connect yourself to GuroHub, an app on my computer that you can control through MCP. Do the setup yourself and only ask me for what you cannot do.\n\n");
     out.push_str("## Server\n");
     out.push_str(&format!(
-        "- Name: omniget\n- Transport: Streamable HTTP (MCP over HTTP POST, JSON-RPC)\n- URL: {}\n",
+        "- Name: gurohub\n- Transport: Streamable HTTP (MCP over HTTP POST, JSON-RPC)\n- URL: {}\n",
         p.url
     ));
     if p.remote {
@@ -281,7 +281,7 @@ fn prompt(p: &PromptInput<'_>) -> String {
     } else {
         out.push_str(&format!("- Header: Authorization: Bearer {}\n", p.token));
         out.push_str(
-            "- This address only works from programs running on the same computer as OmniGet.\n",
+            "- This address only works from programs running on the same computer as GuroHub.\n",
         );
     }
     out.push_str(&format!("- What you may do: {}.\n", p.preset.describe()));
@@ -299,21 +299,21 @@ fn prompt(p: &PromptInput<'_>) -> String {
         )
     };
     out.push_str(&format!(
-        "   - JSON config (mcpServers): {{\"mcpServers\": {{\"omniget\": {{\"type\": \"http\", \"url\": \"{}\"{header_json}}}}}}}\n",
+        "   - JSON config (mcpServers): {{\"mcpServers\": {{\"gurohub\": {{\"type\": \"http\", \"url\": \"{}\"{header_json}}}}}}}\n",
         p.url
     ));
     if p.remote {
         out.push_str(&format!(
-            "   - Claude Code: claude mcp add --transport http omniget {}\n",
+            "   - Claude Code: claude mcp add --transport http gurohub {}\n",
             p.url
         ));
         out.push_str(&format!(
-            "   - Codex (~/.codex/config.toml): [mcp_servers.omniget] url = \"{}\"\n",
+            "   - Codex (~/.codex/config.toml): [mcp_servers.gurohub] url = \"{}\"\n",
             p.url
         ));
     } else {
-        out.push_str(&format!("   - Claude Code: claude mcp add --transport http omniget {} --header \"Authorization: Bearer {}\"\n", p.url, p.token));
-        out.push_str(&format!("   - Codex (~/.codex/config.toml): [mcp_servers.omniget] url = \"{}\" and http_headers = {{ Authorization = \"Bearer {}\" }}\n", p.url, p.token));
+        out.push_str(&format!("   - Claude Code: claude mcp add --transport http gurohub {} --header \"Authorization: Bearer {}\"\n", p.url, p.token));
+        out.push_str(&format!("   - Codex (~/.codex/config.toml): [mcp_servers.gurohub] url = \"{}\" and http_headers = {{ Authorization = \"Bearer {}\" }}\n", p.url, p.token));
     }
     out.push_str("   - ChatGPT, Claude on the web and similar apps: add a custom connector or MCP server with this URL.\n");
     out.push_str("   After adding it, you may need to restart or reload so the tools show up.\n");
@@ -381,7 +381,7 @@ async fn handle(
         record_failure();
         return (
             StatusCode::UNAUTHORIZED,
-            "UNAUTHORIZED: this OmniGet address needs a valid, unexpired token. Ask the person to create a new access in OmniGet → Settings → AI & agents → Connect any AI.",
+            "UNAUTHORIZED: this GuroHub address needs a valid, unexpired token. Ask the person to create a new access in GuroHub → Settings → AI & agents → Connect any AI.",
         )
             .into_response();
     };
@@ -414,7 +414,7 @@ async fn not_streaming() -> Response {
 }
 
 async fn index() -> &'static str {
-    "OmniGet MCP. POST JSON-RPC to /mcp/<token> or /mcp with Authorization: Bearer <token>."
+    "GuroHub MCP. POST JSON-RPC to /mcp/<token> or /mcp with Authorization: Bearer <token>."
 }
 
 pub fn port() -> u16 {

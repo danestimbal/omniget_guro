@@ -1184,7 +1184,7 @@ pub(crate) fn health(negotiated: &str) -> Value {
         "machine": super::phonechat::machine(),
         "queue": "available",
         "remote": "disabled",
-        "server": {"name": "OmniGet", "version": env!("CARGO_PKG_VERSION")},
+        "server": {"name": "GuroHub", "version": env!("CARGO_PKG_VERSION")},
         "protocolVersion": negotiated,
         "supportedProtocolVersions": super::SUPPORTED_PROTOCOLS,
     })
