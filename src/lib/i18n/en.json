@@ -1,6 +1,6 @@
 {
   "teacher": {
-    "title": "Teacher",
+    "title": "GuroHub Online",
     "dashboard": "Dashboard",
     "desk": "My Desk",
     "back": "Back",
@@ -1182,7 +1182,7 @@
     "section_primary": "Main",
     "section_app": "App",
     "world": "Canvas",
-    "superpowers": "Tools",
+    "superpowers": "Offline Tools",
     "collapse_sidebar": "Collapse sidebar",
     "expand_sidebar": "Expand sidebar",
     "community": "About & community",

@@ -17,7 +17,7 @@ const MOCK_DICT: Record<string, string> = {
   "nav.home": "Home",
   "nav.downloads": "Downloads",
   "nav.global": "Courses & Sites",
-  "nav.superpowers": "Tools",
+  "nav.superpowers": "Offline Tools",
   "nav.world": "Canvas",
   "nav.settings": "Settings",
   "nav.community": "About & community",
