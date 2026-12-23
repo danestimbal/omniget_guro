@@ -41,7 +41,8 @@
   });
 </script>
 
-<div class="hero-row" class:hero-row--greeting={!!greeting}>
+<div class="hero-block">
+<div class="hero-row">
   <div class="home-hero" style:--hero-size="{size}px">
     <LoopMascot
       variant={art}
@@ -54,29 +55,31 @@
     <Confetti active={celebrate} />
   </div>
   {#if greeting}
-    <div class="hero-text">
-      <h2 class="hero-greeting" title={greeting}>{greeting}</h2>
-      <div class="hero-divider" aria-hidden="true"></div>
-    </div>
+    <h2 class="hero-greeting" title={greeting}>{greeting}</h2>
   {/if}
+</div>
+{#if greeting}
+  <div class="hero-divider" aria-hidden="true"></div>
+{/if}
 </div>
 
 <style>
-  .hero-row {
+  .hero-block {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
     gap: var(--space-3, 12px);
     width: 100%;
     min-width: 0;
   }
 
-  .hero-text {
-    flex: 1 1 auto;
-    min-width: 0;
+  .hero-row {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-4, 16px);
+    max-width: 100%;
+    min-width: 0;
   }
 
   .home-hero {
@@ -95,18 +98,19 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-size: var(--text-2xl);
-    line-height: var(--leading-2xl);
+    font-size: clamp(1.6rem, 1.1rem + 1.6vw, 2.25rem);
+    line-height: 1.15;
+    letter-spacing: -0.01em;
     font-weight: 700;
     color: var(--text);
-    text-align: start;
+    text-align: center;
   }
 
   .hero-divider {
     width: 100%;
-    height: 3px;
+    height: 4px;
     border-radius: 999px;
-    background: linear-gradient(90deg, var(--accent), var(--brand-amber, #D97706));
+    background: linear-gradient(90deg, #4ade50, #22d3ee, #3b82f6, #4f46e5, #d946ef);
   }
 
   @media (prefers-reduced-motion: reduce) {

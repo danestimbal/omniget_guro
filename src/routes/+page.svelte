@@ -1487,7 +1487,7 @@
       default: return "idle";
     }
   });
-  let heroSize = $derived(omniState.kind === "idle" && !success ? 64 : 56);
+  let heroSize = $derived(omniState.kind === "idle" && !success ? 68 : 56);
   let busy = $derived(omniState.kind === "detecting" || omniState.kind === "searching" || omniState.kind === "preparing");
   let busyLabel = $derived(
     omniState.kind === "detecting" ? ($t("omnibox.checking") as string)
