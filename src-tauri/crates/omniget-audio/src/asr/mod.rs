@@ -211,5 +211,51 @@ fn is_stock_hallucination(text: &str) -> bool {
         "продолжение следует",
         "субтитры сделал dimatorzok",
     ];
-    STOCK.contains(&t.as_str()) || t.split(' ').all(|w| w == "you")
+    STOCK.contains(&t.as_str())
+        || t.split(' ').all(|w| w == "you")
+        || is_chant(&t)
+        || is_phonetic(text)
+}
+
+/// Music and singing come out as one short sound over and over
+/// ("la la la la", "ʃən ʃən ʃən ʃən"). Four or more of the same short word, and
+/// nothing else, is not a caption.
+fn is_chant(normalized: &str) -> bool {
+    let words: Vec<&str> = normalized.split(' ').collect();
+    words.len() >= 4 && words[0].chars().count() <= 5 && words.iter().all(|w| *w == words[0])
+}
+
+/// Whisper sometimes writes music as phonetic symbols (ʃ, ɪ, ʊ, θ…). Those letters
+/// belong to the phonetic alphabet, not to any language's spelling, so a line with
+/// them is not speech. The few that some alphabets do use (ɛ ɔ ə ɖ ɣ ʋ ɓ ɗ, as in
+/// Azerbaijani or Ewe) are allowed.
+fn is_phonetic(text: &str) -> bool {
+    const SPELLING: &[char] = &['ɛ', 'ɔ', 'ə', 'ɖ', 'ɣ', 'ʋ', 'ɓ', 'ɗ'];
+    text.chars()
+        .any(|c| ('\u{0250}'..='\u{02AF}').contains(&c) && !SPELLING.contains(&c))
+}
+
+#[cfg(test)]
+mod hallucination_tests {
+    use super::is_stock_hallucination;
+
+    #[test]
+    fn music_as_phonetic_symbols_is_dropped() {
+        assert!(is_stock_hallucination("ʃən ʃən ʃən ʃən"));
+        assert!(is_stock_hallucination(" ʃɪn ðə"));
+    }
+
+    #[test]
+    fn a_repeated_short_sound_is_dropped() {
+        assert!(is_stock_hallucination("La la la la la."));
+        assert!(is_stock_hallucination("na na na na"));
+    }
+
+    #[test]
+    fn real_lines_are_kept() {
+        assert!(!is_stock_hallucination("Magandang umaga sa inyong lahat."));
+        assert!(!is_stock_hallucination("No, no, no."));
+        assert!(!is_stock_hallucination("Mən Azərbaycan dilində danışıram."));
+        assert!(!is_stock_hallucination("Ɛyɛ adeɛ pa."));
+    }
 }
