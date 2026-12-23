@@ -42,6 +42,7 @@ pub mod peer;
 pub mod pet;
 pub mod teacher_tools;
 pub mod live_quiz;
+pub mod reading_check;
 pub mod plugins;
 pub mod photos;
 pub mod post_text;

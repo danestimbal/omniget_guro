@@ -633,6 +633,8 @@ pub(crate) fn invoke_handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + '
         commands::teacher_tools::screen_pen_set_drawing,
         commands::teacher_tools::screen_pen_close,
         commands::teacher_tools::screen_pen_state,
+        commands::reading_check::reading_asr_status,
+        commands::reading_check::reading_transcribe,
         commands::live_quiz::live_quiz_start,
         commands::live_quiz::live_quiz_status,
         commands::live_quiz::live_quiz_question,

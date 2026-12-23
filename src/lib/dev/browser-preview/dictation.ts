@@ -268,6 +268,16 @@ export const dictationFixtures: Record<string, (args: Args) => unknown> = {
   dictation_preview: ({ text, settings: s }) => postprocess(String(text ?? ""), s as Json),
   dictation_open_privacy: () => null,
   dictation_install_model: install,
+  // Reading Check: a canned reading of the first sample passage, with a skipped
+  // word, a changed word, a repeat and an early stop, so the suggestions show.
+  reading_asr_status: () => ({ ready: true, model: "whisper-small", model_bytes: 250_000_000, runtime_installed: true, available: true }),
+  reading_transcribe: async () => {
+    await sleep(900);
+    return {
+      text: "May bagong bag si Lito. Kulay asul ito at may larawan ng eroplano eroplano. Dinala niya sa paaralan. Ipinakita niya ito sa kanyang mga kaibigan. Natuwa ang lahat.",
+      lang: "tl",
+    };
+  },
 };
 
 export function dictationDialog(_options: Record<string, unknown> | undefined): unknown {

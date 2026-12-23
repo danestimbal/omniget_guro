@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { page } from "$app/state";
   import ToolPage from "#components/teacher-tools/ToolPage.svelte";
   import Presenter from "#components/teacher-tools/Presenter.svelte";
   import PaperPicker from "#components/teacher-tools/PaperPicker.svelte";
@@ -15,10 +16,17 @@
   import { playTick, playWin } from "$lib/teacher-tools/sound";
 
   const KEY = "gurohub.teacher.flash.v1";
-  type Source = "math" | "words" | "bank" | "mine";
+  type Source = "math" | "words" | "bank" | "mine" | "practice";
   type Item = FlashCard & { id: number };
 
-  let source = $state<Source>("math");
+  // Reading Check sends a learner's missed words here as a separate "Hard words"
+  // deck, so the teacher's own saved cards are left alone.
+  const practiceWords = (page.url.searchParams.get("practice") ?? "")
+    .split("\n")
+    .map((w) => w.trim())
+    .filter(Boolean);
+  const practiceTitle = page.url.searchParams.get("title") || "Hard words";
+  let source = $state<Source>(practiceWords.length ? "practice" : "math");
   let op = $state<MathOp>("+");
   let from = $state(0);
   let to = $state(10);
@@ -75,6 +83,7 @@
     }
     if (source === "words") return (SIGHT_WORDS.find((w) => w.id === wordList)?.words ?? []).map((w) => ({ front: w, back: "" }));
     if (source === "bank") return questionBank.questions.map((q) => ({ front: q.q, back: answerText(q) }));
+    if (source === "practice") return practiceWords.map((w) => ({ front: w, back: "" }));
     return parseCards(mine);
   });
   let title = $derived(
@@ -84,7 +93,9 @@
         ? (SIGHT_WORDS.find((w) => w.id === wordList)?.label ?? "Sight words")
         : source === "bank"
           ? questionBank.active.title
-          : "My cards",
+          : source === "practice"
+            ? practiceTitle
+            : "My cards",
   );
   let card = $derived(queue[0] ?? null);
   /** The card count to show in the list: All when the deck is not bigger than the choice. */
@@ -244,7 +255,7 @@
   {#if step === "setup"}
     <div class="surface-card tool-card stack">
       <div class="seg" role="tablist" aria-label="Cards">
-        {#each [["math", "Math facts"], ["words", "Sight words"], ["bank", "Question Bank"], ["mine", "My cards"]] as [id, label] (id)}
+        {#each [["math", "Math facts"], ["words", "Sight words"], ["bank", "Question Bank"], ["mine", "My cards"], ...(practiceWords.length ? [["practice", "Hard words"]] : [])] as [id, label] (id)}
           <button type="button" role="tab" aria-selected={source === id} class:on={source === id} onclick={() => (source = id as Source)}>{label}</button>
         {/each}
       </div>
@@ -271,6 +282,8 @@
         <p class="hint">For your own word list (Filipino words, spelling words, vocabulary), use <em>My cards</em>.</p>
       {:else if source === "bank"}
         <QuestionSetPicker note="The question is the front of the card; the right answer is the back." />
+      {:else if source === "practice"}
+        <p class="hint">{practiceTitle}: {practiceWords.length} {practiceWords.length === 1 ? "word" : "words"} from Reading Check. {practiceWords.join(", ")}</p>
       {:else}
         <label class="field">One card per line. Put the answer after a <kbd>|</kbd> (or leave it out for word cards).
           <textarea class="input" rows="8" bind:value={mine} placeholder={"bahay | house\naso | dog\nThe capital of the Philippines | Manila\nthe\nand"}></textarea>
