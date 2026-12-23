@@ -34,10 +34,10 @@ const SOURCES = {
 };
 
 let history: Entry[] = [
-  { id: "h1", kind: "recording", path: `${DIR}/OmniGet Capture 2026-11-04 16-20-11.mp4`, created_at: Date.now() - 86_400_000, duration: 312.4, size_bytes: 184_000_000, source: null, exists: true },
-  { id: "h2", kind: "export", path: `${DIR}/OmniGet Capture 2026-11-04 16-20-11 (cut).mp4`, created_at: Date.now() - 80_000_000, duration: 95.2, size_bytes: 56_200_000, source: `${DIR}/OmniGet Capture 2026-11-04 16-20-11.mp4`, exists: true },
+  { id: "h1", kind: "recording", path: `${DIR}/GuroHub Capture 2026-11-04 16-20-11.mp4`, created_at: Date.now() - 86_400_000, duration: 312.4, size_bytes: 184_000_000, source: null, exists: true },
+  { id: "h2", kind: "export", path: `${DIR}/GuroHub Capture 2026-11-04 16-20-11 (cut).mp4`, created_at: Date.now() - 80_000_000, duration: 95.2, size_bytes: 56_200_000, source: `${DIR}/GuroHub Capture 2026-11-04 16-20-11.mp4`, exists: true },
   { id: "h3", kind: "snapshot", path: `${DIR}/demo talk [01m12s300].png`, created_at: Date.now() - 70_000_000, duration: null, size_bytes: 2_400_000, source: `${DIR}/demo talk.mp4`, exists: true },
-  { id: "h4", kind: "recording", path: `${DIR}/Old/OmniGet Capture 2026-10-30 09-02-45.mov`, created_at: Date.now() - 6 * 86_400_000, duration: 61, size_bytes: 40_000_000, source: null, exists: false },
+  { id: "h4", kind: "recording", path: `${DIR}/Old/GuroHub Capture 2026-10-30 09-02-45.mov`, created_at: Date.now() - 6 * 86_400_000, duration: 61, size_bytes: 40_000_000, source: null, exists: false },
 ];
 
 let active: { id: string; path: string; started_at: number } | null = null;
@@ -102,7 +102,7 @@ export const captureFixtures: Record<string, (args: Args) => unknown> = {
     if (o.screen === "3") {
       throw new Error("CAPTURE_PERMISSION_SCREEN: [in#0 @ 0x9a] Error opening input: Input/output error Error opening input file 3:1.");
     }
-    const path = `${o.out_dir ?? "/preview/Downloads"}/OmniGet Capture ${stamp(new Date())}.${o.container}`;
+    const path = `${o.out_dir ?? "/preview/Downloads"}/GuroHub Capture ${stamp(new Date())}.${o.container}`;
     active = { id: `r${Date.now()}`, path, started_at: Date.now() };
     return active;
   },

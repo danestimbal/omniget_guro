@@ -62,14 +62,14 @@ pub fn default_download_dir() -> String {
     }
     if let Ok(Some(first)) = db::roots().map(|r| r.into_iter().next()) {
         return PathBuf::from(first)
-            .join("OmniGet")
+            .join("GuroHub")
             .to_string_lossy()
             .to_string();
     }
     dirs::document_dir()
         .or_else(dirs::home_dir)
-        .map(|d| d.join("OmniGet Books"))
-        .unwrap_or_else(|| PathBuf::from("OmniGet Books"))
+        .map(|d| d.join("GuroHub Books"))
+        .unwrap_or_else(|| PathBuf::from("GuroHub Books"))
         .to_string_lossy()
         .to_string()
 }

@@ -191,7 +191,7 @@ pub fn convert_file(input: &Path, from: &str, output: &Path, to: &str) -> Result
             "md" => epub_writer::markdown_chapters(&read_text(input)?, &title),
             "html" => vec![epub_writer::html_chapter(&read_text(input)?, &title)],
             "txt" => epub_writer::text_chapters(&read_text(input)?, &title),
-            _ => return Err(format!("OmniGet can't turn {from} into EPUB by itself.")),
+            _ => return Err(format!("GuroHub can't turn {from} into EPUB by itself.")),
         };
         let meta = EpubMeta {
             title,
@@ -208,7 +208,7 @@ pub fn convert_file(input: &Path, from: &str, output: &Path, to: &str) -> Result
         ("html", "txt") => html_to_txt(&read_text(input)?),
         ("txt", "md") => txt_to_md(&read_text(input)?),
         ("txt", "html") => txt_to_html(&read_text(input)?, &title),
-        _ => return Err(format!("OmniGet can't convert {from} to {to} by itself.")),
+        _ => return Err(format!("GuroHub can't convert {from} to {to} by itself.")),
     };
     std::fs::write(output, text).map_err(|e| format!("Could not write the output: {e}."))
 }

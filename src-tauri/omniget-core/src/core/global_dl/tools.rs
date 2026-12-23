@@ -492,7 +492,7 @@ pub fn default_out_dir() -> PathBuf {
     dirs::download_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(std::env::temp_dir)
-        .join("OmniGet")
+        .join("GuroHub")
 }
 
 pub fn tree_for_sniffed(id: u64) -> Result<Node, String> {

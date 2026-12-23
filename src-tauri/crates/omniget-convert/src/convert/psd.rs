@@ -25,7 +25,7 @@ pub fn open(bytes: &[u8]) -> Result<PsdFile, String> {
         .map_err(|e| format!("This Photoshop file could not be read: {e}."))?;
     super::image::check_pixels(file.header.width, file.header.height)?;
     if file.header.color_mode == ColorMode::Lab {
-        return Err("This Photoshop file uses Lab color, which OmniGet can't read. In Photoshop, choose Image > Mode > RGB Color and save it again.".into());
+        return Err("This Photoshop file uses Lab color, which GuroHub can't read. In Photoshop, choose Image > Mode > RGB Color and save it again.".into());
     }
     Ok(file)
 }
@@ -152,7 +152,7 @@ fn unsupported(rec: &LayerRecord) -> bool {
 }
 
 fn needs_compatibility() -> String {
-    "This Photoshop file was saved without “Maximize Compatibility” and uses blend modes, effects or adjustment layers that OmniGet can't combine. In Photoshop, turn on Maximize Compatibility (Settings > File Handling) and save again, or convert it to PNG layers.".into()
+    "This Photoshop file was saved without “Maximize Compatibility” and uses blend modes, effects or adjustment layers that GuroHub can't combine. In Photoshop, turn on Maximize Compatibility (Settings > File Handling) and save again, or convert it to PNG layers.".into()
 }
 
 fn draw(file: &PsdFile, nodes: &[LayerNode], canvas: &mut RgbaImage) -> Result<(), String> {

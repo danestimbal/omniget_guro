@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 pub fn recording_name(stamp: &chrono::NaiveDateTime, ext: &str) -> String {
     format!(
-        "OmniGet Capture {}.{ext}",
+        "GuroHub Capture {}.{ext}",
         stamp.format("%Y-%m-%d %H-%M-%S")
     )
 }
@@ -91,7 +91,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             recording_name(&stamp, "mp4"),
-            "OmniGet Capture 2026-11-05 14-03-09.mp4"
+            "GuroHub Capture 2026-11-05 14-03-09.mp4"
         );
     }
 

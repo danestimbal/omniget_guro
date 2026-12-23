@@ -49,7 +49,7 @@ impl ExportOutcome {
 pub fn validate(options: &ExportOptions) -> Result<(), String> {
     if !EXPORT_FORMATS.contains(&options.format.as_str()) {
         return Err(format!(
-            "OmniGet can't export photos as {}.",
+            "GuroHub can't export photos as {}.",
             options.format
         ));
     }
@@ -127,7 +127,7 @@ pub fn render_safely(
         render(input, format, edits, options)
     }))
     .unwrap_or_else(|_| {
-        Err("This photo could not be exported. It may be damaged or use a variant OmniGet can't open yet.".to_string())
+        Err("This photo could not be exported. It may be damaged or use a variant GuroHub can't open yet.".to_string())
     })
 }
 

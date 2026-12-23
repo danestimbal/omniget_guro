@@ -6,7 +6,7 @@ type Edits = { exposure: number; contrast: number; saturation: number; temperatu
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const at = (y: number, m: number, d: number, h = 12) => Date.UTC(y, m - 1, d, h) / 1000;
 
-let folders = ["/preview/Downloads/OmniGet", "/preview/Pictures"];
+let folders = ["/preview/Downloads/GuroHub", "/preview/Pictures"];
 let chosen = false;
 const edits = new Map<string, Edits>();
 const cancelled = new Set<string>();
@@ -20,9 +20,9 @@ const SEEDS: [string, number, number, number, number | null, string][] = [
   ["/preview/Pictures/Family/birthday.jpg", 2048, 1536, 1_200_000, at(2026, 8, 3, 20), "#c84a7b"],
   ["/preview/Pictures/Family/birthday (1).jpg", 2048, 1536, 1_200_000, at(2026, 8, 3, 20), "#c84a7b"],
   ["/preview/Pictures/Family/cake.png", 1600, 1200, 3_900_000, at(2026, 8, 3, 21), "#f2b33d"],
-  ["/preview/Downloads/OmniGet/wallpaper.webp", 3840, 2160, 980_000, null, "#7b5cff"],
-  ["/preview/Downloads/OmniGet/cover.jxl", 1400, 1400, 420_000, null, "#14907f"],
-  ["/preview/Downloads/OmniGet/mockup.psd", 2400, 1800, 18_000_000, null, "#555"],
+  ["/preview/Downloads/GuroHub/wallpaper.webp", 3840, 2160, 980_000, null, "#7b5cff"],
+  ["/preview/Downloads/GuroHub/cover.jxl", 1400, 1400, 420_000, null, "#14907f"],
+  ["/preview/Downloads/GuroHub/mockup.psd", 2400, 1800, 18_000_000, null, "#555"],
 ];
 
 function art(color: string, w: number, h: number, e: Edits | null): string {

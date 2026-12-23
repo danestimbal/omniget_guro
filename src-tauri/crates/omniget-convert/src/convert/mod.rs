@@ -112,7 +112,7 @@ pub async fn inspect(path: &Path, tools: &ToolStatus) -> InspectResult {
         }
         None => {
             res.error =
-                Some("OmniGet doesn't recognize this file type. Check the file extension.".into());
+                Some("GuroHub doesn't recognize this file type. Check the file extension.".into());
         }
     }
     res
@@ -259,7 +259,7 @@ fn unavailable_error(from: &FormatInfo, to: &FormatInfo, tools: &ToolStatus) -> 
             from.label,
             to.label
         ),
-        None => format!("OmniGet can't convert {} to {}.", from.label, to.label),
+        None => format!("GuroHub can't convert {} to {}.", from.label, to.label),
     }
 }
 
@@ -324,13 +324,13 @@ async fn native_step(
             }
             Some(Category::Document) => document::convert_file(&input, from, &output, to),
             Some(Category::Cad) => cad::convert_file(&input, from, &output, to),
-            _ => Err(format!("OmniGet can't convert {from} to {to} by itself.")),
+            _ => Err(format!("GuroHub can't convert {from} to {to} by itself.")),
         }
     })
     .await
     .map_err(|e| {
         if e.is_panic() {
-            "This file could not be converted. It may be damaged or use a variant OmniGet can't read yet.".to_string()
+            "This file could not be converted. It may be damaged or use a variant GuroHub can't read yet.".to_string()
         } else {
             format!("The conversion stopped unexpectedly: {e}.")
         }
@@ -489,7 +489,7 @@ async fn run_inner(
         return ConvertOutcome::failed(
             input,
             None,
-            "OmniGet doesn't recognize this file type. Check the file extension.".into(),
+            "GuroHub doesn't recognize this file type. Check the file extension.".into(),
         );
     };
     if source.id == target_fmt.id {

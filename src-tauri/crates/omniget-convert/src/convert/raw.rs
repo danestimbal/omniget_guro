@@ -13,7 +13,7 @@ pub fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
     let bad = |e: rawler::RawlerError| format!("This camera RAW file could not be read: {e}.");
     let source = RawSource::new_from_slice(bytes);
     let decoder = rawler::get_decoder(&source)
-        .map_err(|e| format!("OmniGet doesn't support this camera's RAW files yet ({e})."))?;
+        .map_err(|e| format!("GuroHub doesn't support this camera's RAW files yet ({e})."))?;
     let raw = decoder
         .raw_image(&source, &RawDecodeParams::default(), false)
         .map_err(bad)?;

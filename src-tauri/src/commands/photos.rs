@@ -282,7 +282,7 @@ pub async fn photos_preview(path: String, edits: Edits) -> Result<Preview, Strin
             preview::render(Path::new(&path), &format, &edits)
         }))
         .unwrap_or_else(|_| {
-            Err("This photo could not be opened. It may be damaged or use a variant OmniGet can't open yet.".to_string())
+            Err("This photo could not be opened. It may be damaged or use a variant GuroHub can't open yet.".to_string())
         })
     })
     .await

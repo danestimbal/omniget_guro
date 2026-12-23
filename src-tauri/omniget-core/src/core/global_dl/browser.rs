@@ -111,7 +111,7 @@ pub fn downloads_dir() -> PathBuf {
             dirs::download_dir()
                 .or_else(dirs::home_dir)
                 .unwrap_or_else(std::env::temp_dir)
-                .join("OmniGet")
+                .join("GuroHub")
                 .join("Browser")
         });
     let _ = std::fs::create_dir_all(&d);

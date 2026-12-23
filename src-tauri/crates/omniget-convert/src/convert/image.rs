@@ -124,7 +124,7 @@ pub fn encode(img: DynamicImage, to: &str, opts: &ConvertOptions) -> Result<Vec<
             let rgba: RgbaImage = img.to_rgba8();
             rgba.write_to(&mut out, format).map_err(fail)?;
         }
-        other => return Err(format!("OmniGet can't write {other} images by itself.")),
+        other => return Err(format!("GuroHub can't write {other} images by itself.")),
     }
     Ok(out.into_inner())
 }

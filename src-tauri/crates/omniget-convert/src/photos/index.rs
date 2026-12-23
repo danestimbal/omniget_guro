@@ -142,7 +142,7 @@ fn process(lib: &Library, f: &Found) -> Entry {
         Ok(Err(e)) => entry.error = Some(e),
         Err(_) => {
             entry.error = Some(
-                "This photo could not be read. It may be damaged or use a variant OmniGet can't open yet."
+                "This photo could not be read. It may be damaged or use a variant GuroHub can't open yet."
                     .to_string(),
             )
         }

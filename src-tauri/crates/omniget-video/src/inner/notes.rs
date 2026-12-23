@@ -154,7 +154,7 @@ fn export_root() -> Result<PathBuf, String> {
     let base = dirs::download_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
         .ok_or("no Downloads folder")?;
-    let dir = base.join("OmniGet Notes");
+    let dir = base.join("GuroHub Notes");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }

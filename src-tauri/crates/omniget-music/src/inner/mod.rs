@@ -40,14 +40,14 @@ pub struct MusicStatus {
 fn default_download_dir() -> String {
     if let Ok(Some(first)) = db::roots().map(|r| r.into_iter().next()) {
         return PathBuf::from(first)
-            .join("OmniGet")
+            .join("GuroHub")
             .to_string_lossy()
             .to_string();
     }
     dirs::audio_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
-        .map(|d| d.join("OmniGet"))
-        .unwrap_or_else(|| PathBuf::from("OmniGet Music"))
+        .map(|d| d.join("GuroHub"))
+        .unwrap_or_else(|| PathBuf::from("GuroHub Music"))
         .to_string_lossy()
         .to_string()
 }

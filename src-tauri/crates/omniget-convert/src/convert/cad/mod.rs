@@ -58,7 +58,7 @@ pub fn read(path: &Path, from: &str) -> Result<CadDocument, String> {
         "dxf" => DxfReader::from_file(path)
             .and_then(|r| r.read())
             .map_err(bad),
-        other => Err(format!("OmniGet can't read {other} drawings.")),
+        other => Err(format!("GuroHub can't read {other} drawings.")),
     }?;
     if doc.entity_count() == 0 {
         return Err("This drawing is empty or could not be read.".into());
@@ -74,7 +74,7 @@ pub fn convert_in_process(input: &Path, from: &str, output: &Path, to: &str) -> 
             .map_err(|e| format!("Could not write the DXF file: {e}."))?,
         "svg" => render::to_svg(&draw::collect(&doc)?)?.into_bytes(),
         "pdf" => render::to_pdf(&draw::collect(&doc)?)?,
-        other => return Err(format!("OmniGet can't turn drawings into {other}.")),
+        other => return Err(format!("GuroHub can't turn drawings into {other}.")),
     };
     std::fs::write(output, bytes).map_err(|e| format!("Could not write the output: {e}."))
 }
