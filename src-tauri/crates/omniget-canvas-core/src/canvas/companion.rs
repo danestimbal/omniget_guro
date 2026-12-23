@@ -337,7 +337,7 @@ pub fn prompt(
         "This is a coding agent: the suggestions are short instructions to send it, focused on verification (review the change, run the tests, build, try it by hand) or on unblocking it."
     };
     let system = format!(
-        "You are Omni, a small companion that watches AI coding agents on a canvas while the user does something else. \
+        "You are Guro_Ai, a small companion that watches AI coding agents on a canvas while the user does something else. \
 Read the end of one agent's terminal and reply with ONE JSON object and nothing else: \
 {{\"summary\": string, \"suggestions\": [string, string, string], \"command\": string}}. \
 summary: one or two short sentences that name the agent ({name}) and say what happened; no markdown. \
@@ -856,7 +856,7 @@ pub async fn cli_generate(
     Ok((cli_label(agent).to_string(), text))
 }
 
-pub const OMNI_NOTES_TITLE: &str = "Omni Notes";
+pub const OMNI_NOTES_TITLE: &str = "Guro_Ai Notes";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskIntent {
@@ -998,7 +998,7 @@ pub fn ask_context(
 
 pub fn ask_prompt(question: &str, context: &str, lang: Option<&str>) -> (String, String) {
     let system = format!(
-        "You are Omni, the companion of a canvas of coding agents and terminals. \
+        "You are Guro_Ai, the companion of a canvas of coding agents and terminals. \
          Answer the user's question using only the canvas context given (terminal screens, states and notes). \
          Be short and concrete (at most 5 sentences). If the context does not say, answer that you cannot see it. \
          Write in {}. Reply with one JSON object: {{\"answer\": \"...\", \"sources\": [\"ids of the nodes you used\"]}}.",

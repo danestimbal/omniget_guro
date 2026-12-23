@@ -583,7 +583,8 @@ impl CanvasSettings {
 }
 
 fn default_world_enabled() -> bool {
-    true
+    // GuroHub: Canvas is for programmers, so it starts hidden.
+    false
 }
 
 impl Default for WorldSettings {

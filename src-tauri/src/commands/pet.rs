@@ -284,7 +284,7 @@ pub async fn pet_open(app: AppHandle) -> Result<serde_json::Value, String> {
         WINDOW_LABEL,
         WebviewUrl::App("/pet".into()),
     ))
-    .title("Omni")
+    .title("Guro_Ai")
     .inner_size(PET_W, PET_H)
     .resizable(false)
     .decorations(false)

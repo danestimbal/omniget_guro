@@ -179,7 +179,7 @@ pub fn toggle_window(app: &AppHandle, show: Option<bool>) -> Result<bool, String
         OMNI_WINDOW,
         WebviewUrl::App("/omni".into()),
     ))
-    .title("Omni")
+    .title("Guro_Ai")
     .inner_size(400.0, 600.0)
     .min_inner_size(320.0, 360.0)
     .resizable(true)
@@ -281,7 +281,7 @@ async fn produce(
     {
         let mut f = me().in_flight.lock().unwrap();
         if !f.insert(node.id.clone()) {
-            return Err("CANVAS_BUSY: Omni is already looking at this node".into());
+            return Err("CANVAS_BUSY: Guro_Ai is already looking at this node".into());
         }
     }
     let out = produce_inner(app, kind, worked_ms, ws, floor, node, terminal_id).await;

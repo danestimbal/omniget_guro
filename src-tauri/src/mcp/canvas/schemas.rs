@@ -194,7 +194,7 @@ pub fn floor_hooks() -> Value {
 pub fn companion_settings() -> Value {
     obj(
         json!({
-            "enabled": boolean("Omni on"), "minWorkSecs": {"type": "integer", "minimum": 5, "maximum": 3600, "description": "Seconds of work before a finished turn is summarized"},
+            "enabled": boolean("Guro_Ai on"), "minWorkSecs": {"type": "integer", "minimum": 5, "maximum": 3600, "description": "Seconds of work before a finished turn is summarized"},
             "modelMode": {"type": "string", "enum": ["auto", "local", "cheap", "heuristic"]}, "ollamaUrl": st("Ollama URL"),
             "ollamaModel": {"type": ["string", "null"], "description": "Pinned Ollama model"}, "cheapAgentId": {"type": ["string", "null"], "description": "Agent whose cheapest model is the fallback"},
             "petBalloon": boolean("Show summaries in the pet's balloon"), "onDone": boolean("Summarize finished turns"), "onBlocked": boolean("Tell when an agent needs you"),

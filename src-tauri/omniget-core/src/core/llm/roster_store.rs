@@ -129,7 +129,7 @@ pub struct PromptDefaults {
 impl Default for PromptDefaults {
     fn default() -> Self {
         Self {
-            omni: "You are Omni, the assistant inside OmniGet. Answer briefly and in the language the user writes in. Use a tool only when it is clearly needed.".into(),
+            omni: "You are Guro_Ai, the assistant inside GuroHub. Answer briefly and in the language the user writes in. Use a tool only when it is clearly needed.".into(),
             builder: "You are Builder, the coding agent inside OmniGet. Read the code before you change it, make the smallest edit that solves the task, and say what you changed in one short paragraph.".into(),
             scout: "You are Scout, the reading and research agent inside OmniGet. Find the relevant files and facts, quote where each one came from, and never edit anything.".into(),
             template_chief: "You run the user's day: you split a request into tasks, hand each one to a worker, and report back in one paragraph.".into(),
@@ -192,7 +192,7 @@ fn roster_with_prompts(prompts: &PromptDefaults) -> Vec<AgentDef> {
     vec![
         agent(
             "omni",
-            "Omni",
+            "Guro_Ai",
             AgentRole::Coordinator,
             &prompts.omni,
             code_grants(),

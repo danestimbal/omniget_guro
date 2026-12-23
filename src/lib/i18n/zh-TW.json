@@ -2960,10 +2960,10 @@
         "league_desc": "用戶端工具。需要開啟 League 用戶端。"
       },
       "pet": {
-        "title": "桌面上的 Loop",
-        "desc": "Loop 可以待在螢幕一角，在 GuroHub 視窗之外。",
-        "corner_off": "開啟 Loop 後才能選擇角落。",
-        "click_through_desc": "點擊會穿過 Loop 落到後面的視窗。",
+        "title": "桌面上的 Guro_Ai",
+        "desc": "Guro_Ai 可以待在螢幕一角，在 GuroHub 視窗之外。",
+        "corner_off": "開啟 Guro_Ai 後才能選擇角落。",
+        "click_through_desc": "點擊會穿過 Guro_Ai 落到後面的視窗。",
         "click_through_unsupported": "你的桌面不支援此功能。"
       },
       "rpc": {
@@ -3570,18 +3570,18 @@
     "sidebar_profile": "你的個人檔案"
   },
   "pet": {
-    "loading": "正在載入 Loop…",
+    "loading": "正在載入 Guro_Ai…",
     "error": {
-      "art": "無法載入 Loop 的圖像。"
+      "art": "無法載入 Guro_Ai 的圖像。"
     },
     "a11y": {
-      "canvas": "Loop，你的桌面夥伴"
+      "canvas": "Guro_Ai，你的桌面夥伴"
     },
     "menu": {
       "wave": "Say hi",
       "open_llm": "開啟中心",
       "corner": "Corner",
-      "hide": "隱藏 Loop"
+      "hide": "隱藏 Guro_Ai"
     },
     "corner": {
       "top-left": "左上角",
@@ -3589,15 +3589,15 @@
       "bottom-left": "左下角",
       "bottom-right": "右下角"
     },
-    "enable": "在桌面上顯示 Loop",
-    "click_through": "讓點按穿透 Loop",
-    "unsupported": "你的桌面無法顯示透明視窗，因此 Loop 會留在 GuroHub 內。",
+    "enable": "在桌面上顯示 Guro_Ai",
+    "click_through": "讓點按穿透 Guro_Ai",
+    "unsupported": "你的桌面無法顯示透明視窗，因此 Guro_Ai 會留在 GuroHub 內。",
     "ask": {
       "title": "要允許此工具嗎？",
       "allow": "Allow",
       "always": "Always",
       "deny": "Deny",
-      "hint": "按一下 Loop 來選擇"
+      "hint": "按一下 Guro_Ai 來選擇"
     }
   },
   "tray": {
@@ -7031,7 +7031,7 @@
       "partituras": "Partituras",
       "routines": "Routines",
       "roles": "Roles",
-      "companion": "Omni",
+      "companion": "Guro_Ai",
       "share": "分享與造訪",
       "help": {
         "escape": "Shift+Esc：離開聚焦的終端機並回到畫布（Esc 會傳給程式）",
@@ -7823,12 +7823,12 @@
       }
     },
     "companion": {
-      "title": "Omni",
+      "title": "Guro_Ai",
       "settings": "Settings",
       "close": "Close",
       "dismiss": "Dismiss",
       "enabled": "看顧代理程式",
-      "pet_balloon": "顯示在浮動的 Omni 上",
+      "pet_balloon": "顯示在浮動的 Guro_Ai 上",
       "kind": {
         "done": "Finished",
         "blocked": "需要你",
@@ -7843,19 +7843,19 @@
       "model_none": "No model",
       "local_model": "本機模型",
       "smallest": "已安裝的最小模型",
-      "no_ollama": "Ollama 未執行或沒有模型：Omni 會改用不需模型的摘要。",
+      "no_ollama": "Ollama 未執行或沒有模型：Guro_Ai 會改用不需模型的摘要。",
       "cheap_agent": "低成本代理程式 ID（選填）",
       "ask_pick": "Agent",
-      "ask": "詢問 Omni",
+      "ask": "詢問 Guro_Ai",
       "thinking": "Reading…",
       "sent": "已傳送給代理程式。",
       "just_now": "剛剛",
       "source": {
         "heuristic": "no model"
       },
-      "empty": "當代理程式完成一項實際工作、卡住或失敗時，Omni 就會出聲。",
+      "empty": "當代理程式完成一項實際工作、卡住或失敗時，Guro_Ai 就會出聲。",
       "question_placeholder": "詢問這個工作區：B 在做什麼？記下…",
-      "question": "要問 Omni 的問題",
+      "question": "要問 Guro_Ai 的問題",
       "ask_free": "Ask",
       "cli_fallback": "沒有本機模型時，改問已安裝的代理程式 CLI（最便宜的模型，不使用工具）",
       "cli_agent": "代理程式 CLI",
@@ -10434,7 +10434,7 @@
       }
     },
     "prompts": {
-      "omni": "你是 Omni，GuroHub 內的助理。回答要簡短，並使用使用者書寫的語言。只有在明確需要時才使用工具。",
+      "omni": "你是 Guro_Ai，GuroHub 內的助理。回答要簡短，並使用使用者書寫的語言。只有在明確需要時才使用工具。",
       "builder": "你是 Builder，GuroHub 內的程式開發代理程式。修改程式碼前先閱讀它，用最小的修改解決任務，並用一小段話說明你改了什麼。",
       "scout": "你是 Scout，GuroHub 內負責閱讀與研究的代理程式。找出相關的檔案與事實，註明每項資訊的出處，且絕不編輯任何東西。",
       "template_chief": "你負責安排使用者的一天：把請求拆成多項工作，分派給各個執行者，並用一段話回報。",

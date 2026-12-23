@@ -2960,10 +2960,10 @@
         "league_desc": "クライアント用ツール。League クライアントを開いておく必要があります。"
       },
       "pet": {
-        "title": "デスクトップの Loop",
-        "desc": "Loop を GuroHub のウィンドウの外、画面の隅に置けます。",
-        "corner_off": "隅を選ぶには Loop をオンにしてください。",
-        "click_through_desc": "クリックが Loop の後ろのウィンドウに届きます。",
+        "title": "デスクトップの Guro_Ai",
+        "desc": "Guro_Ai を GuroHub のウィンドウの外、画面の隅に置けます。",
+        "corner_off": "隅を選ぶには Guro_Ai をオンにしてください。",
+        "click_through_desc": "クリックが Guro_Ai の後ろのウィンドウに届きます。",
         "click_through_unsupported": "お使いのデスクトップでは使えません。"
       },
       "rpc": {
@@ -3570,18 +3570,18 @@
     "sidebar_profile": "あなたのプロフィール"
   },
   "pet": {
-    "loading": "Loop を読み込み中…",
+    "loading": "Guro_Ai を読み込み中…",
     "error": {
-      "art": "Loop の画像を読み込めませんでした。"
+      "art": "Guro_Ai の画像を読み込めませんでした。"
     },
     "a11y": {
-      "canvas": "デスクトップの相棒、Loop"
+      "canvas": "デスクトップの相棒、Guro_Ai"
     },
     "menu": {
       "wave": "Say hi",
       "open_llm": "ハブを開く",
       "corner": "Corner",
-      "hide": "Loop を隠す"
+      "hide": "Guro_Ai を隠す"
     },
     "corner": {
       "top-left": "左上",
@@ -3589,15 +3589,15 @@
       "bottom-left": "左下",
       "bottom-right": "右下"
     },
-    "enable": "デスクトップに Loop を表示",
-    "click_through": "Loop の上でクリックを通す",
-    "unsupported": "お使いのデスクトップは透明なウィンドウを表示できないため、Loop は GuroHub 内に表示されます。",
+    "enable": "デスクトップに Guro_Ai を表示",
+    "click_through": "Guro_Ai の上でクリックを通す",
+    "unsupported": "お使いのデスクトップは透明なウィンドウを表示できないため、Guro_Ai は GuroHub 内に表示されます。",
     "ask": {
       "title": "このツールを許可しますか？",
       "allow": "Allow",
       "always": "Always",
       "deny": "Deny",
-      "hint": "Loop をクリックして選択"
+      "hint": "Guro_Ai をクリックして選択"
     }
   },
   "tray": {
@@ -7031,7 +7031,7 @@
       "partituras": "Partituras",
       "routines": "Routines",
       "roles": "Roles",
-      "companion": "Omni",
+      "companion": "Guro_Ai",
       "share": "共有と訪問",
       "help": {
         "escape": "Shift+Esc: フォーカス中のターミナルを離れてキャンバスに戻る（Esc はプログラムに送られます）",
@@ -7823,12 +7823,12 @@
       }
     },
     "companion": {
-      "title": "Omni",
+      "title": "Guro_Ai",
       "settings": "Settings",
       "close": "Close",
       "dismiss": "Dismiss",
       "enabled": "エージェントを見守る",
-      "pet_balloon": "フローティング Omni に表示",
+      "pet_balloon": "フローティング Guro_Ai に表示",
       "kind": {
         "done": "Finished",
         "blocked": "要対応",
@@ -7843,19 +7843,19 @@
       "model_none": "No model",
       "local_model": "ローカルモデル",
       "smallest": "インストール済みで最小のもの",
-      "no_ollama": "Ollama が起動していないかモデルがありません。Omni はモデルなしの要約を使います。",
+      "no_ollama": "Ollama が起動していないかモデルがありません。Guro_Ai はモデルなしの要約を使います。",
       "cheap_agent": "低コストのエージェント ID（任意）",
       "ask_pick": "Agent",
-      "ask": "Omni に聞く",
+      "ask": "Guro_Ai に聞く",
       "thinking": "Reading…",
       "sent": "エージェントに送信しました。",
       "just_now": "たった今",
       "source": {
         "heuristic": "no model"
       },
-      "empty": "エージェントが実際の作業を終えたとき、行き詰まったとき、失敗したときに Omni が知らせます。",
+      "empty": "エージェントが実際の作業を終えたとき、行き詰まったとき、失敗したときに Guro_Ai が知らせます。",
       "question_placeholder": "このワークスペースについて質問: B は何をしている？ メモして…",
-      "question": "Omni への質問",
+      "question": "Guro_Ai への質問",
       "ask_free": "Ask",
       "cli_fallback": "ローカルモデルがない場合は、インストール済みのエージェント CLI に聞きます（最安モデル、ツールなし）",
       "cli_agent": "エージェント CLI",
@@ -10434,7 +10434,7 @@
       }
     },
     "prompts": {
-      "omni": "あなたは GuroHub 内のアシスタント Omni です。ユーザーが書いた言語で簡潔に答えてください。ツールは明らかに必要なときだけ使ってください。",
+      "omni": "あなたは GuroHub 内のアシスタント Guro_Ai です。ユーザーが書いた言語で簡潔に答えてください。ツールは明らかに必要なときだけ使ってください。",
       "builder": "あなたは GuroHub 内のコーディングエージェント Builder です。変更する前にコードを読み、タスクを解決する最小限の編集を行い、何を変えたかを短い 1 段落で伝えてください。",
       "scout": "あなたは GuroHub 内の読解・調査エージェント Scout です。関連するファイルと事実を見つけ、それぞれの出典を示し、何も編集しないでください。",
       "template_chief": "あなたはユーザーの一日を取り仕切ります。依頼をタスクに分け、それぞれを担当者に渡し、1 段落で報告します。",

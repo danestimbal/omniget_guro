@@ -89,7 +89,7 @@
   let coreNavItems = $derived(
     visibleCoreNav({
       downloadsOnly: getSettings()?.appearance?.downloads_only ?? false,
-      worldEnabled: getSettings()?.world?.enabled ?? true,
+      worldEnabled: getSettings()?.world?.enabled ?? false,
     }),
   );
 
@@ -325,6 +325,16 @@
     }
   }
 
+  // GuroHub hides Canvas (the AI-agent board): new installs start with it off, and
+  // existing installs turn it off once. Settings → Canvas → Show the canvas brings it back.
+  const CANVAS_HIDDEN_KEY = "gurohub.canvasHidden.v1";
+  $effect(() => {
+    const settings = getSettings();
+    if (!settings || bareWindow || localStorage.getItem(CANVAS_HIDDEN_KEY)) return;
+    localStorage.setItem(CANVAS_HIDDEN_KEY, "1");
+    if (settings.world?.enabled) void updateSettings({ world: { enabled: false } }).catch(() => {});
+  });
+
   onMount(() => {
     if (bareWindow) return;
     let disposed = false;
@@ -409,7 +419,7 @@
   function buildCommandPaletteItems() {
     const tt = get(t);
     const group = tt("command_palette.group_nav");
-    const everyNav = visibleCoreNav({ worldEnabled: getSettings()?.world?.enabled ?? true });
+    const everyNav = visibleCoreNav({ worldEnabled: getSettings()?.world?.enabled ?? false });
     const toolsGroup = tt("nav.superpowers");
     const entries = paletteNavEntries(everyNav, SUPERPOWERS, superpowerEnabled);
     entries.splice(1, 0, {

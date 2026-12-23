@@ -84,7 +84,7 @@ fn english(key: &str) -> &'static str {
         "shows_weekly" => "Weekly",
         "shows_busiest" => "Most used account",
         "percent_text" => "Show percentage",
-        "colored" => "Loop in colour",
+        "colored" => "Guro_Ai in colour",
         "thresholds" => "Alert thresholds",
         "threshold_item" => "Orange at {{warn}}%, red at {{critical}}%",
         "open_claude" => "Open Claude Code in this account",

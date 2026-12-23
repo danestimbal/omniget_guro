@@ -8,7 +8,7 @@ pub const FILE_NAME: &str = "profile.json";
 pub const ERR_NICKNAME: &str = "ERR_PROFILE_NICKNAME";
 pub const ERR_STORE: &str = "ERR_PROFILE_STORE";
 
-pub const DEFAULT_NICKNAME: &str = "Omni";
+pub const DEFAULT_NICKNAME: &str = "Guro";
 pub const DEFAULT_SKIN_ID: &str = "omni-default";
 pub const DEFAULT_TINT: [u8; 3] = [110, 139, 255];
 

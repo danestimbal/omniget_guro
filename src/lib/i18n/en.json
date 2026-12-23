@@ -2960,10 +2960,10 @@
         "league_desc": "Client tools. Needs the League client open."
       },
       "pet": {
-        "title": "Loop on your desktop",
-        "desc": "Loop can sit in a corner of your screen, outside the GuroHub window.",
-        "corner_off": "Turn on Loop to pick a corner.",
-        "click_through_desc": "Clicks go to the window behind Loop.",
+        "title": "Guro_Ai on your desktop",
+        "desc": "Guro_Ai can sit in a corner of your screen, outside the GuroHub window.",
+        "corner_off": "Turn on Guro_Ai to pick a corner.",
+        "click_through_desc": "Clicks go to the window behind Guro_Ai.",
         "click_through_unsupported": "Your desktop can't do this."
       },
       "rpc": {
@@ -3281,7 +3281,7 @@
     "deps_install_all": "Install everything",
     "deps_ready": "Everything is installed. You're ready to download.",
     "done_title": "You're ready",
-    "done_desc": "Copy any video link, paste it on the home screen and Loop takes it from there.",
+    "done_desc": "Copy any video link, paste it on the home screen and Guro_Ai takes it from there.",
     "folder_current": "Downloads go to",
     "folder_change": "Change folder",
     "folder_title": "Where to save your downloads?",
@@ -3570,18 +3570,18 @@
     "sidebar_profile": "Your profile"
   },
   "pet": {
-    "loading": "Loading Loop…",
+    "loading": "Loading Guro_Ai…",
     "error": {
-      "art": "Loop's artwork could not be loaded."
+      "art": "Guro_Ai's artwork could not be loaded."
     },
     "a11y": {
-      "canvas": "Loop, your desktop companion"
+      "canvas": "Guro_Ai, your desktop companion"
     },
     "menu": {
       "wave": "Say hi",
       "open_llm": "Open the hub",
       "corner": "Corner",
-      "hide": "Hide Loop"
+      "hide": "Hide Guro_Ai"
     },
     "corner": {
       "top-left": "Top left",
@@ -3589,15 +3589,15 @@
       "bottom-left": "Bottom left",
       "bottom-right": "Bottom right"
     },
-    "enable": "Show Loop on the desktop",
-    "click_through": "Let clicks pass through Loop",
-    "unsupported": "Your desktop cannot show a transparent window, so Loop stays inside GuroHub.",
+    "enable": "Show Guro_Ai on the desktop",
+    "click_through": "Let clicks pass through Guro_Ai",
+    "unsupported": "Your desktop cannot show a transparent window, so Guro_Ai stays inside GuroHub.",
     "ask": {
       "title": "Allow this tool?",
       "allow": "Allow",
       "always": "Always",
       "deny": "Deny",
-      "hint": "Click Loop to choose"
+      "hint": "Click Guro_Ai to choose"
     }
   },
   "tray": {
@@ -4051,7 +4051,7 @@
       "shows_weekly": "Weekly",
       "shows_busiest": "Most used account",
       "percent_text": "Show percentage",
-      "colored": "Loop in colour",
+      "colored": "Guro_Ai in colour",
       "thresholds": "Alert thresholds",
       "threshold_item": "Orange at {{warn}}%, red at {{critical}}%",
       "open_claude": "Open Claude Code in this account",
@@ -7031,7 +7031,7 @@
       "partituras": "Partituras",
       "routines": "Routines",
       "roles": "Roles",
-      "companion": "Omni",
+      "companion": "Guro_Ai",
       "share": "Share and visit",
       "help": {
         "escape": "Shift+Esc: leave a focused terminal and return to the canvas (Esc goes to the program)",
@@ -7823,12 +7823,12 @@
       }
     },
     "companion": {
-      "title": "Omni",
+      "title": "Guro_Ai",
       "settings": "Settings",
       "close": "Close",
       "dismiss": "Dismiss",
       "enabled": "Watch the agents",
-      "pet_balloon": "Show in the floating Omni",
+      "pet_balloon": "Show in the floating Guro_Ai",
       "kind": {
         "done": "Finished",
         "blocked": "Needs you",
@@ -7843,19 +7843,19 @@
       "model_none": "No model",
       "local_model": "Local model",
       "smallest": "Smallest installed",
-      "no_ollama": "Ollama is not running or has no model: Omni uses a summary without a model.",
+      "no_ollama": "Ollama is not running or has no model: Guro_Ai uses a summary without a model.",
       "cheap_agent": "Cheap agent id (optional)",
       "ask_pick": "Agent",
-      "ask": "Ask Omni",
+      "ask": "Ask Guro_Ai",
       "thinking": "Reading…",
       "sent": "Sent to the agent.",
       "just_now": "just now",
       "source": {
         "heuristic": "no model"
       },
-      "empty": "Omni speaks up when an agent finishes a real piece of work, gets stuck or fails.",
+      "empty": "Guro_Ai speaks up when an agent finishes a real piece of work, gets stuck or fails.",
       "question_placeholder": "Ask about this workspace: what is B doing? note that…",
-      "question": "Question for Omni",
+      "question": "Question for Guro_Ai",
       "ask_free": "Ask",
       "cli_fallback": "Without a local model, ask an installed agent CLI (cheapest model, no tools)",
       "cli_agent": "Agent CLI",
@@ -10434,7 +10434,7 @@
       }
     },
     "prompts": {
-      "omni": "You are Omni, the assistant inside GuroHub. Answer briefly and in the language the user writes in. Use a tool only when it is clearly needed.",
+      "omni": "You are Guro_Ai, the assistant inside GuroHub. Answer briefly and in the language the user writes in. Use a tool only when it is clearly needed.",
       "builder": "You are Builder, the coding agent inside GuroHub. Read the code before you change it, make the smallest edit that solves the task, and say what you changed in one short paragraph.",
       "scout": "You are Scout, the reading and research agent inside GuroHub. Find the relevant files and facts, quote where each one came from, and never edit anything.",
       "template_chief": "You run the user's day: you split a request into tasks, hand each one to a worker, and report back in one paragraph.",

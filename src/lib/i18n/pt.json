@@ -2960,10 +2960,10 @@
         "league_desc": "Ferramentas do cliente. Precisa do cliente do League aberto."
       },
       "pet": {
-        "title": "Loop na área de trabalho",
-        "desc": "O Loop pode ficar num canto da tela, fora da janela do GuroHub.",
-        "corner_off": "Ligue o Loop para escolher o canto.",
-        "click_through_desc": "Os cliques vão para a janela atrás do Loop.",
+        "title": "Guro_Ai na área de trabalho",
+        "desc": "O Guro_Ai pode ficar num canto da tela, fora da janela do GuroHub.",
+        "corner_off": "Ligue o Guro_Ai para escolher o canto.",
+        "click_through_desc": "Os cliques vão para a janela atrás do Guro_Ai.",
         "click_through_unsupported": "Sua área de trabalho não permite isso."
       },
       "rpc": {
@@ -3281,7 +3281,7 @@
     "deps_install_all": "Instalar tudo",
     "deps_ready": "Tudo instalado. Você já pode baixar.",
     "done_title": "Tudo pronto!",
-    "done_desc": "Copie o link de qualquer vídeo, cole na tela inicial e o Loop cuida do resto.",
+    "done_desc": "Copie o link de qualquer vídeo, cole na tela inicial e o Guro_Ai cuida do resto.",
     "folder_current": "Pasta atual:",
     "folder_change": "Alterar pasta",
     "folder_title": "Onde guardar seus downloads?",
@@ -3570,18 +3570,18 @@
     "sidebar_profile": "Seu perfil"
   },
   "pet": {
-    "loading": "Carregando o Loop…",
+    "loading": "Carregando o Guro_Ai…",
     "error": {
-      "art": "Não foi possível carregar a arte do Loop."
+      "art": "Não foi possível carregar a arte do Guro_Ai."
     },
     "a11y": {
-      "canvas": "Loop, seu companheiro de área de trabalho"
+      "canvas": "Guro_Ai, seu companheiro de área de trabalho"
     },
     "menu": {
       "wave": "Dar oi",
       "open_llm": "Abrir o hub",
       "corner": "Canto",
-      "hide": "Esconder o Loop"
+      "hide": "Esconder o Guro_Ai"
     },
     "corner": {
       "top-left": "Canto superior esquerdo",
@@ -3589,15 +3589,15 @@
       "bottom-left": "Canto inferior esquerdo",
       "bottom-right": "Canto inferior direito"
     },
-    "enable": "Mostrar o Loop na área de trabalho",
-    "click_through": "Deixar o clique passar pelo Loop",
-    "unsupported": "Sua área de trabalho não mostra janela transparente, então o Loop fica dentro do GuroHub.",
+    "enable": "Mostrar o Guro_Ai na área de trabalho",
+    "click_through": "Deixar o clique passar pelo Guro_Ai",
+    "unsupported": "Sua área de trabalho não mostra janela transparente, então o Guro_Ai fica dentro do GuroHub.",
     "ask": {
       "title": "Permitir esta ferramenta?",
       "allow": "Permitir",
       "always": "Sempre",
       "deny": "Negar",
-      "hint": "Clique no Loop para escolher"
+      "hint": "Clique no Guro_Ai para escolher"
     }
   },
   "tray": {
@@ -4051,7 +4051,7 @@
       "shows_weekly": "Semanal",
       "shows_busiest": "Conta mais usada",
       "percent_text": "Mostrar porcentagem",
-      "colored": "Loop colorido",
+      "colored": "Guro_Ai colorido",
       "thresholds": "Limiares de alerta",
       "threshold_item": "Laranja em {{warn}}%, vermelho em {{critical}}%",
       "open_claude": "Abrir Claude Code nesta conta",
@@ -7031,7 +7031,7 @@
       "partituras": "Partituras",
       "routines": "Rotinas",
       "roles": "Papéis",
-      "companion": "Omni",
+      "companion": "Guro_Ai",
       "share": "Compartilhar e visitar",
       "help": {
         "escape": "Shift+Esc: sai do terminal focado e volta ao canvas (Esc vai para o programa)",
@@ -7823,12 +7823,12 @@
       }
     },
     "companion": {
-      "title": "Omni",
+      "title": "Guro_Ai",
       "settings": "Ajustes",
       "close": "Fechar",
       "dismiss": "Dispensar",
       "enabled": "Acompanhar os agentes",
-      "pet_balloon": "Mostrar no Omni flutuante",
+      "pet_balloon": "Mostrar no Guro_Ai flutuante",
       "kind": {
         "done": "Terminou",
         "blocked": "Precisa de você",
@@ -7843,19 +7843,19 @@
       "model_none": "Sem modelo",
       "local_model": "Modelo local",
       "smallest": "O menor instalado",
-      "no_ollama": "O Ollama não está rodando ou não tem modelo: o Omni usa um resumo sem modelo.",
+      "no_ollama": "O Ollama não está rodando ou não tem modelo: o Guro_Ai usa um resumo sem modelo.",
       "cheap_agent": "Id do agente barato (opcional)",
       "ask_pick": "Agente",
-      "ask": "Perguntar ao Omni",
+      "ask": "Perguntar ao Guro_Ai",
       "thinking": "Lendo…",
       "sent": "Enviado ao agente.",
       "just_now": "agora",
       "source": {
         "heuristic": "sem modelo"
       },
-      "empty": "O Omni fala quando um agente termina um trabalho de verdade, trava ou falha.",
+      "empty": "O Guro_Ai fala quando um agente termina um trabalho de verdade, trava ou falha.",
       "question_placeholder": "Pergunte sobre este workspace: o que o B está fazendo? anote que…",
-      "question": "Pergunta para o Omni",
+      "question": "Pergunta para o Guro_Ai",
       "ask_free": "Perguntar",
       "cli_fallback": "Sem modelo local, perguntar a um CLI de agente instalado (modelo mais barato, sem ferramentas)",
       "cli_agent": "CLI do agente",
@@ -10434,7 +10434,7 @@
       }
     },
     "prompts": {
-      "omni": "Você é o Omni, o assistente dentro do GuroHub. Responda de forma breve e no idioma em que o usuário escrever. Use uma ferramenta só quando for claramente necessário.",
+      "omni": "Você é o Guro_Ai, o assistente dentro do GuroHub. Responda de forma breve e no idioma em que o usuário escrever. Use uma ferramenta só quando for claramente necessário.",
       "builder": "Você é o Builder, o agente de código dentro do GuroHub. Leia o código antes de mudar, faça a menor edição que resolve a tarefa e diga o que mudou em um parágrafo curto.",
       "scout": "Você é o Scout, o agente de leitura e pesquisa dentro do GuroHub. Encontre os arquivos e fatos relevantes, cite de onde veio cada um e nunca edite nada.",
       "template_chief": "Você organiza o dia do usuário: divide um pedido em tarefas, entrega cada uma a um agente e presta contas em um parágrafo.",

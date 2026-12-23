@@ -205,7 +205,7 @@
   <div class="right" data-canvas-chrome>
     {#if roomy}
       <div class="bar">
-        <button type="button" class:on={engine.panel?.kind === "companion"} title={tr("canvas.engine.companion", "Omni")} aria-label={tr("canvas.engine.companion", "Omni")} onclick={() => togglePanel("companion")}>
+        <button type="button" class:on={engine.panel?.kind === "companion"} title={tr("canvas.engine.companion", "Guro_Ai")} aria-label={tr("canvas.engine.companion", "Guro_Ai")} onclick={() => togglePanel("companion")}>
           <Icon d={ICON.omni} />
         </button>
         <button type="button" class:on={engine.panel?.kind === "partituras"} title="{tr('canvas.engine.partituras', 'Partituras')} ({mod}⇧L)" aria-label={tr("canvas.engine.partituras", "Partituras")} onclick={() => togglePanel("partituras")}>
@@ -265,7 +265,7 @@
     <div class="msep"></div>
     {#if !roomy}
       <button type="button" role="menuitem" class="mi" onclick={() => run(() => togglePanel("companion"))}>
-        <Icon d={ICON.omni} /><span class="ml">{tr("canvas.engine.companion", "Omni")}</span>
+        <Icon d={ICON.omni} /><span class="ml">{tr("canvas.engine.companion", "Guro_Ai")}</span>
       </button>
       <button type="button" role="menuitem" class="mi" onclick={() => run(() => togglePanel("partituras"))}>
         <Icon d={ICON.book} /><span class="ml">{tr("canvas.engine.partituras", "Partituras")}</span><kbd>{mod}⇧L</kbd>

@@ -2960,10 +2960,10 @@
         "league_desc": "ابزارهای کلاینت. کلاینت League باید باز باشد."
       },
       "pet": {
-        "title": "Loop روی دسکتاپ",
-        "desc": "Loop می‌تواند در گوشه‌ای از صفحه، بیرون از پنجرهٔ GuroHub بنشیند.",
-        "corner_off": "برای انتخاب گوشه، Loop را روشن کنید.",
-        "click_through_desc": "کلیک‌ها به پنجرهٔ پشت Loop می‌رسند.",
+        "title": "Guro_Ai روی دسکتاپ",
+        "desc": "Guro_Ai می‌تواند در گوشه‌ای از صفحه، بیرون از پنجرهٔ GuroHub بنشیند.",
+        "corner_off": "برای انتخاب گوشه، Guro_Ai را روشن کنید.",
+        "click_through_desc": "کلیک‌ها به پنجرهٔ پشت Guro_Ai می‌رسند.",
         "click_through_unsupported": "دسکتاپ شما این را پشتیبانی نمی‌کند."
       },
       "rpc": {
@@ -3570,18 +3570,18 @@
     "sidebar_profile": "نمایهٔ شما"
   },
   "pet": {
-    "loading": "در حال بارگذاری Loop…",
+    "loading": "در حال بارگذاری Guro_Ai…",
     "error": {
-      "art": "تصویر Loop بارگذاری نشد."
+      "art": "تصویر Guro_Ai بارگذاری نشد."
     },
     "a11y": {
-      "canvas": "Loop، همراه دسکتاپ شما"
+      "canvas": "Guro_Ai، همراه دسکتاپ شما"
     },
     "menu": {
       "wave": "Say hi",
       "open_llm": "باز کردن هاب",
       "corner": "Corner",
-      "hide": "پنهان کردن Loop"
+      "hide": "پنهان کردن Guro_Ai"
     },
     "corner": {
       "top-left": "بالا چپ",
@@ -3589,15 +3589,15 @@
       "bottom-left": "پایین چپ",
       "bottom-right": "پایین راست"
     },
-    "enable": "نمایش Loop روی دسکتاپ",
-    "click_through": "کلیک‌ها از Loop عبور کنند",
-    "unsupported": "دسکتاپ شما نمی‌تواند پنجرهٔ شفاف نشان دهد، پس Loop درون GuroHub می‌ماند.",
+    "enable": "نمایش Guro_Ai روی دسکتاپ",
+    "click_through": "کلیک‌ها از Guro_Ai عبور کنند",
+    "unsupported": "دسکتاپ شما نمی‌تواند پنجرهٔ شفاف نشان دهد، پس Guro_Ai درون GuroHub می‌ماند.",
     "ask": {
       "title": "این ابزار مجاز شود؟",
       "allow": "Allow",
       "always": "Always",
       "deny": "Deny",
-      "hint": "برای انتخاب روی Loop کلیک کنید"
+      "hint": "برای انتخاب روی Guro_Ai کلیک کنید"
     }
   },
   "tray": {
@@ -4051,7 +4051,7 @@
       "shows_weekly": "Weekly",
       "shows_busiest": "پرمصرف‌ترین حساب",
       "percent_text": "نمایش درصد",
-      "colored": "Loop رنگی",
+      "colored": "Guro_Ai رنگی",
       "thresholds": "آستانه‌های هشدار",
       "threshold_item": "نارنجی در {{warn}}%، قرمز در {{critical}}%",
       "open_claude": "باز کردن Claude Code در این حساب",
@@ -7031,7 +7031,7 @@
       "partituras": "Partituras",
       "routines": "Routines",
       "roles": "Roles",
-      "companion": "Omni",
+      "companion": "Guro_Ai",
       "share": "اشتراک و بازدید",
       "help": {
         "escape": "Shift+Esc: خروج از ترمینال متمرکز و بازگشت به بوم (Esc به برنامه می‌رود)",
@@ -7823,12 +7823,12 @@
       }
     },
     "companion": {
-      "title": "Omni",
+      "title": "Guro_Ai",
       "settings": "Settings",
       "close": "Close",
       "dismiss": "Dismiss",
       "enabled": "زیر نظر داشتن عامل‌ها",
-      "pet_balloon": "نمایش در Omni شناور",
+      "pet_balloon": "نمایش در Guro_Ai شناور",
       "kind": {
         "done": "Finished",
         "blocked": "به شما نیاز دارد",
@@ -7843,19 +7843,19 @@
       "model_none": "No model",
       "local_model": "مدل محلی",
       "smallest": "کوچک‌ترین نصب‌شده",
-      "no_ollama": "Ollama در حال اجرا نیست یا مدلی ندارد: Omni از خلاصه‌ای بدون مدل استفاده می‌کند.",
+      "no_ollama": "Ollama در حال اجرا نیست یا مدلی ندارد: Guro_Ai از خلاصه‌ای بدون مدل استفاده می‌کند.",
       "cheap_agent": "شناسهٔ عامل ارزان (اختیاری)",
       "ask_pick": "Agent",
-      "ask": "از Omni بپرسید",
+      "ask": "از Guro_Ai بپرسید",
       "thinking": "Reading…",
       "sent": "برای عامل فرستاده شد.",
       "just_now": "همین الان",
       "source": {
         "heuristic": "no model"
       },
-      "empty": "Omni وقتی حرف می‌زند که عاملی یک کار واقعی را تمام کند، گیر کند یا شکست بخورد.",
+      "empty": "Guro_Ai وقتی حرف می‌زند که عاملی یک کار واقعی را تمام کند، گیر کند یا شکست بخورد.",
       "question_placeholder": "دربارهٔ این فضای کاری بپرسید: B دارد چه می‌کند؟ یادداشت کن که…",
-      "question": "پرسش از Omni",
+      "question": "پرسش از Guro_Ai",
       "ask_free": "Ask",
       "cli_fallback": "بدون مدل محلی، از یک CLI عامل نصب‌شده بپرسید (ارزان‌ترین مدل، بدون ابزار)",
       "cli_agent": "CLI عامل",
@@ -10434,7 +10434,7 @@
       }
     },
     "prompts": {
-      "omni": "تو Omni هستی، دستیار درون GuroHub. کوتاه و به زبانی که کاربر می‌نویسد پاسخ بده. فقط وقتی به ابزار نیاز روشن است از آن استفاده کن.",
+      "omni": "تو Guro_Ai هستی، دستیار درون GuroHub. کوتاه و به زبانی که کاربر می‌نویسد پاسخ بده. فقط وقتی به ابزار نیاز روشن است از آن استفاده کن.",
       "builder": "تو Builder هستی، عامل برنامه‌نویسی درون GuroHub. پیش از تغییر کد آن را بخوان، کوچک‌ترین ویرایشی را انجام بده که کار را حل کند و در یک بند کوتاه بگو چه چیزی را تغییر دادی.",
       "scout": "تو Scout هستی، عامل خواندن و پژوهش درون GuroHub. فایل‌ها و واقعیت‌های مرتبط را پیدا کن، منبع هر کدام را ذکر کن و هرگز چیزی را ویرایش نکن.",
       "template_chief": "تو روز کاربر را مدیریت می‌کنی: درخواست را به چند کار تقسیم می‌کنی، هر کدام را به یک کارگر می‌سپاری و در یک بند گزارش می‌دهی.",

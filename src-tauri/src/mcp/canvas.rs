@@ -633,7 +633,7 @@ fn push_defs_part_2(all: &mut Vec<Def>, ctx: &DefCtx) {
         }), &["asNode", "action"], out(json!({"result": any()}), &["result"])));
     all.push(def(
         "omni_settings_get",
-        "Omni's settings (when it speaks up, which model it uses).",
+        "Guro_Ai's settings (when it speaks up, which model it uses).",
         false,
         json!({}),
         &[],
@@ -641,7 +641,7 @@ fn push_defs_part_2(all: &mut Vec<Def>, ctx: &DefCtx) {
     ));
     all.push(def(
         "omni_settings_set",
-        "Replace Omni's settings (get them first, change fields, send them back).",
+        "Replace Guro_Ai's settings (get them first, change fields, send them back).",
         true,
         json!({"settings": schemas::companion_settings()}),
         &["settings"],
@@ -658,10 +658,10 @@ fn push_defs_part_3(all: &mut Vec<Def>, ctx: &DefCtx) {
     let note_out = &ctx.note_out;
     let portal_out = &ctx.portal_out;
     let _ = (removed_out, terminal_out, apply_out, note_out, portal_out);
-    all.push(def("omni_ask", "Ask Omni a free question about the whole workspace (terminal states and screens, notes), answered by the local model first: \"what is B doing?\", \"note that ...\" (appends to the Omni Notes note), \"summarize my notes\". With only nodeId (no question) it summarizes that terminal now.", true, json!({"workspaceId": ws(), "nodeId": node(), "question": s("Free question")}), &[], out(json!({"answer": ty("string"), "sources": arr(ty("string")), "intent": ty("string"), "source": ty("string"), "noteId": ty("string"), "entry": ty("object")}), &[])));
+    all.push(def("omni_ask", "Ask Guro_Ai a free question about the whole workspace (terminal states and screens, notes), answered by the local model first: \"what is B doing?\", \"note that ...\" (appends to the Guro_Ai Notes note), \"summarize my notes\". With only nodeId (no question) it summarizes that terminal now.", true, json!({"workspaceId": ws(), "nodeId": node(), "question": s("Free question")}), &[], out(json!({"answer": ty("string"), "sources": arr(ty("string")), "intent": ty("string"), "source": ty("string"), "noteId": ty("string"), "entry": ty("object")}), &[])));
     all.push(def(
         "omni_dismiss",
-        "Dismiss one of Omni's entries.",
+        "Dismiss one of Guro_Ai's entries.",
         true,
         json!({"id": s("Entry id")}),
         &["id"],

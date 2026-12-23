@@ -2960,10 +2960,10 @@
         "league_desc": "Outils du client. Le client League doit être ouvert."
       },
       "pet": {
-        "title": "Loop sur le bureau",
-        "desc": "Loop peut se placer dans un coin de l'écran, hors de la fenêtre d'GuroHub.",
-        "corner_off": "Activez Loop pour choisir un coin.",
-        "click_through_desc": "Les clics passent à la fenêtre derrière Loop.",
+        "title": "Guro_Ai sur le bureau",
+        "desc": "Guro_Ai peut se placer dans un coin de l'écran, hors de la fenêtre d'GuroHub.",
+        "corner_off": "Activez Guro_Ai pour choisir un coin.",
+        "click_through_desc": "Les clics passent à la fenêtre derrière Guro_Ai.",
         "click_through_unsupported": "Votre bureau ne le permet pas."
       },
       "rpc": {
@@ -3570,18 +3570,18 @@
     "sidebar_profile": "Votre profil"
   },
   "pet": {
-    "loading": "Chargement d'Loop…",
+    "loading": "Chargement d'Guro_Ai…",
     "error": {
-      "art": "Impossible de charger l'illustration d'Loop."
+      "art": "Impossible de charger l'illustration d'Guro_Ai."
     },
     "a11y": {
-      "canvas": "Loop, votre compagnon de bureau"
+      "canvas": "Guro_Ai, votre compagnon de bureau"
     },
     "menu": {
       "wave": "Say hi",
       "open_llm": "Ouvrir le hub",
       "corner": "Corner",
-      "hide": "Masquer Loop"
+      "hide": "Masquer Guro_Ai"
     },
     "corner": {
       "top-left": "En haut à gauche",
@@ -3589,15 +3589,15 @@
       "bottom-left": "En bas à gauche",
       "bottom-right": "En bas à droite"
     },
-    "enable": "Afficher Loop sur le bureau",
-    "click_through": "Laisser les clics traverser Loop",
-    "unsupported": "Votre bureau ne peut pas afficher de fenêtre transparente, Loop reste donc dans GuroHub.",
+    "enable": "Afficher Guro_Ai sur le bureau",
+    "click_through": "Laisser les clics traverser Guro_Ai",
+    "unsupported": "Votre bureau ne peut pas afficher de fenêtre transparente, Guro_Ai reste donc dans GuroHub.",
     "ask": {
       "title": "Autoriser cet outil ?",
       "allow": "Allow",
       "always": "Always",
       "deny": "Deny",
-      "hint": "Cliquez sur Loop pour choisir"
+      "hint": "Cliquez sur Guro_Ai pour choisir"
     }
   },
   "tray": {
@@ -7031,7 +7031,7 @@
       "partituras": "Partituras",
       "routines": "Routines",
       "roles": "Roles",
-      "companion": "Omni",
+      "companion": "Guro_Ai",
       "share": "Partager et visiter",
       "help": {
         "escape": "Shift+Esc : quitter un terminal actif et revenir au canevas (Esc va au programme)",
@@ -7823,12 +7823,12 @@
       }
     },
     "companion": {
-      "title": "Omni",
+      "title": "Guro_Ai",
       "settings": "Settings",
       "close": "Close",
       "dismiss": "Dismiss",
       "enabled": "Surveiller les agents",
-      "pet_balloon": "Afficher dans l'Omni flottant",
+      "pet_balloon": "Afficher dans l'Guro_Ai flottant",
       "kind": {
         "done": "Finished",
         "blocked": "Vous attend",
@@ -7843,19 +7843,19 @@
       "model_none": "No model",
       "local_model": "Modèle local",
       "smallest": "Le plus petit installé",
-      "no_ollama": "Ollama n'est pas lancé ou n'a aucun modèle : Omni utilise un résumé sans modèle.",
+      "no_ollama": "Ollama n'est pas lancé ou n'a aucun modèle : Guro_Ai utilise un résumé sans modèle.",
       "cheap_agent": "Identifiant de l'agent économique (facultatif)",
       "ask_pick": "Agent",
-      "ask": "Demander à Omni",
+      "ask": "Demander à Guro_Ai",
       "thinking": "Reading…",
       "sent": "Envoyé à l'agent.",
       "just_now": "à l'instant",
       "source": {
         "heuristic": "no model"
       },
-      "empty": "Omni prend la parole quand un agent termine un vrai travail, se bloque ou échoue.",
+      "empty": "Guro_Ai prend la parole quand un agent termine un vrai travail, se bloque ou échoue.",
       "question_placeholder": "Posez une question sur cet espace : que fait B ? notez que…",
-      "question": "Question pour Omni",
+      "question": "Question pour Guro_Ai",
       "ask_free": "Ask",
       "cli_fallback": "Sans modèle local, interroger une CLI d'agent installée (modèle le moins cher, sans outils)",
       "cli_agent": "CLI de l'agent",
@@ -10434,7 +10434,7 @@
       }
     },
     "prompts": {
-      "omni": "Tu es Omni, l'assistant d'GuroHub. Réponds brièvement et dans la langue de l'utilisateur. N'utilise un outil que lorsque c'est clairement nécessaire.",
+      "omni": "Tu es Guro_Ai, l'assistant d'GuroHub. Réponds brièvement et dans la langue de l'utilisateur. N'utilise un outil que lorsque c'est clairement nécessaire.",
       "builder": "Tu es Builder, l'agent de code d'GuroHub. Lis le code avant de le modifier, fais la plus petite modification qui résout la tâche, et dis ce que tu as changé en un court paragraphe.",
       "scout": "Tu es Scout, l'agent de lecture et de recherche d'GuroHub. Trouve les fichiers et faits pertinents, cite la source de chacun, et ne modifie jamais rien.",
       "template_chief": "Tu gères la journée de l'utilisateur : tu découpes une demande en tâches, confies chacune à un exécutant, et rends compte en un paragraphe.",

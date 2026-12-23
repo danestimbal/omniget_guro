@@ -1424,7 +1424,7 @@ pre{white-space:pre-wrap;word-break:break-word;font:12px/1.35 ui-monospace,Menlo
 <section id="main" class="hidden">
   <p id="err" class="err"></p>
   <h2>Needs you</h2><div id="inbox"></div>
-  <h2>Omni</h2><div id="omni"></div>
+  <h2>Guro_Ai</h2><div id="omni"></div>
   <div id="wss"></div>
   <div class="actions"><button id="logout" class="ghost">Forget this device</button></div>
 </section>

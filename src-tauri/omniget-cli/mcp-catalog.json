@@ -35788,7 +35788,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Omni's settings (when it speaks up, which model it uses).",
+      "description": "Guro_Ai's settings (when it speaks up, which model it uses).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -35840,7 +35840,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Replace Omni's settings (get them first, change fields, send them back).",
+      "description": "Replace Guro_Ai's settings (get them first, change fields, send them back).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -35873,7 +35873,7 @@
                 "type": "boolean"
               },
               "enabled": {
-                "description": "Omni on",
+                "description": "Guro_Ai on",
                 "type": "boolean"
               },
               "language": {
@@ -36050,7 +36050,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Ask Omni a free question about the whole workspace (terminal states and screens, notes), answered by the local model first: \"what is B doing?\", \"note that ...\" (appends to the Omni Notes note), \"summarize my notes\". With only nodeId (no question) it summarizes that terminal now.",
+      "description": "Ask Guro_Ai a free question about the whole workspace (terminal states and screens, notes), answered by the local model first: \"what is B doing?\", \"note that ...\" (appends to the Guro_Ai Notes note), \"summarize my notes\". With only nodeId (no question) it summarizes that terminal now.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -36131,7 +36131,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Dismiss one of Omni's entries.",
+      "description": "Dismiss one of Guro_Ai's entries.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

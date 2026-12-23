@@ -769,7 +769,7 @@ fn require_ax_permission() -> Result<(), DesktopError> {
     // SAFETY: read-only macOS trust check.
     if !unsafe { AXIsProcessTrusted() } {
         return Err(DesktopError::PermissionDenied(
-            "macOS Accessibility permission is required for OmniGet".into(),
+            "macOS Accessibility permission is required for GuroHub".into(),
         ));
     }
     Ok(())
@@ -1496,7 +1496,7 @@ pub fn screenshot(
     // SAFETY: read-only Screen Recording permission check.
     if !unsafe { CGPreflightScreenCaptureAccess() } {
         return Err(DesktopError::PermissionDenied(
-            "macOS Screen Recording permission is required for OmniGet screenshots".into(),
+            "macOS Screen Recording permission is required for GuroHub screenshots".into(),
         ));
     }
     let target_win = if req.window_id.is_some() || req.app.is_some() || req.pid.is_some() {

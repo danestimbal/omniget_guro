@@ -139,14 +139,14 @@
     if (src.startsWith("ollama:")) return src.slice(7);
     if (src.startsWith("llm:")) return src.slice(4);
     if (src.startsWith("via ")) return src;
-    if (src === "omni") return "Omni";
+    if (src === "omni") return "Guro_Ai";
     return $t("canvas.companion.source.heuristic", { default: "no model" }) as string;
   }
 </script>
 
-<section class="panel" class:fill aria-label={$t("canvas.companion.title", { default: "Omni" }) as string}>
+<section class="panel" class:fill aria-label={$t("canvas.companion.title", { default: "Guro_Ai" }) as string}>
   <header>
-    <h3>{$t("canvas.companion.title", { default: "Omni" })}</h3>
+    <h3>{$t("canvas.companion.title", { default: "Guro_Ai" })}</h3>
     <div class="row">
       <button type="button" class="ghost" aria-expanded={showSettings} onclick={openSettings}>
         {$t("canvas.companion.settings", { default: "Settings" })}
@@ -165,7 +165,7 @@
       </label>
       <label class="check">
         <input type="checkbox" checked={settings.petBalloon} onchange={(e) => save({ petBalloon: e.currentTarget.checked })} />
-        <span>{$t("canvas.companion.pet_balloon", { default: "Show in the floating Omni" })}</span>
+        <span>{$t("canvas.companion.pet_balloon", { default: "Show in the floating Guro_Ai" })}</span>
       </label>
       <div class="row start wrap">
         <label class="check"><input type="checkbox" checked={settings.onDone} onchange={(e) => save({ onDone: e.currentTarget.checked })} /><span>{$t("canvas.companion.kind.done", { default: "Finished" })}</span></label>
@@ -191,7 +191,7 @@
           <option value="">{$t("canvas.companion.smallest", { default: "Smallest installed" })}</option>
           {#each models as m (m)}<option value={m}>{m}</option>{/each}
         </select>
-        {#if !models.length}<small class="muted">{$t("canvas.companion.no_ollama", { default: "Ollama is not running or has no model: Omni uses a summary without a model." })}</small>{/if}
+        {#if !models.length}<small class="muted">{$t("canvas.companion.no_ollama", { default: "Ollama is not running or has no model: Guro_Ai uses a summary without a model." })}</small>{/if}
       </label>
       <label class="check">
         <input type="checkbox" checked={settings.cliFallback ?? true} onchange={(e) => save({ cliFallback: e.currentTarget.checked })} />
@@ -220,7 +220,7 @@
         {#each terminals as n (n.id)}<option value={n.id}>{n.title}</option>{/each}
       </select>
       <button type="button" disabled={!askNode || busy === `ask:${askNode}`} onclick={ask}>
-        {busy === `ask:${askNode}` ? $t("canvas.companion.thinking", { default: "Reading…" }) : $t("canvas.companion.ask", { default: "Ask Omni" })}
+        {busy === `ask:${askNode}` ? $t("canvas.companion.thinking", { default: "Reading…" }) : $t("canvas.companion.ask", { default: "Ask Guro_Ai" })}
       </button>
     </div>
   {/if}
@@ -232,7 +232,7 @@
         class="question"
         bind:value={question}
         placeholder={$t("canvas.companion.question_placeholder", { default: "Ask about this workspace: what is B doing? note that…" }) as string}
-        aria-label={$t("canvas.companion.question", { default: "Question for Omni" }) as string}
+        aria-label={$t("canvas.companion.question", { default: "Question for Guro_Ai" }) as string}
       />
       <button type="submit" disabled={!question.trim() || busy === "free"}>
         {busy === "free" ? $t("canvas.companion.thinking", { default: "Reading…" }) : $t("canvas.companion.ask_free", { default: "Ask" })}
@@ -273,7 +273,7 @@
       <small class="muted">{sourceLabel(e.source)}</small>
     </article>
   {:else}
-    <p class="muted empty">{$t("canvas.companion.empty", { default: "Omni speaks up when an agent finishes a real piece of work, gets stuck or fails." })}</p>
+    <p class="muted empty">{$t("canvas.companion.empty", { default: "Guro_Ai speaks up when an agent finishes a real piece of work, gets stuck or fails." })}</p>
   {/each}
 </section>
 
