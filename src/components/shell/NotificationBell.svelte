@@ -21,12 +21,32 @@
 
   let open = $state(false);
   let anchorEl = $state<HTMLDivElement | null>(null);
+  let popEl = $state<HTMLDivElement | null>(null);
+  // From the sidebar the panel is wider than the sidebar, which crops it, so it
+  // is moved to <body> and placed beside the bell.
+  let popStyle = $state("");
+
+  function placeFromSidebar() {
+    if (!sidebar || !anchorEl) return;
+    const r = anchorEl.getBoundingClientRect();
+    const width = Math.min(368, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(r.left, window.innerWidth - width - 12));
+    const bottom = Math.max(12, window.innerHeight - r.top + 8);
+    popStyle = `left: ${left}px; bottom: ${bottom}px;`;
+  }
+
+  function toBody(node: HTMLElement) {
+    if (!sidebar) return;
+    document.body.appendChild(node);
+    return { destroy() { node.remove(); } };
+  }
 
   let items = $derived(getNotificationHistory());
   let unread = $derived(getUnreadNotificationCount());
 
   function toggle() {
     open = !open;
+    if (open) placeFromSidebar();
     setNotificationCenterOpen(open);
   }
 
@@ -50,14 +70,17 @@
   $effect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (anchorEl && !anchorEl.contains(e.target as Node)) close();
+      const target = e.target as Node;
+      if (anchorEl && !anchorEl.contains(target) && !popEl?.contains(target)) close();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
     };
     document.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", placeFromSidebar);
     return () => {
+      window.removeEventListener("resize", placeFromSidebar);
       document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
       setNotificationCenterOpen(false);
@@ -94,6 +117,9 @@
     <div
       class="notif-popover"
       class:from-sidebar={sidebar}
+      bind:this={popEl}
+      use:toBody
+      style={sidebar ? popStyle : undefined}
       role="dialog"
       aria-label={$t("notifications.title") as string}
     >
@@ -141,7 +167,7 @@
                   {/if}
                   <span class="notif-item-time">{formatTime(entry.createdAt)}</span>
                 </div>
-                <p class="notif-item-msg">{entry.message}</p>
+                <p class="notif-item-msg" title={entry.message}>{entry.message}</p>
                 {#if entry.actions && entry.actions.length > 0}
                   <div class="notif-item-actions">
                     {#each entry.actions as action, idx (`${entry.id}-a-${idx}`)}
@@ -205,10 +231,9 @@
   }
 
   .notif-popover.from-sidebar {
+    position: fixed;
     top: auto;
-    bottom: calc(100% + 8px);
     inset-inline-end: auto;
-    inset-inline-start: 0;
   }
 
   .notif-btn {
@@ -400,8 +425,8 @@
     color: var(--text-dim);
     overflow-wrap: anywhere;
     display: -webkit-box;
-    line-clamp: 2;
-    -webkit-line-clamp: 2;
+    line-clamp: 4;
+    -webkit-line-clamp: 4;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
