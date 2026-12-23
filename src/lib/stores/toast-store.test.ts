@@ -21,6 +21,17 @@ afterEach(() => {
 });
 
 describe("toast-store", () => {
+  it("hides an internal error code but keeps the rest of the message", () => {
+    store.showToast("error", "CANVAS_INVALID: This workspace has no working folder yet.");
+    store.showToast("error", "PDF: not a code, kept");
+    store.showToast("info", "Saved: Lesson 01.pdf");
+    const [a, b, c] = store.getToasts();
+    expect(a.message).toBe("This workspace has no working folder yet.");
+    expect(b.message).toBe("PDF: not a code, kept");
+    expect(c.message).toBe("Saved: Lesson 01.pdf");
+    expect(store.getNotificationHistory()[2].message).toBe("This workspace has no working folder yet.");
+  });
+
   it("supports legacy numeric duration and rich options with title and actions", () => {
     const onClick = vi.fn();
     store.showToast("info", "Plain message", 3000);

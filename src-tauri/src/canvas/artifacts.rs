@@ -98,7 +98,7 @@ fn resolve_source(s: &CanvasStore, ws: &str, raw: &str) -> Result<PathBuf, Strin
             .ok()
             .and_then(|w| w.working_directory)
             .filter(|d| !d.trim().is_empty())
-            .ok_or("CANVAS_INVALID: relative path and the workspace has no folder")?;
+            .ok_or("CANVAS_INVALID: a relative path needs a working folder. This workspace has no working folder yet. In the Canvas sidebar, right-click the workspace, choose Edit… and pick a Working directory.")?;
         p = PathBuf::from(base).join(p);
     }
     let real = p

@@ -119,6 +119,11 @@ function scheduleDismiss(id: number, ms: number): void {
   );
 }
 
+/** Drops an internal error code such as "CANVAS_INVALID: " from the front of a message; the log keeps it. */
+export function withoutErrorCode(message: string): string {
+  return message.replace(/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+:\s+/, "");
+}
+
 export function showToast(
   type: ToastType,
   message: string,
@@ -134,6 +139,7 @@ export function showToast(
 
   const logLine = opts.title ? `${opts.title}: ${message}` : message;
   addLog(type === "error" ? "error" : "info", "system", logLine);
+  message = withoutErrorCode(message);
 
   const item: ToastItem = {
     id,

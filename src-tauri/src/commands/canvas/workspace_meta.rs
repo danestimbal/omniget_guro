@@ -258,7 +258,7 @@ pub fn run_agent_patch(ws: &cmodel::Workspace, work: AgentPatch) -> Result<Optio
     let dir = ws
         .working_directory
         .as_deref()
-        .ok_or("CANVAS_INVALID: the workspace has no working folder for CLAUDE.md/AGENTS.md")?;
+        .ok_or("CANVAS_INVALID: This workspace has no working folder yet. In the Canvas sidebar, right-click the workspace, choose Edit… and pick a Working directory. CLAUDE.md and AGENTS.md live in that folder.")?;
     let dir = Path::new(dir);
     let mut out = Map::new();
     if let Some(text) = work.instructions {
@@ -352,7 +352,7 @@ pub fn open_in_ide(workspace_id: &str, ide: Option<&str>) -> Result<Value, Strin
     let dir = ws
         .working_directory
         .clone()
-        .ok_or("CANVAS_INVALID: the workspace has no working folder")?;
+        .ok_or("CANVAS_INVALID: This workspace has no working folder yet. In the Canvas sidebar, right-click the workspace, choose Edit… and pick a Working directory.")?;
     let wanted = ide
         .map(str::to_string)
         .or(ws.ide.clone())

@@ -295,7 +295,7 @@ function workspaceMenu(engine: CanvasEngine): MenuEntry[] {
       return { copied: dir };
     }),
     e('openInIde', 'canvas.menu.openInIde', 'Open in IDE', async () => {
-      if (!ws?.workingDirectory) return { error: 'the workspace has no working folder' };
+      if (!ws?.workingDirectory) return { error: 'This workspace has no working folder yet. In the Canvas sidebar, right-click the workspace, choose Edit… and pick a Working directory.' };
       return openInIde(ws.id);
     }),
     e('syncAgentFiles', 'canvas.menu.syncAgentFiles', 'Sync Agent Files', async () => {

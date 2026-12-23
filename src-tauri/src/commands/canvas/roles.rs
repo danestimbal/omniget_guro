@@ -155,7 +155,7 @@ pub async fn canvas_roles_import(
             None => PathBuf::from(
                 s.workspace(&workspace_id)?
                     .working_directory
-                    .ok_or("CANVAS_INVALID: the workspace has no folder")?,
+                    .ok_or("CANVAS_INVALID: This workspace has no working folder yet. In the Canvas sidebar, right-click the workspace, choose Edit… and pick a Working directory.")?,
             ),
         };
         let done = roles::import_discovered(&s, &workspace_id, &dir, &names)?;

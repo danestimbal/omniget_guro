@@ -823,7 +823,7 @@ fn floor_dir(store: &CanvasStore, ws: &str, floor: &str) -> Result<PathBuf, Stri
         .clone()
         .or(meta.working_directory.clone())
         .map(PathBuf::from)
-        .ok_or_else(|| "CANVAS_INVALID: the workspace has no folder".to_string())
+        .ok_or_else(|| "CANVAS_INVALID: This workspace has no working folder yet. In the Canvas sidebar, right-click the workspace, choose Edit… and pick a Working directory.".to_string())
 }
 
 pub async fn run_shell(

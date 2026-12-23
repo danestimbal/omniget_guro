@@ -372,7 +372,7 @@ fn rpc_sync(ctx: &NodeCtx, method: &str, args: &Value) -> Result<Value, String> 
                     .workspace(ws)?
                     .working_directory
                     .map(std::path::PathBuf::from)
-                    .ok_or("CANVAS_INVALID: the workspace has no folder; pass --dir")?,
+                    .ok_or("CANVAS_INVALID: This workspace has no working folder yet. In the Canvas sidebar, right-click the workspace, choose Edit… and pick a Working directory. (or pass --dir)")?,
             };
             if method == "role.discover" {
                 let found = roles::discover(&dir);
