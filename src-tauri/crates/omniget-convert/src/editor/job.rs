@@ -40,6 +40,86 @@ fn tail(text: &str) -> String {
     }
 }
 
+/// The most frames an animated title may have (8 s at 30 fps).
+const MAX_FRAMES: usize = 240;
+
+fn write_png(path: &Path, data: &str, what: &str) -> Result<(), String> {
+    let b64 = data.split_once(',').map(|(_, b)| b).unwrap_or(data);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|_| format!("{what} could not be read."))?;
+    if bytes.len() > MAX_OVERLAY_BYTES || !bytes.starts_with(b"\x89PNG") {
+        return Err(format!("{what} could not be read."));
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("The editor could not write {what}: {e}."))
+}
+
+/// Writes each caption picture and an ffconcat list that shows them at their times,
+/// with an empty frame in between.
+pub fn write_captions(dir: &Path, c: &super::EditCaptions, total: f64) -> Result<PathBuf, String> {
+    write_png(&dir.join("blank.png"), &c.blank_png, "A caption")?;
+    let mut items: Vec<&super::CaptionFrame> = c
+        .items
+        .iter()
+        .filter(|i| i.end > i.start && i.start < total)
+        .collect();
+    items.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut list = String::from("ffconcat version 1.0\n");
+    let mut at = 0.0f64;
+    let push = |name: &str, secs: f64, list: &mut String| {
+        if secs >= 0.001 {
+            list.push_str(&format!("file '{name}'\nduration {secs:.3}\n"));
+        }
+    };
+    for (k, item) in items.iter().enumerate().take(2000) {
+        let start = item.start.max(at);
+        let end = item.end.min(total);
+        if end - start < 0.001 {
+            continue;
+        }
+        let name = format!("cap-{k}.png");
+        write_png(&dir.join(&name), &item.png_base64, "A caption")?;
+        push("blank.png", start - at, &mut list);
+        push(&name, end - start, &mut list);
+        at = end;
+    }
+    push("blank.png", (total - at).max(0.1), &mut list);
+    // The concat demuxer uses the last entry's duration only if it is listed again.
+    list.push_str("file 'blank.png'\n");
+    let path = dir.join("captions.ffconcat");
+    std::fs::write(&path, list).map_err(|e| format!("The editor could not write the captions: {e}."))?;
+    Ok(path)
+}
+
+/// Saves a microphone recording (WebM/Opus from the page) as an M4A file, which
+/// every player and FFmpeg can read with its length.
+pub async fn store_recording(data: &[u8], folder: &Path) -> Result<PathBuf, String> {
+    if data.len() < 64 {
+        return Err("The recording is empty.".into());
+    }
+    std::fs::create_dir_all(folder).map_err(|e| format!("The editor could not create its recordings folder: {e}."))?;
+    let stamp = stamp();
+    let raw = folder.join(format!(".voice-{stamp}.webm"));
+    let out = folder.join(format!("Voice-over {stamp}.m4a"));
+    std::fs::write(&raw, data).map_err(|e| format!("The editor could not save the recording: {e}."))?;
+    let status = omniget_core::core::process::command("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-i"])
+        .arg(&raw)
+        .args(["-vn", "-ac", "1", "-c:a", "aac", "-b:a", "128k"])
+        .arg(&out)
+        .stdin(Stdio::null())
+        .status()
+        .await;
+    let _ = std::fs::remove_file(&raw);
+    match status {
+        Ok(s) if s.success() => Ok(out),
+        _ => {
+            let _ = std::fs::remove_file(&out);
+            Err("The recording could not be saved. Check that FFmpeg is installed in Settings > Dependencies.".into())
+        }
+    }
+}
+
 /// Checks the save location and returns it with a .mp4 ending.
 pub fn output_path(output: &str) -> Result<PathBuf, String> {
     let out = PathBuf::from(output.trim());
@@ -79,25 +159,30 @@ pub async fn render(
     )));
     std::fs::create_dir_all(&dir.0)
         .map_err(|e| format!("The editor could not create its work folder: {e}."))?;
-    let mut overlay_files = Vec::new();
+    let mut files = graph::Files::default();
     for (i, o) in req.overlays.iter().enumerate() {
-        let b64 = o
-            .png_base64
-            .split_once(',')
-            .map(|(_, b)| b)
-            .unwrap_or(&o.png_base64);
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64.trim())
-            .map_err(|_| format!("Title {} could not be read.", i + 1))?;
-        if bytes.len() > MAX_OVERLAY_BYTES || !bytes.starts_with(b"\x89PNG") {
-            return Err(format!("Title {} could not be read.", i + 1));
+        let what = format!("Title {}", i + 1);
+        if o.frames.is_empty() {
+            let p = dir.0.join(format!("title-{i}.png"));
+            write_png(&p, &o.png_base64, &what)?;
+            files.overlays.push(graph::OverlayInput::Still(p));
+        } else {
+            let frames = &o.frames[..o.frames.len().min(MAX_FRAMES)];
+            for (k, frame) in frames.iter().enumerate() {
+                write_png(&dir.0.join(format!("title-{i}-{k:03}.png")), frame, &what)?;
+            }
+            files.overlays.push(graph::OverlayInput::Frames {
+                pattern: dir.0.join(format!("title-{i}-%03d.png")),
+                count: frames.len(),
+            });
         }
-        let p = dir.0.join(format!("title-{i}.png"));
-        std::fs::write(&p, bytes).map_err(|e| format!("The editor could not write a title: {e}."))?;
-        overlay_files.push(p);
+    }
+    if let Some(c) = req.captions.as_ref().filter(|c| !c.items.is_empty()) {
+        let total = graph::clip_starts(&req.clips).1;
+        files.captions = Some(write_captions(&dir.0, c, total)?);
     }
 
-    let g = graph::build(req, &overlay_files)?;
+    let g = graph::build(req, &files)?;
     let partial = partial_for(&out);
 
     let mut cmd = omniget_core::core::process::command("ffmpeg");
@@ -244,18 +329,46 @@ mod tests {
             saturation: 1.2,
             fade_in: 0.3,
             fade_out: 0.3,
+            transition: None,
         };
+        let mut second = clip(&photo, ClipKind::Image, 0.0, 1.0, 1.0);
+        second.transition = Some(crate::editor::Transition { kind: "wipeleft".into(), duration: 0.4 });
+        let png = format!("data:image/png;base64,{PNG}");
         let req = EditRequest {
             output: dir.path().join("lesson").to_string_lossy().into_owned(),
             width: 320,
             height: 180,
             fps: 25,
             quality: Quality::Fast,
-            clips: vec![
-                clip(&video, ClipKind::Video, 0.5, 2.5, 2.0),
-                clip(&photo, ClipKind::Image, 0.0, 1.0, 1.0),
+            clips: vec![clip(&video, ClipKind::Video, 0.5, 2.5, 2.0), second],
+            overlays: vec![
+                EditOverlay { png_base64: png.clone(), frames: vec![], start: 0.2, end: 1.5, fade: 0.2 },
+                EditOverlay { png_base64: String::new(), frames: vec![png.clone(), png.clone(), png.clone()], start: 0.5, end: 2.0, fade: 0.2 },
             ],
-            overlays: vec![EditOverlay { png_base64: format!("data:image/png;base64,{PNG}"), start: 0.2, end: 1.5, fade: 0.2 }],
+            layers: vec![crate::editor::EditLayer {
+                path: video.to_string_lossy().into_owned(),
+                kind: ClipKind::Video,
+                has_audio: true,
+                start: 0.3,
+                offset: 0.5,
+                length: 1.5,
+                x: 0.8,
+                y: 0.2,
+                scale: 0.3,
+                opacity: 0.9,
+                key: Some("#00ff00".into()),
+                key_similarity: 0.3,
+                volume: 0.5,
+                muted: false,
+                fade: 0.2,
+            }],
+            captions: Some(crate::editor::EditCaptions {
+                blank_png: png.clone(),
+                items: vec![
+                    crate::editor::CaptionFrame { png_base64: png.clone(), start: 0.1, end: 1.0 },
+                    crate::editor::CaptionFrame { png_base64: png.clone(), start: 1.2, end: 2.4 },
+                ],
+            }),
             music: vec![EditMusic {
                 path: song.to_string_lossy().into_owned(),
                 start: 0.0,
@@ -264,6 +377,8 @@ mod tests {
                 volume: 0.5,
                 fade_in: 0.2,
                 fade_out: 0.5,
+                duck: vec![[0.5, 1.5]],
+                duck_level: 0.3,
             }],
         };
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -272,10 +387,11 @@ mod tests {
             .unwrap();
         assert!(out.output.ends_with("lesson.mp4"));
         assert!(out.size_bytes > 0);
-        assert_eq!(out.duration_ms, 2000);
+        // 1 s of fast video + 1 s photo - 0.4 s wipe.
+        assert_eq!(out.duration_ms, 1600);
         let info = rt.block_on(crate::editor::probe(Path::new(&out.output))).unwrap();
         assert!(info.has_audio);
-        assert!((info.duration_ms as i64 - 2000).abs() < 150, "got {} ms", info.duration_ms);
+        assert!((info.duration_ms as i64 - 1600).abs() < 150, "got {} ms", info.duration_ms);
         assert_eq!((info.width, info.height), (320, 180));
         let parts = std::fs::read_dir(dir.path())
             .unwrap()

@@ -71,3 +71,29 @@ pub fn editor_cancel(job_id: String) {
         }
     }
 }
+
+/// The largest voice-over the page may send (about 50 minutes of speech).
+const MAX_RECORDING_BYTES: usize = 40 * 1024 * 1024;
+
+/// Saves a voice-over recorded in the editor as an M4A file in the app's data
+/// folder, lets the page play it, and returns its details.
+#[tauri::command(root = "omniget_ipc")]
+pub async fn editor_save_recording(app: AppHandle, audio_b64: String) -> Result<MediaInfo, String> {
+    use base64::Engine as _;
+    if audio_b64.len() > MAX_RECORDING_BYTES * 4 / 3 + 8 {
+        return Err("The recording is too long. Record it in shorter parts.".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(audio_b64.trim())
+        .map_err(|_| "The recording could not be read.".to_string())?;
+    let folder = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("The editor could not find its data folder: {e}"))?
+        .join("editor-recordings");
+    let path = job::store_recording(&bytes, &folder).await?;
+    let path = path.to_string_lossy().into_owned();
+    let info = editor::probe(Path::new(&path)).await?;
+    let _ = app.asset_protocol_scope().allow_file(&path);
+    Ok(info)
+}

@@ -37,6 +37,11 @@ async function render({ jobId, request }: Args) {
 export const editorFixtures: Record<string, (args: Args) => unknown> = {
   editor_probe: probe,
   editor_render: render,
+  editor_save_recording: ({ audioB64 }) => {
+    const bytes = Math.floor((String(audioB64 ?? "").length * 3) / 4);
+    if (bytes < 64) throw "The recording is empty.";
+    return { path: "/preview/Music/happy song.m4a", name: "Voice-over.m4a", kind: "audio", duration_ms: 3_000, width: 0, height: 0, has_audio: true };
+  },
   editor_cancel: ({ jobId }) => {
     cancelled = new Set([...cancelled, String(jobId)]);
     return null;
@@ -47,6 +52,7 @@ export function editorDialog(options: Record<string, unknown> | undefined): unkn
   if (!onEditor()) return undefined;
   const filters = (options?.filters as { extensions?: string[] }[] | undefined) ?? [];
   const musicOnly = filters.length === 1 && filters[0].extensions?.includes("m4a");
+  if (filters.length === 1 && /overlay/i.test(String((filters[0] as { name?: string }).name ?? ""))) return [MEDIA[2]];
   return musicOnly ? [SONG] : MEDIA;
 }
 

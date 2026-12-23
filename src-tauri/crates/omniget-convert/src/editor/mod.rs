@@ -47,12 +47,72 @@ pub struct EditClip {
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
+    /// How this clip comes in from the one before it.
+    #[serde(default)]
+    pub transition: Option<Transition>,
+}
+
+/// An FFmpeg xfade transition ("fade", "fadeblack", "wipeleft", …) and its length.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Transition {
+    pub kind: String,
+    pub duration: f64,
+}
+
+/// A picture or video laid over the main track: picture-in-picture, a logo, or a
+/// green-screen clip. `x`/`y` place its centre (0–1 of the frame); `scale` is its
+/// width as a share of the frame width.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditLayer {
+    pub path: String,
+    pub kind: ClipKind,
+    #[serde(default)]
+    pub has_audio: bool,
+    pub start: f64,
+    #[serde(default)]
+    pub offset: f64,
+    pub length: f64,
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+    #[serde(default = "one")]
+    pub opacity: f64,
+    /// Colour to make see-through (green screen), as "#rrggbb".
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default = "key_similarity")]
+    pub key_similarity: f64,
+    #[serde(default = "one")]
+    pub volume: f64,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub fade: f64,
+}
+
+/// Captions drawn by the app: one full-frame transparent PNG per line, plus an
+/// empty frame for the gaps between them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditCaptions {
+    pub blank_png: String,
+    pub items: Vec<CaptionFrame>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptionFrame {
+    pub png_base64: String,
+    pub start: f64,
+    pub end: f64,
 }
 
 /// A full-frame transparent PNG (a title) shown from `start` to `end` on the timeline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditOverlay {
+    #[serde(default)]
     pub png_base64: String,
+    /// For an animated title: the frames of its entrance, then it holds the last one.
+    #[serde(default)]
+    pub frames: Vec<String>,
     pub start: f64,
     pub end: f64,
     #[serde(default)]
@@ -74,6 +134,11 @@ pub struct EditMusic {
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
+    /// Timeline spans (seconds) where this track is turned down, e.g. under a voice-over.
+    #[serde(default)]
+    pub duck: Vec<[f64; 2]>,
+    #[serde(default = "duck_level")]
+    pub duck_level: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +155,10 @@ pub struct EditRequest {
     pub overlays: Vec<EditOverlay>,
     #[serde(default)]
     pub music: Vec<EditMusic>,
+    #[serde(default)]
+    pub layers: Vec<EditLayer>,
+    #[serde(default)]
+    pub captions: Option<EditCaptions>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,6 +189,14 @@ pub struct MediaInfo {
 
 fn one() -> f64 {
     1.0
+}
+
+fn key_similarity() -> f64 {
+    0.3
+}
+
+fn duck_level() -> f64 {
+    0.3
 }
 
 fn thirty() -> u32 {
