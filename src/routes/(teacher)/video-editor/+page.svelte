@@ -2058,6 +2058,9 @@
 
 <style>
   .ve {
+    /* Preview height: whatever the window leaves after the timeline, so the
+       whole editor fits without scrolling on a laptop screen. */
+    --ve-stage-h: clamp(180px, calc(100vh - var(--ve-chrome, 664px)), 480px);
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
@@ -2102,7 +2105,7 @@
     place-items: center;
     background: #0b0b0f;
     border-radius: var(--radius-md);
-    height: min(52vh, 480px);
+    height: var(--ve-stage-h);
     overflow: hidden;
   }
   .stage {
@@ -2270,7 +2273,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    max-height: calc(min(52vh, 480px) + 60px);
+    max-height: calc(var(--ve-stage-h) + 60px);
     overflow: auto;
   }
   .inspector h2 {
