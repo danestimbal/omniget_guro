@@ -1425,6 +1425,15 @@
 
 <ToolPage title="Video Editor" subtitle="Put videos and photos in order, add transitions, overlays, titles, music, voice-over and captions, then save one MP4. Everything stays on this computer." wide>
   {#snippet actions()}
+    <span class="hint">{project.clips.length} {project.clips.length === 1 ? "clip" : "clips"} · {timecode(total, false)}</span>
+    <label class="hint row">Quality
+      <select class="input" bind:value={quality}>
+        <option value="fast">Fast (quick to save)</option>
+        <option value="balanced">Balanced</option>
+        <option value="high">High (slow, best picture)</option>
+      </select>
+    </label>
+    <button type="button" class="btn btn-primary" onclick={exportVideo} disabled={!project.clips.length || !!render || !!recording || !!captionJob}>Save video (MP4)</button>
     <button type="button" class="btn btn-ghost btn-sm" onclick={newProject} disabled={!!render || !!recording}>New video</button>
   {/snippet}
 
@@ -2020,18 +2029,6 @@
       </div>
     {/if}
 
-    <section class="surface-card export">
-      <label class="hint row">Quality
-        <select class="input" bind:value={quality}>
-          <option value="fast">Fast (quick to save)</option>
-          <option value="balanced">Balanced</option>
-          <option value="high">High (slow, best picture)</option>
-        </select>
-      </label>
-      <span class="hint">{project.clips.length} {project.clips.length === 1 ? "clip" : "clips"} · {timecode(total, false)} · {size.width} × {size.height}</span>
-      <span class="spacer"></span>
-      <button type="button" class="btn btn-primary" onclick={exportVideo} disabled={!project.clips.length || !!render || !!recording || !!captionJob}>Save video (MP4)</button>
-    </section>
   </div>
 
   {#if render}
@@ -2060,7 +2057,7 @@
   .ve {
     /* Preview height: whatever the window leaves after the timeline, so the
        whole editor fits without scrolling on a laptop screen. */
-    --ve-stage-h: clamp(180px, calc(100vh - var(--ve-chrome, 664px)), 480px);
+    --ve-stage-h: clamp(180px, calc(100vh - var(--ve-chrome, 712px)), 480px);
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
@@ -2633,13 +2630,6 @@
   }
   .notice-success {
     background: color-mix(in srgb, #16a34a 14%, transparent);
-  }
-  .export {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
   }
   .overlay {
     position: fixed;

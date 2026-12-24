@@ -211,15 +211,12 @@
     page.url.pathname.startsWith("/community"),
   );
 
+  // Whole path segments only: /video must not catch /video-editor, nor /read
+  // catch /reading-check or /read-aloud (those pages scroll normally).
+  const FLUSH_ROOTS = ["/music", "/video", "/youtube", "/read", "/downloads", "/washmybelly", "/settings"];
   let isFlushRoute = $derived(
     page.url.pathname === "/" ||
-    page.url.pathname.startsWith("/music") ||
-    page.url.pathname.startsWith("/video") ||
-    page.url.pathname.startsWith("/youtube") ||
-    page.url.pathname.startsWith("/read") ||
-    page.url.pathname.startsWith("/downloads") ||
-    page.url.pathname.startsWith("/washmybelly") ||
-    page.url.pathname.startsWith("/settings"),
+      FLUSH_ROOTS.some((r) => page.url.pathname === r || page.url.pathname.startsWith(r + "/")),
   );
 
   // The GuroHub teacher dashboard is created on the first visit to /study and
