@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "GuroHub Video Downloader",
+  "productName": "GuroHub AIO",
   "version": "1.0.4",
   "identifier": "com.gurohub.videodownloader",
   "build": {
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "GuroHub",
+        "title": "GuroHub AIO",
         "width": 1100,
         "height": 720,
         "minWidth": 800,
@@ -56,7 +56,12 @@
     "publisher": "GuroHub",
     "copyright": "Copyright (C) OmniGet contributors. GPL-3.0",
     "category": "Utility",
-    "shortDescription": "Download videos and courses and run coding agents on a canvas",
+    "shortDescription": "GuroHub AIO: all-in-one teacher toolkit",
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/installer-hooks.nsh"
+      }
+    },
     "homepage": "https://github.com/danestimbal/omniget_guro",
     "createUpdaterArtifacts": false,
     "resources": {

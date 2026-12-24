@@ -20,7 +20,7 @@
     <img src="/guro_ai.gif" alt="GuroHub" class="project-logo" width="64" height="64" draggable="false" />
     <div class="project-hero-copy">
       <div class="project-title-row">
-        <h1>GuroHub</h1>
+        <h1>GuroHub AIO</h1>
         {#if version}<span class="tag">{$t("about.version")} {version}</span>{/if}
       </div>
       <p class="project-description">{$t("about.description")}</p>

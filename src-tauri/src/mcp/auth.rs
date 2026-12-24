@@ -532,7 +532,7 @@ fn notify(app: &tauri::AppHandle, p: &Principal, r: &Request) {
     let _ = app
         .notification()
         .builder()
-        .title("GuroHub")
+        .title("GuroHub AIO")
         .body(format!(
             "{} asks you to connect {} in GuroHub.",
             p.name.chars().take(80).collect::<String>(),

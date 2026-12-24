@@ -191,7 +191,7 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
         .read()
         .expect("tray strings poisoned")
         .clone();
-    let open_item = MenuItemBuilder::with_id("open", "GuroHub").build(app)?;
+    let open_item = MenuItemBuilder::with_id("open", "GuroHub AIO").build(app)?;
     let downloads_item = MenuItemBuilder::with_id("downloads", active_label(0))
         .enabled(false)
         .build(app)?;
@@ -247,7 +247,7 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
 
     TrayIconBuilder::with_id("main-tray")
         .icon(icon)
-        .tooltip("GuroHub")
+        .tooltip("GuroHub AIO")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -373,7 +373,7 @@ pub fn update_active_count(app: &AppHandle, count: u32) {
             let strings = tray_strings().read().expect("tray strings poisoned");
             fill(&strings.tooltip_active, &[("count", count.to_string())])
         } else {
-            "GuroHub".into()
+            "GuroHub AIO".into()
         };
         let _ = tray.set_tooltip(Some(&with_awake(tooltip)));
         #[cfg(target_os = "macos")]
@@ -468,7 +468,7 @@ fn refresh_tooltip(app: &AppHandle) {
     };
     let count = LAST_ACTIVE.load(Ordering::Relaxed);
     let tooltip = if count == 0 {
-        "GuroHub".to_string()
+        "GuroHub AIO".to_string()
     } else {
         let strings = tray_strings().read().expect("tray strings poisoned");
         let speed_bps = f64::from_bits(LAST_SPEED_BPS.load(Ordering::Relaxed));

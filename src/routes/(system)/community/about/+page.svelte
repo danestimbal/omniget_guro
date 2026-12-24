@@ -39,7 +39,7 @@
         <img src="/guro_ai.gif" alt="Guro_Ai" class="about-app-icon" width="68" height="68" draggable="false" />
         <div class="about-identity">
             <div class="about-name-row">
-                <h1>GuroHub</h1>
+                <h1>GuroHub AIO</h1>
                 {#if version}
                     <span class="tag about-version">{$t("about.version")} {version}</span>
                 {/if}

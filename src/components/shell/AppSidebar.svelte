@@ -174,9 +174,9 @@
   <div class="mac-source-list-drag" data-tauri-drag-region></div>
 
   <div class="sidebar-brand-row">
-    <a href="/" class="sidebar-brand" data-sveltekit-preload-data="hover" aria-label="GuroHub">
+    <a href="/" class="sidebar-brand" data-sveltekit-preload-data="hover" aria-label="GuroHub AIO">
       <LoopMascot variant="mark" size={24} />
-      <span class="sidebar-brand-name">Guro<span class="brand-hub">Hub</span></span>
+      <span class="sidebar-brand-name">Guro<span class="brand-hub">Hub</span><span class="brand-aio">AIO</span></span>
     </a>
     <button
       type="button"
@@ -296,6 +296,18 @@
 
   .brand-hub {
     color: var(--brand-amber, #D97706);
+  }
+
+  .brand-aio {
+    margin-left: 5px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--accent, #1c4ed8);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    vertical-align: 2px;
   }
 
   .sidebar-brand-name {

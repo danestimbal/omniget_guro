@@ -291,7 +291,7 @@ pub fn show(app: &AppHandle, anchor: Option<Rect>) {
             PANEL_LABEL,
             WebviewUrl::App("/quick-panel".into()),
         ))
-        .title("GuroHub")
+        .title("GuroHub AIO")
         .inner_size(PANEL_W, PANEL_H)
         .resizable(false)
         .decorations(false)
